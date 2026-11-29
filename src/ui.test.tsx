@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { confirm } from '@tauri-apps/plugin-dialog';
-import { Button, FormDialog, Icon, IconButton } from './ui';
+import { Button, FormDialog, HelpPopover, Icon, IconButton } from './ui';
 
 vi.mock('./api', () => ({ call: vi.fn(), closeWindow: vi.fn() }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ confirm: vi.fn(async () => true) }));
@@ -107,5 +107,41 @@ describe('通用表单样板', () => {
     const cancel = new Event('cancel', { bubbles: false, cancelable: true }); fireEvent(dialog, cancel);
     expect(cancel.defaultPrevented).toBe(true); expect(close).not.toHaveBeenCalled();
     await act(async () => release()); expect(close).toHaveBeenCalledOnce();
+  });
+});
+
+
+describe('说明浮层', () => {
+  it('支持鼠标、Enter 和 Space，Esc 只关闭说明并恢复入口焦点', async () => {
+    const close = vi.fn(), user = userEvent.setup();
+    render(<FormDialog close={close} spec={{ title: '说明所在表单', fields: <HelpPopover name="发送说明"><p>可选择复制的说明</p></HelpPopover>, onSubmit: vi.fn() }} />);
+    const trigger = screen.getByRole('button', { name: '发送说明' });
+    await user.click(trigger);
+    const panel = screen.getByRole('region', { name: '发送说明' });
+    expect(panel.closest('dialog')).toBe(screen.getByRole('dialog'));
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('region')).toBeNull(); expect(document.activeElement).toBe(trigger); expect(close).not.toHaveBeenCalled();
+    await user.keyboard('{Enter}'); expect(screen.getByRole('region')).toBeTruthy();
+    await user.keyboard(' '); expect(screen.queryByRole('region')).toBeNull();
+  });
+  it('外部点击、所属页面滚动和其他说明打开会关闭，浮层内部滚动保留', () => {
+    render(<main><HelpPopover name="第一项"><p>第一项正文</p></HelpPopover><HelpPopover name="第二项" text><p>第二项正文</p></HelpPopover></main>);
+    const first = screen.getByRole('button', { name: '第一项' });
+    fireEvent.click(first); fireEvent.scroll(screen.getByRole('region')); expect(screen.getByRole('region')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '第二项' }));
+    expect(first.getAttribute('aria-expanded')).toBe('false'); expect(screen.getByRole('region', { name: '第二项' })).toBeTruthy();
+    fireEvent.scroll(document.querySelector('main')!); expect(screen.queryByRole('region')).toBeNull();
+    fireEvent.click(first); fireEvent.pointerDown(document.body); expect(screen.queryByRole('region')).toBeNull();
+  });
+  it('根据窗口边缘向上和向左调整，卸载时移除浮层', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('help-popover') ? { width: 300, height: 150 } as DOMRect : { left: window.innerWidth - 40, top: window.innerHeight - 32, bottom: window.innerHeight } as DOMRect;
+    });
+    const view = render(<HelpPopover name="边缘说明">正文</HelpPopover>);
+    fireEvent.click(screen.getByRole('button', { name: '边缘说明' }));
+    const panel = screen.getByRole('region');
+    expect(parseFloat(panel.style.left)).toBe(window.innerWidth - 308);
+    expect(parseFloat(panel.style.top)).toBe(window.innerHeight - 186);
+    view.unmount(); expect(screen.queryByRole('region')).toBeNull();
   });
 });

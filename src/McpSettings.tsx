@@ -21,6 +21,11 @@ export function McpSettings({ library }: { library: Library }) {
   const queue = useRef(Promise.resolve()); const [copying, setCopying] = useState(false); const [copied, setCopied] = useState(false);
   const [resetting, setResetting] = useState(false);
   useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 3500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  useEffect(() => {
     let disposed = false, sequence = 0; let off: (() => void) | undefined;
     setSnapshot(null); setErrors({}); setPending({}); pendingRef.current = {}; setCopied(false); setCopying(false); setResetting(false); editingPort.current = false;
     const read = async () => { const request = ++sequence; try { const value = await call<Status>('get_mcp_status'); if (!disposed && request === sequence) { setSnapshot(value); if (value.error) setErrors(e => ({ ...e, load: value.error })); } } catch (e) { if (!disposed) setErrors({ load: String(e) }); } };
@@ -49,7 +54,7 @@ export function McpSettings({ library }: { library: Library }) {
     ...teams.teams.map(t => ({ source: 'team' as const, libraryId: t.teamId, name: t.name })),
   ];
   return <div className="mcp-settings"><h2 className="settings-heading">AI 连接</h2>{error('load')}{cfg && <>
-    <section className="account-section"><label><input type="checkbox" checked={cfg.enabled} disabled={'enabled' in pending} onChange={e => save({ enabled: e.target.checked })} />启用本机 MCP 服务</label><p className="account-hint">{snapshot?.running ? '运行中' : '已停止'} · 仅接受本机 AI 客户端连接</p>{error('enabled')}
+    <section className="account-section"><div className="settings-section-heading"><label><input type="checkbox" checked={cfg.enabled} disabled={'enabled' in pending} onChange={e => save({ enabled: e.target.checked })} />启用本机 MCP 服务</label><span role="status" className="account-status">{snapshot?.running ? '运行中' : '已停止'}</span></div><p className="account-hint">仅接受本机 AI 客户端连接</p>{error('enabled')}
       <label className="default-team-setting">端口<input aria-label="MCP 端口" type="number" min={1024} max={65535} value={port} disabled={'port' in pending} onFocus={() => { editingPort.current = true; }} onChange={e => setPort(e.target.value)} onBlur={() => { editingPort.current = false; const value = Number(port); if (!Number.isInteger(value) || value < 1024 || value > 65535) setErrors(e => ({ ...e, port: '端口应为1024—65535。' })); else if (value !== cfg.port) save({ port: value }); }} /></label>{error('port')}
       <div className="setting-buttons"><Button variant="secondary" disabled={copying} onClick={async () => { const current = scope; setCopying(true); try { const config = await call('get_mcp_connection'); if (owner.current !== current) return; await navigator.clipboard.writeText(JSON.stringify(config, null, 2)); if (owner.current === current) setCopied(true); } catch (e) { if (owner.current === current) setErrors(v => ({ ...v, connection: String(e) })); } finally { if (owner.current === current) setCopying(false); } }}>{copied ? '已复制连接配置' : '复制连接配置'}</Button><Button variant="secondary" disabled={resetting} onClick={async () => { const current = scope; setResetting(true); setCopied(false); try { await call('reset_mcp_token'); } catch (e) { if (owner.current === current) setErrors(v => ({ ...v, connection: String(e) })); } finally { if (owner.current === current) setResetting(false); } }}>重置令牌</Button></div>{error('connection')}<p className="account-hint">连接配置包含令牌，请仅交给信任的 AI 客户端。重置后旧连接立即失效。</p>
     </section>

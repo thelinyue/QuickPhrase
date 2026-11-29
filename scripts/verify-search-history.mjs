@@ -71,6 +71,10 @@ async function start() {
   }
   await invoke('mark_usage_guide_shown');
   await page.locator('.search-bar input').waitFor(); await dock.locator('.search-bar input').waitFor(); await dock.locator('.search-bar input').focus();
+  // 本机其他客户端可能占用默认快捷键，关闭启动提示后再检查隔离投递回执。
+  for (const target of [page, dock]) for (let i = 0; i < 10 && await target.locator('.feedback-close').count(); i++) {
+    await click(target.locator('.feedback-close')); await target.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  }
 }
 async function stop() {
   if (page && !page.isClosed()) await invoke('window_action', { action: 'exit' }).catch(() => {});
@@ -195,8 +199,8 @@ try {
     for (const status of ['failed', 'interrupted']) {
       await page.evaluate(status => { window.__historyQA.status = status; }, status);
       await setInput(page, 'SSH'); await waitResults(page); await click(page.locator('.search-panel .row-send').first());
-      await page.getByRole('status').filter({ hasText: '操作已停止' }).waitFor();
-      assert.deepEqual(await read(), ['UPS']); await click(page.getByRole('status'));
+      await page.getByRole('alert').filter({ hasText: '操作已停止' }).waitFor();
+      assert.deepEqual(await read(), ['UPS']); await click(page.getByRole('button', { name: '关闭提示', exact: true }));
     }
     await page.evaluate(() => { window.__historyQA.status = 'submitted'; });
     await click(page.getByRole('button', { name: '清空搜索', exact: true }));
@@ -213,7 +217,7 @@ try {
         const long = buttons.find(b => b.title.length > 50);
         return { height: el.getBoundingClientRect().height, tagsHeight: items.clientHeight, headerHeight: el.querySelector('header')?.getBoundingClientRect().height || 0, wrap: getComputedStyle(items).flexWrap, rows: new Set(buttons.map(b => b.offsetTop)).size, scroll: items.scrollHeight > items.clientHeight, horizontalOverflow: items.scrollWidth > items.clientWidth, long: { title: long.title, textOverflow: getComputedStyle(long).textOverflow, clipped: long.scrollWidth > long.clientWidth } };
       });
-      assert.ok(geometry.tagsHeight <= 76); assert.ok(geometry.height <= (target === dock ? 107 : geometry.headerHeight + 76 + 18));
+      assert.ok(geometry.tagsHeight <= (target === dock ? 76 : 104)); assert.ok(geometry.height <= (target === dock ? 107 : geometry.headerHeight + 104 + 20));
       assert.equal(geometry.wrap, 'wrap'); assert.ok(geometry.rows > 1); assert.ok(geometry.scroll); assert.equal(geometry.horizontalOverflow, false);
       assert.equal(geometry.long.textOverflow, 'ellipsis'); assert.ok(geometry.long.clipped);
     }
@@ -235,10 +239,11 @@ try {
       const after = await target.evaluate(() => ({ deliveries: window.__historyQA.deliveries.length, search: window.__historyQA.requests.filter(r => r.cmd === 'search_scoped_content').at(-1).args }));
       assert.equal(after.deliveries, before.deliveries); assert.equal(after.search.scope, 'all');
     }
-    const search = await page.locator('.search-bar').boundingBox(), panel = await page.locator('.search-panel').boundingBox(), backdrop = await page.locator('.search-backdrop').boundingBox();
-    assert.ok(panel.y + panel.height <= search.y && search.y - panel.y - panel.height <= 12, '结果浮层直接指向搜索框');
-    const titlebar = await page.locator('.main-titlebar').boundingBox();
-    assert.equal(backdrop.y, titlebar.y + titlebar.height); assert.equal(backdrop.y + backdrop.height, search.y);
+    await page.locator('.search-panel').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    const tools = await page.locator('.main-floating-tools').boundingBox(), panel = await page.locator('.search-panel').boundingBox(), backdrop = await page.locator('.search-backdrop').boundingBox();
+    assert.ok(panel.y + panel.height <= tools.y && tools.y - panel.y - panel.height <= 12, '结果浮层在整个悬浮区上方展开');
+    const list = await page.locator('.list-area').boundingBox();
+    assert.equal(backdrop.y, list.y); assert.equal(backdrop.y + backdrop.height, list.y + list.height);
     assert.equal(await page.locator('.common-phrases').count(), 1); assert.deepEqual(await page.locator('.search-group-title').allTextContents(), ['话术']);
     const dockPanel = await dock.locator('.dock-result-panel').boundingBox(), dockInput = await dock.locator('.dock-search-bar').boundingBox();
     assert.equal(dockInput.y - dockPanel.y - dockPanel.height, 10, '底部结果尖角位于搜索框上方的间隙内');
@@ -257,6 +262,33 @@ try {
     await dock.waitForFunction(() => window.__historyQA.heights.at(-1) === Math.ceil(document.querySelector('.common-dock-content').getBoundingClientRect().height));
     const heights = await dock.evaluate(() => window.__historyQA.heights);
     assert.ok(heights.length > 1); assert.ok(new Set(heights).size > 1); assert.ok(heights.every(h => h >= 28 && h <= 420));
+  });
+  await check('主窗口搜索聚焦时滚轮穿过装饰遮罩，单击列表直接选中且不投递', async () => {
+    await page.setViewportSize({ width: 300, height: 400 });
+    const current = await invoke('get_library');
+    for (let i = 0; i < 15; i++) await invoke('save_phrase', { libraryId, phrase: { ...current.phrases[0], id: '', title: '滚动检查' + i, shortcut: '' }, afterId: null });
+    await setInput(page, '');
+    await page.locator('.search-history').waitFor();
+    const list = page.locator('.content-list');
+    await list.evaluate(el => { el.scrollTop = 0; });
+    const point = await list.evaluate(el => {
+      const r = el.getBoundingClientRect(), x = r.left + 30;
+      for (let y = r.top + 3; y < r.bottom; y += 4) {
+        if (document.elementFromPoint(x, y)?.closest('.content-row')) return { x, y, reachesList: true };
+      }
+      return { x, y: r.top + 3, reachesList: false };
+    });
+    assert.ok(point.reachesList, '历史浮层以外的列表应能命中');
+    assert.equal(await page.locator('.search-backdrop').evaluate(el => getComputedStyle(el).pointerEvents), 'none');
+    await page.mouse.move(point.x, point.y); await page.mouse.wheel(0, 130);
+    await page.waitForFunction(() => document.querySelector('.content-list').scrollTop > 0);
+    assert.equal(await page.locator('.search-bar input').evaluate(el => el === document.activeElement), true);
+    assert.equal(await page.locator('.search-history').count(), 1, '滚动保留搜索焦点和历史');
+    const before = await page.evaluate(() => window.__historyQA.deliveries.length);
+    await page.mouse.click(point.x, point.y);
+    await page.locator('.search-history').waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('.content-row')?.getAttribute('aria-selected'), point), 'true');
+    assert.equal(await page.evaluate(() => window.__historyQA.deliveries.length), before);
   });
   await check('底部分组、收起恢复、紧凑结果及420 DIP高度预算，按钮始终居中且完整可见', async () => {
     const categoryId = await invoke('save_category', { category: { id: '', name: '本地文件验证', kind: 'file', parentId: null, position: 0, background: '' } });
@@ -277,7 +309,7 @@ try {
         const bar = document.querySelector('.dock-search-bar'), result = document.querySelector('.dock-search-results');
         return { content: rect(document.querySelector('.common-dock-content')), bar: rect(bar), buttons: [...bar.querySelectorAll('button')].map(rect), result: rect(result), scroll: result.scrollHeight > result.clientHeight, common: rect(document.querySelector('.common-phrases')), geometry: window.__historyQA.geometry };
       });
-      assert.ok(bounds.content.height <= 420); assert.equal(bounds.bar.height, 30); assert.ok(bounds.result.height <= 228);
+      assert.ok(bounds.content.height <= 420); assert.equal(bounds.bar.height, 28); assert.ok(bounds.result.height <= 228);
       assert.ok(bounds.common.bottom <= bounds.content.bottom);
       assert.equal(bounds.geometry.aboveHeight, bounds.bar.y - bounds.common.height);
       for (const button of bounds.buttons) { assert.ok(Math.abs(button.y + button.height / 2 - bounds.bar.y - bounds.bar.height / 2) <= 1); assert.ok(button.x >= 0 && button.right <= bounds.content.right); }

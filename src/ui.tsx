@@ -5,6 +5,7 @@ import { call, closeWindow } from './api';
 import { categoryLabel, type Category } from './types';
 import type { NoticeKind } from './notices';
 import { useModalClose } from './close';
+import { createPortal } from 'react-dom';
 
 type ButtonProps = ComponentPropsWithRef<'button'> & {
   variant?: 'primary' | 'secondary' | 'ghost' | 'text';
@@ -23,6 +24,43 @@ export function IconButton({ className = '', variant = 'ghost', ...props }: Butt
   return <Button {...props} variant={variant} className={`ui-icon-button${className ? ` ${className}` : ''}`} />;
 }
 
+/** 说明进入所属原生弹窗的层级，坐标按客户区测量，避免窄窗裁切。
+ * 同一文档只打开一份说明，Esc 在捕获阶段消费，避免连带关闭表单。 */
+export function HelpPopover({ name, children, text = false }: { name: string; children: ReactNode; text?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [position, setPosition] = useState({ left: 8, top: 8 });
+  const trigger = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null);
+  const id = useId();
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const anchor = trigger.current?.getBoundingClientRect(), box = panel.current?.getBoundingClientRect();
+      if (!anchor || !box) return;
+      const below = anchor.bottom + 4;
+      const left = Math.max(8, Math.min(anchor.left, window.innerWidth - box.width - 8));
+      const preferredTop = below + box.height <= window.innerHeight - 8 ? below : anchor.top - box.height - 4;
+      const top = Math.max(8, Math.min(preferredTop, window.innerHeight - box.height - 8));
+      setPosition({ left, top });
+    };
+    place(); window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => { if (!trigger.current?.contains(event.target as Node) && !panel.current?.contains(event.target as Node)) setOpen(false); };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus(); } };
+    const scroll = (event: Event) => { if (!panel.current?.contains(event.target as Node)) setOpen(false); };
+    const other = (event: Event) => { if ((event as CustomEvent).detail !== id) setOpen(false); };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape, true);
+    document.addEventListener('scroll', scroll, true);
+    document.addEventListener('help-popover-open', other);
+    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape, true); document.removeEventListener('scroll', scroll, true); document.removeEventListener('help-popover-open', other); };
+  }, [open, id]);
+  const props = { ref: trigger, 'aria-expanded': open, 'aria-controls': open ? id : undefined, onClick: () => { if (!open) document.dispatchEvent(new CustomEvent('help-popover-open', { detail: id })); setOpen(value => !value); } };
+  return <>{text ? <Button {...props} variant="text">{name}</Button> : <IconButton {...props} aria-label={name} className="help-trigger"><Icon name="help" /></IconButton>}{open && createPortal(<div ref={panel} id={id} role="region" aria-label={name} className="help-popover" style={position}>{children}</div>, trigger.current?.closest('dialog') || document.body)}</>;
+}
+
 /** 发送会移走焦点，WebView 可能残留 repeat 标记；用实际松键和失焦控制一次按住只提交一次。 */
 export function useEnterSubmit() {
   const held = useRef(false);
@@ -36,6 +74,7 @@ export function useEnterSubmit() {
 }
 
 const paths: Record<string, string> = {
+  help: 'M10 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16ZM7.5 7a2.5 2.5 0 1 1 4 2c-1 .6-1.5 1-1.5 2M10 14h.01',
   check: 'm4 10 4 4 8-8',
   // 话术类型使用独立轮廓，避免调整列表图标时影响编辑器和预览的通用图标。
   'phrase-text': 'M5 2h10a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM7 6h6M7 10h6M7 14h4',
@@ -146,7 +185,7 @@ export function FileIcon({ path }: { path: string }) {
   useEffect(() => { let disposed = false; void call<string>('get_file_icon', { path }).then(path => { if (!disposed) setUrl(convertFileSrc(path)); }).catch(() => {}); return () => { disposed = true; }; }, [path]);
   return url ? <img className="row-system-icon" src={url} alt="" /> : <Icon name="file" />;
 }
-export interface DialogSpec { title: string; fields: ReactNode; submit?: string; className?: string; danger?: boolean; hasDraft?: boolean; onSubmit: (data: FormData) => Promise<void> }
+export interface DialogSpec { title: string; fields: ReactNode; submit?: string; submitDisabled?: boolean; className?: string; danger?: boolean; hasDraft?: boolean; onSubmit: (data: FormData) => Promise<void> }
 export function DialogHeader({ title, id, busy, close }: { title: string; id: string; busy: boolean; close: () => void }) {
   return <header className="dialog-header"><h2 id={id}>{title}</h2><IconButton data-dialog-close aria-label="关闭弹窗" disabled={busy} onClick={close}><Icon name="close" /></IconButton></header>;
 }
@@ -163,9 +202,9 @@ export function FormDialog({ spec, close, windowClose = false }: { spec: DialogS
   const titleId = useId();
   useEffect(() => { initial.current = formValues(modal.ref.current); }, []);
   // 同步锁覆盖同一事件批次内的重复提交；执行期间 Escape 也不能提前关闭确认窗口。
-  async function submit(e: FormEvent<HTMLFormElement>) { e.preventDefault(); if (busyRef.current || modal.isClosing()) return; busyRef.current = true; setBusy(true); try { await spec.onSubmit(new FormData(e.currentTarget)); close(); } catch (e) { setError(String(e)); } finally { busyRef.current = false; setBusy(false); } }
+  async function submit(e: FormEvent<HTMLFormElement>) { e.preventDefault(); if (busyRef.current || modal.isClosing() || spec.submitDisabled) return; busyRef.current = true; setBusy(true); try { await spec.onSubmit(new FormData(e.currentTarget)); close(); } catch (e) { setError(String(e)); } finally { busyRef.current = false; setBusy(false); } }
   // 模态dialog会让外面的自绘标题栏失去交互；管理窗关闭按钮在顶层原位置接收点击，仍经过草稿确认。
-  return <dialog ref={modal.ref} className={`small-dialog ${spec.className || ''}`} aria-labelledby={titleId} onCancel={modal.onCancel} onKeyDown={modal.onKeyDown}>{(windowClose || modal.windowClose) && <DialogWindowClose busy={busy} blocked={() => busyRef.current || modal.isClosing()} />}<form onSubmit={submit}><DialogHeader title={spec.title} id={titleId} busy={busy} close={() => void modal.requestClose()} /><fieldset className="dialog-fields" disabled={busy}>{spec.fields}{(error || modal.error) && <p className="validation-error" role="alert">{error || modal.error}</p>}</fieldset><div className="dialog-actions"><Button onClick={() => void modal.requestClose()} disabled={busy}>取消</Button><Button type="submit" variant="primary" danger={spec.danger} busy={busy}>{busy ? '提交中…' : spec.submit || '确定'}</Button></div></form></dialog>;
+  return <dialog ref={modal.ref} className={`small-dialog ${spec.className || ''}`} aria-labelledby={titleId} onCancel={modal.onCancel} onKeyDown={modal.onKeyDown}>{(windowClose || modal.windowClose) && <DialogWindowClose busy={busy} blocked={() => busyRef.current || modal.isClosing()} />}<form onSubmit={submit}><DialogHeader title={spec.title} id={titleId} busy={busy} close={() => void modal.requestClose()} /><fieldset className="dialog-fields" disabled={busy}>{spec.fields}{(error || modal.error) && <p className="validation-error" role="alert">{error || modal.error}</p>}</fieldset><div className="dialog-actions"><Button onClick={() => void modal.requestClose()} disabled={busy}>取消</Button><Button type="submit" variant="primary" danger={spec.danger} disabled={spec.submitDisabled} busy={busy}>{busy ? '提交中…' : spec.submit || '确定'}</Button></div></form></dialog>;
 }
 export function CategoryPicker({ categories, rootId, groupId = null }: { categories: Category[]; rootId: string; groupId?: string | null }) {
   const [root, setRoot] = useState(rootId);

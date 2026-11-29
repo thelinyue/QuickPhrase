@@ -33,6 +33,8 @@ pub struct PendingImport {
     pub material_dir: Option<std::sync::Arc<tempfile::TempDir>>,
     #[serde(default)]
     pub settings_scope: SettingsScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wecom: Option<crate::wecom_replies::ImportReport>,
 }
 /// 账号包只携带便携设置；分类和共享话术包没有可恢复的个人设置。
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -63,6 +65,8 @@ pub struct PreviewRow {
     pub category: String,
     pub title: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 /// 备份采用可移植 JSON 与实际素材的 ZIP。读取时不解压到任意路径，素材只写入受控目录。
@@ -102,6 +106,7 @@ pub fn preview(path: &Path) -> Result<PendingImport> {
         .iter()
         .take(20)
         .map(|p| PreviewRow {
+            partial: false,
             category: library
                 .categories
                 .iter()
@@ -152,6 +157,7 @@ pub fn preview(path: &Path) -> Result<PendingImport> {
         recycle_bin,
         materials: HashMap::new(),
         material_dir: None,
+        wecom: None,
         settings_scope: SettingsScope::Device,
     })
 }
@@ -307,6 +313,7 @@ fn preview_v2(path: &Path) -> Result<Option<PendingImport>> {
         materials,
         material_dir: Some(dir),
         settings_scope: package.settings_scope,
+        wecom: None,
     };
     recount(&mut pending);
     Ok(Some(pending))
@@ -338,15 +345,33 @@ pub fn recount(pending: &mut PendingImport) {
         .phrases
         .iter()
         .take(20)
-        .map(|p| PreviewRow {
-            category: lib
-                .categories
-                .iter()
-                .find(|c| c.id == p.root_id)
-                .map(|c| c.name.clone())
-                .unwrap_or_default(),
-            title: p.title.clone(),
-            text: p.text().chars().take(120).collect(),
+        .map(|p| {
+            let mut text = p.text();
+            for block in p.segments.iter().flat_map(|s| &s.blocks) {
+                let (kind, name) = match block {
+                    Block::Image { name, .. } => ("图片", name),
+                    Block::File { name, .. } => ("文件", name),
+                    _ => continue,
+                };
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&format!("[{kind}] {name}"));
+            }
+            PreviewRow {
+                partial: pending
+                    .wecom
+                    .as_ref()
+                    .is_some_and(|r| r.partial_ids.contains(&p.id)),
+                category: lib
+                    .categories
+                    .iter()
+                    .find(|c| c.id == p.root_id)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default(),
+                title: p.title.clone(),
+                text: text.chars().take(120).collect(),
+            }
         })
         .collect();
 }
@@ -482,6 +507,14 @@ pub fn prepare_ids(pending: &mut PendingImport) -> Result<()> {
     }
     for r in &mut pending.recycle_bin {
         r.id = id();
+    }
+    if let Some(report) = &mut pending.wecom {
+        for partial in &mut report.partial_ids {
+            *partial = phrases
+                .get(partial)
+                .cloned()
+                .ok_or("不完整话术编号缺失。")?;
+        }
     }
     Ok(())
 }
@@ -712,6 +745,7 @@ fn preview_private(path: &Path) -> Result<Option<PendingImport>> {
             .iter()
             .take(20)
             .map(|p| PreviewRow {
+                partial: false,
                 category: library
                     .categories
                     .iter()
@@ -734,6 +768,7 @@ fn preview_private(path: &Path) -> Result<Option<PendingImport>> {
         recycle_bin: recycled,
         materials,
         material_dir: Some(material_dir),
+        wecom: None,
         settings_scope: SettingsScope::Portable,
     }))
 }

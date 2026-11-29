@@ -43,17 +43,31 @@ describe('最小化悬浮窗设置', () => {
 
 describe('常用设置贴边隐藏与发送间隔', () => {
   const settings = { ...library.settings, edgeAutoHide: true, edgeRevealDelay: 500 as const, interval: 500 };
-  it('展示自动缩放状态、默认开启和互斥的等待选项，关闭后保留等待值', async () => {
+  it('贴边说明紧邻标签，默认开启互斥等待选项，关闭后保留等待值', async () => {
     render(<SettingsWindow library={{ ...library, settings }} initialTab="常用设置" />);
-    expect(screen.getByText('自动适配 Windows 缩放比例')).toBeTruthy();
+    const help = screen.getByRole('button', { name: '贴边隐藏说明' });
+    expect(help.closest('.settings-label')?.textContent).toBe('贴边隐藏');
+    expect(screen.getByRole('button', { name: '发送按键说明' }).closest('.settings-label')?.textContent).toBe('发送按键');
+    expect(help.getAttribute('aria-expanded')).toBe('false');
     expect((screen.getByRole('checkbox', { name: '悬浮时贴边自动隐藏' }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole('radio', { name: '等0.5秒' }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole('radio', { name: '等1秒' }));
     await waitFor(() => expect((screen.getByRole('radio', { name: '等1秒' }) as HTMLInputElement).checked).toBe(true));
     expect((screen.getByRole('radio', { name: '等0.5秒' }) as HTMLInputElement).checked).toBe(false);
     fireEvent.click(screen.getByRole('checkbox', { name: '悬浮时贴边自动隐藏' }));
-    await waitFor(() => expect((screen.getByRole('radio', { name: '等1秒' }) as HTMLInputElement).disabled).toBe(true));
-    expect(call).toHaveBeenLastCalledWith('patch_settings', { patch: { edgeAutoHide: false }, libraryId: undefined });
+    await waitFor(() => expect(screen.queryByRole('radio', { name: '等1秒' })).toBeNull());
+    fireEvent.click(screen.getByRole('checkbox', { name: '悬浮时贴边自动隐藏' }));
+    await waitFor(() => expect((screen.getByRole('radio', { name: '等1秒' }) as HTMLInputElement).checked).toBe(true));
+    expect(call).toHaveBeenLastCalledWith('patch_settings', { patch: { edgeAutoHide: true }, libraryId: undefined });
+  });
+  it('发送按键说明按需查看，仅在直接发送时显示草稿风险', async () => {
+    render(<SettingsWindow library={{ ...library, settings: { ...settings, phraseDoubleClick: 'insert' } }} initialTab="常用设置" />);
+    expect(screen.queryByText('需与目标软件的发送按键一致。')).toBeNull();
+    expect(screen.queryByText('将发送输入区全部内容（含草稿）。')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '发送按键说明' }));
+    expect(screen.getByRole('region').textContent).toContain('需与目标软件的发送按键一致');
+    fireEvent.click(screen.getByRole('radio', { name: '直接发送' }));
+    expect(await screen.findByText('将发送输入区全部内容（含草稿）。')).toBeTruthy();
   });
   it('保存失败保留原开关与选项，后续仍能保存发送间隔', async () => {
     render(<SettingsWindow library={{ ...library, settings }} initialTab="常用设置" />);
@@ -61,7 +75,7 @@ describe('常用设置贴边隐藏与发送间隔', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: '悬浮时贴边自动隐藏' }));
     await screen.findByText('Error: 保存失败');
     expect((screen.getByRole('checkbox', { name: '悬浮时贴边自动隐藏' }) as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(screen.getByRole('radio', { name: /间隔小.*100毫秒/ }));
+    fireEvent.click(screen.getByRole('radio', { name: '100 毫秒' }));
     await waitFor(() => expect(call).toHaveBeenLastCalledWith('patch_settings', { patch: { interval: 100 }, libraryId: undefined }));
     const custom = screen.getByRole('spinbutton', { name: '自定义分段间隔' });
     fireEvent.change(custom, { target: { value: '750' } }); fireEvent.blur(custom);
@@ -266,15 +280,15 @@ describe('十项序号与快捷键设置', () => {
     fireEvent.click(screen.getByRole('checkbox',{name:'直接发送'}));
     await waitFor(()=>expect((screen.getByRole('checkbox',{name:'直接发送'}) as HTMLInputElement).checked).toBe(true));
   });
-  it('冲突保留旧绑定与开关，Alt导航保存失败恢复输入值', async () => {
+  it('冲突保留输入草稿与原开关，可继续修改后保存', async () => {
     vi.mocked(call).mockRejectedValue(new Error('与已有快捷键冲突，请更换。'));
     render(<SettingsWindow library={shortcuts()} initialTab="快捷键" />);
     fireEvent.keyDown(screen.getByLabelText('发送序号1'),{key:'2',code:'Digit2',ctrlKey:true});
-    await screen.findByRole('alert'); await waitFor(()=>expect((screen.getByLabelText('发送序号1') as HTMLInputElement).value).toBe('Ctrl+1'));
+    await screen.findByRole('alert'); await waitFor(()=>expect((screen.getByLabelText('发送序号1') as HTMLInputElement).value).toBe('Ctrl+2'));
     fireEvent.click(screen.getByRole('checkbox',{name:'开启序号快捷键'})); await waitFor(()=>expect((screen.getByRole('checkbox',{name:'开启序号快捷键'}) as HTMLInputElement).disabled).toBe(false));
     expect((screen.getByRole('checkbox',{name:'开启序号快捷键'}) as HTMLInputElement).checked).toBe(false);
     const alt=screen.getByLabelText('定位到搜索快捷键'); fireEvent.change(alt,{target:{value:'W'}});fireEvent.blur(alt);
-    await waitFor(()=>expect((alt as HTMLInputElement).value).toBe('Q'));
+    await waitFor(()=>expect((alt as HTMLInputElement).value).toBe('W'));
   });
   it('拒绝裸键，生效范围保留全局开关且不提供视频入口', async () => {
     render(<SettingsWindow library={shortcuts()} initialTab="快捷键" />);
@@ -290,58 +304,91 @@ describe('十项序号与快捷键设置', () => {
 });
 
 describe('本地缓存管理', () => {
+  it('只有分类时仍能清理，确认包含空分组并固定分类与个人库', async () => {
+    const categories: Library['categories'] = [
+      { id: 'R', name: '空分类', kind: 'phrase', parentId: null, position: 0, background: '' },
+      { id: 'G', name: '空分组', kind: 'phrase', parentId: 'R', position: 0, background: '' },
+      { id: 'F', name: '文件', kind: 'file', parentId: null, position: 0, background: '' },
+    ];
+    render(<SettingsWindow library={{ ...library, libraryId: 'personal-a', phrases: [], categories }} initialTab="缓存管理" />);
+    fireEvent.click(screen.getByRole('button', { name: '删除个人话术' }));
+    expect(screen.getByText('同时删除 1 个一级分类、1 个二级分类。')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: '话术和分类移入回收站（可以还原）' })).toBeTruthy();
+    submit(); await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(deletions()[0][1]).toEqual({ kind: 'phrase', ids: [], categoryIds: ['R', 'G'], libraryId: 'personal-a', recycle: true });
+    expect(screen.getByRole('status').textContent).toContain('已删除 0 条个人话术、1 个一级分类、1 个二级分类');
+  });
+  it('确认后切换个人库时拒绝旧删除请求', async () => {
+    const view = render(<SettingsWindow library={{ ...library, libraryId: 'a' }} initialTab="缓存管理" />);
+    fireEvent.click(screen.getByRole('button', { name: '删除个人话术' }));
+    view.rerender(<SettingsWindow library={{ ...library, libraryId: 'b' }} initialTab="缓存管理" />);
+    submit();
+    expect(await screen.findByText(/个人库已切换，请关闭确认窗口后重新操作/)).toBeTruthy();
+    expect(deletions()).toHaveLength(0);
+  });
   it('缓存操作只影响个人库；个人话术默认回收，取消不删除', async () => {
     render(<SettingsWindow library={library} initialTab="缓存管理" />);
     expect(screen.queryByText(/云端|公司话术/)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '个人话术' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除个人话术' }));
     expect(screen.getByText(/全部 2 条个人话术/)).toBeTruthy();
     expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(deletions()).toHaveLength(0); expect(screen.queryByRole('dialog')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '个人话术' })); submit();
+    fireEvent.click(screen.getByRole('button', { name: '删除个人话术' })); submit();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(deletions()).toEqual([['delete_local_content', { kind: 'phrase', ids: ['P1', 'P2'], recycle: true }]]);
+    expect(deletions()).toEqual([['delete_local_content', { kind: 'phrase', ids: ['P1', 'P2'], categoryIds: [], libraryId: undefined, recycle: true }]]);
   });
   it('明确取消回收选项才能永久删除话术', async () => {
     render(<SettingsWindow library={library} initialTab="缓存管理" />);
-    fireEvent.click(screen.getByRole('button', { name: '个人话术' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除个人话术' }));
     fireEvent.click(screen.getByRole('checkbox')); submit();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(deletions()).toEqual([['delete_local_content', { kind: 'phrase', ids: ['P1', 'P2'], recycle: false }]]);
+    expect(deletions()).toEqual([['delete_local_content', { kind: 'phrase', ids: ['P1', 'P2'], categoryIds: [], libraryId: undefined, recycle: false }]]);
   });
   it('常用短语告知不可恢复，重复提交与执行中的Escape只提交一次', async () => {
     let complete!: (value: number) => void;
     vi.mocked(call).mockImplementation(async command => command === 'delete_local_content' ? await new Promise<number>(resolve => { complete = resolve; }) : 0);
     render(<SettingsWindow library={library} initialTab="缓存管理" />);
-    fireEvent.click(screen.getByRole('button', { name: '常用短语' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除常用短语' }));
     expect(screen.getByText(/不进入回收站，删除后无法恢复/)).toBeTruthy();
     submit(); submit();
     const dialog = screen.getByRole('dialog'); const cancel = new Event('cancel', { cancelable: true }); fireEvent(dialog, cancel);
     expect(cancel.defaultPrevented).toBe(true); expect(deletions()).toHaveLength(1);
     expect((screen.getByRole('button', { name: '取消' }) as HTMLButtonElement).disabled).toBe(true);
     complete(1); await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(deletions()[0][1]).toEqual({ kind: 'common', ids: ['C1'], recycle: false });
+    expect(deletions()[0][1]).toEqual({ kind: 'common', ids: ['C1'], libraryId: undefined, recycle: false });
   });
   it('其他窗口改变列表时保留确认范围，错误留在窗口内，不报告成功', async () => {
     vi.mocked(call).mockImplementation(async command => { if (command === 'delete_local_content') throw new Error('内容列表已变化，请关闭确认窗口后重新操作。'); return 0; });
     const { rerender } = render(<SettingsWindow library={library} initialTab="缓存管理" />);
-    fireEvent.click(screen.getByRole('button', { name: '个人话术' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除个人话术' }));
     rerender(<SettingsWindow library={{ ...library, phrases: [...library.phrases, { ...library.phrases[0], id: 'P3' }] }} initialTab="缓存管理" />); submit();
     await screen.findByRole('alert'); expect(screen.queryByRole('status')).toBeNull();
     expect(deletions()[0][1]?.ids).toEqual(['P1', 'P2']);
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    fireEvent.click(screen.getByRole('button', { name: '个人话术' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除个人话术' }));
     expect(screen.getByText(/全部 3 条个人话术/)).toBeTruthy();
   });
   it('空库禁用内容删除，缓存清理只调用对应缓存类型并更新统计', async () => {
     vi.mocked(call).mockImplementation(async command => command === 'cache_info' ? 1048576 : 0);
     render(<SettingsWindow library={{ ...library, phrases: [], commonPhrases: [] }} initialTab="缓存管理" />);
-    for (const name of ['个人话术', '常用短语']) expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
-    await screen.findByText('可重新生成的缓存：1.00 MB');
+    for (const name of ['删除个人话术', '删除常用短语']) expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
+    await screen.findByText('1.00 MB');
     for (const [name, kind] of [['清理缩略图', 'thumbnails'], ['清理临时文件', 'temp']]) {
       fireEvent.click(screen.getByRole('button', { name }));
       await waitFor(() => expect(call).toHaveBeenCalledWith('clear_cache', { kind }));
     }
     expect(deletions()).toHaveLength(0);
   });
+});
+
+it('切换个人库清除上个库的失败输入草稿', async () => {
+  const initial = { ...library, libraryId: 'a', settings: { ...library.settings, searchHotkey: 'Q' } };
+  const view = render(<SettingsWindow library={initial} initialTab="快捷键" />);
+  vi.mocked(call).mockRejectedValue(new Error('保存失败，请修改后重试。'));
+  const input = screen.getByLabelText('定位到搜索快捷键');
+  fireEvent.change(input, { target: { value: 'W' } }); fireEvent.blur(input);
+  await screen.findByRole('alert'); expect((input as HTMLInputElement).value).toBe('W');
+  view.rerender(<SettingsWindow library={{ ...initial, libraryId: 'b', settings: { ...initial.settings, searchHotkey: 'E' } }} initialTab="快捷键" />);
+  await waitFor(() => expect((screen.getByLabelText('定位到搜索快捷键') as HTMLInputElement).value).toBe('E'));
 });

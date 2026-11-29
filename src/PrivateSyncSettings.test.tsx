@@ -20,6 +20,11 @@ it('同步默认关闭，旧服务端和离线账号不能开启', async () => {
   await screen.findByText('仅保存在本机');
   expect((screen.getByRole('button', { name: '开启同步' }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getByText('服务端需升级后才能同步个人话术。')).toBeTruthy();
+  const details = screen.getByRole('button', { name: '同步详情' });
+  expect(details.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(details);
+  expect(details.getAttribute('aria-expanded')).toBe('true');
+  expect(document.getElementById(details.getAttribute('aria-controls')!)?.hidden).toBe(false);
   expect(vi.mocked(call).mock.calls.some(([command]) => command === 'confirm_private_sync')).toBe(false);
   view.rerender(<PrivateSyncSettings account={{ ...account, offline: true }} />);
   expect((screen.getByRole('button', { name: '开启同步' }) as HTMLButtonElement).disabled).toBe(true);
@@ -59,6 +64,7 @@ it('暂停只改变同步状态，不切库、不退出登录，并保留最近�
   render(<PrivateSyncSettings account={account} />);
   fireEvent.click(await screen.findByRole('button', { name: '暂停同步' }));
   await screen.findByRole('button', { name: '恢复同步' });
+  fireEvent.click(screen.getByRole('button', { name: '同步详情' }));
   expect(screen.getByText('2026-10-14 15:30:26')).toBeTruthy();
   expect(screen.getByText('所属账号：linyue')).toBeTruthy();
   expect(screen.queryByRole('button', { name: '本机个人库' })).toBeNull();
@@ -68,6 +74,7 @@ it('退出或离线仍展示原所属账号和时间，禁止发起在线同步'
   vi.mocked(call).mockResolvedValue({ ...status, username: 'linyue', initialized: true, lastSuccessfulSyncAt: null });
   render(<PrivateSyncSettings account={{ ...account, user: null }} />);
   await screen.findByText('未登录，内容保留在本机');
+  fireEvent.click(screen.getByRole('button', { name: '同步详情' }));
   expect(screen.getByText('所属账号：linyue')).toBeTruthy();
   expect(screen.getByText('暂无成功同步记录')).toBeTruthy();
   expect((screen.getByRole('button', { name: '恢复同步' }) as HTMLButtonElement).disabled).toBe(true);
@@ -75,7 +82,9 @@ it('退出或离线仍展示原所属账号和时间，禁止发起在线同步'
 it('新账号独立内容首次开启，不显示恢复同步', async () => {
   vi.mocked(call).mockResolvedValue({ ...status, username: 'new-user', sameAccount: true, initialized: false });
   render(<PrivateSyncSettings account={account} />);
-  await screen.findByText('所属账号：new-user');
+  await screen.findByText('未开启');
+  fireEvent.click(screen.getByRole('button', { name: '同步详情' }));
+  expect(screen.getByText('所属账号：new-user')).toBeTruthy();
   expect((screen.getByRole('button', { name: '开启同步' }) as HTMLButtonElement).disabled).toBe(false);
   expect(screen.queryByRole('button', { name: '恢复同步' })).toBeNull();
 });

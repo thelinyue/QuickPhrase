@@ -804,15 +804,17 @@ impl Store {
         }
         tx.commit().map_err(db_error)
     }
-    /// 缓存管理仅删除已确认的个人话术或常用短语，不删除分类、素材、文件关联及旧回收记录。
-    /// 以当前完整主键集合校验确认范围，跨窗口增删后要求重新确认；回收与删除在同一事务内完成。
+    /// 整库话术清理包含全部个人话术分类；按一级分类回收，保留空分类和分组。
+    /// 同时核验话术与分类的确认集合，回收和删除在同一事务内完成，素材与外部文件保留。
     pub fn delete_local_content(
         &mut self,
         kind: &str,
         ids: &[String],
         recycle: bool,
+        category_ids: &[String],
     ) -> Result<usize> {
         writable_ids(ids.iter().map(String::as_str))?;
+        writable_ids(category_ids.iter().map(String::as_str))?;
         let table = match kind {
             "phrase" => "phrases",
             "common" => "common_phrases",
@@ -821,9 +823,10 @@ impl Store {
         let records = if kind == "phrase" && recycle {
             let library = self.library()?;
             library
-                .phrases
+                .categories
                 .iter()
-                .map(|p| crate::recycle::phrase_snapshot(p, &library.categories))
+                .filter(|c| c.kind == "phrase" && c.parent_id.is_none())
+                .map(|c| crate::recycle::category_snapshot(&library, &c.id))
                 .collect::<Result<Vec<_>>>()?
         } else {
             Vec::new()
@@ -846,12 +849,37 @@ impl Store {
         {
             return Err("内容列表已变化，请关闭确认窗口后重新操作。".into());
         }
+        if kind == "phrase" {
+            let current_categories = {
+                let mut stmt = tx
+                    .prepare("SELECT id FROM categories WHERE kind='phrase'")
+                    .map_err(db_error)?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .map_err(db_error)?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(db_error)?
+            };
+            let confirmed_categories: HashSet<_> = category_ids.iter().collect();
+            if confirmed_categories.len() != category_ids.len()
+                || current_categories.len() != category_ids.len()
+                || current_categories
+                    .iter()
+                    .any(|id| !confirmed_categories.contains(id))
+            {
+                return Err("分类列表已变化，请关闭确认窗口后重新操作。".into());
+            }
+        }
         for record in records {
             crate::recycle::write_record(&tx, &record)?;
         }
         let count = tx
             .execute(&format!("DELETE FROM {table}"), [])
             .map_err(db_error)?;
+        if kind == "phrase" {
+            tx.execute("DELETE FROM categories WHERE kind='phrase'", [])
+                .map_err(db_error)?;
+        }
         tx.commit().map_err(db_error)?;
         Ok(count)
     }
@@ -1434,6 +1462,11 @@ mod tests {
             .is_empty());
     }
 
+    fn category_state(categories: &[Category]) -> serde_json::Value {
+        let mut sorted = categories.to_vec();
+        sorted.sort_by(|a, b| a.id.cmp(&b.id));
+        serde_json::to_value(sorted).unwrap()
+    }
     pub fn sample() -> Phrase {
         Phrase {
             id: String::new(),
@@ -1490,7 +1523,7 @@ mod tests {
             .reorder_categories(&[followed.into()], "phrase", None)
             .is_err());
         assert!(store
-            .delete_local_content("phrase", &[reference.into()], true)
+            .delete_local_content("phrase", &[reference.into()], true, &[])
             .is_err());
         assert_eq!(
             serde_json::to_value(store.library().unwrap()).unwrap(),
@@ -1561,9 +1594,20 @@ mod tests {
             })
             .unwrap();
         let before = store.library().unwrap();
+        let category_ids = before
+            .categories
+            .iter()
+            .filter(|c| c.kind == "phrase")
+            .map(|c| c.id.clone())
+            .collect::<Vec<_>>();
         assert_eq!(
             store
-                .delete_local_content("phrase", &[first.clone(), second.clone()], true)
+                .delete_local_content(
+                    "phrase",
+                    &[first.clone(), second.clone()],
+                    true,
+                    &category_ids
+                )
                 .unwrap(),
             2
         );
@@ -1571,7 +1615,14 @@ mod tests {
         assert!(after.phrases.is_empty());
         assert_eq!(
             serde_json::to_value(&after.categories).unwrap(),
-            serde_json::to_value(&before.categories).unwrap()
+            serde_json::to_value(
+                before
+                    .categories
+                    .iter()
+                    .filter(|c| c.kind == "file")
+                    .collect::<Vec<_>>()
+            )
+            .unwrap()
         );
         assert_eq!(
             serde_json::to_value(&after.files).unwrap(),
@@ -1586,27 +1637,31 @@ mod tests {
             serde_json::to_value(&before.settings).unwrap()
         );
         let records = store.recycle_records().unwrap();
-        assert_eq!(records.len(), 3);
+        assert_eq!(records.len(), 2);
         let new_records: Vec<_> = records
             .iter()
             .filter(|r| r.id != old_record)
             .map(|r| r.id.clone())
             .collect();
-        assert_eq!(store.restore_recycled(&new_records, false).unwrap(), 2);
+        assert_eq!(store.restore_recycled(&new_records, false).unwrap(), 1);
+        assert_eq!(
+            category_state(&store.categories().unwrap()),
+            category_state(&before.categories)
+        );
         assert_eq!(
             serde_json::to_value(store.phrase(&first).unwrap()).unwrap(),
             serde_json::to_value(&before.phrases[0]).unwrap()
         );
         assert_eq!(
             store
-                .delete_local_content("common", &[common], false)
+                .delete_local_content("common", &[common], false, &[])
                 .unwrap(),
             1
         );
         assert_eq!(store.library().unwrap().phrases.len(), 2);
         assert_eq!(
             store
-                .delete_local_content("phrase", &[first, second], false)
+                .delete_local_content("phrase", &[first, second], false, &category_ids)
                 .unwrap(),
             2
         );
@@ -1618,7 +1673,110 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         assert!(store.library().unwrap().phrases.is_empty());
         assert!(store.common_phrases().unwrap().is_empty());
+        assert!(store.categories().unwrap().iter().all(|c| c.kind == "file"));
         assert_eq!(store.library().unwrap().files.len(), 1);
+    }
+    #[test]
+    fn bulk_delete_empty_categories_restores_complete_tree_and_stays_empty_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = crate::store::test_store(dir.path()).unwrap();
+        let root = store
+            .save_category(Category {
+                id: String::new(),
+                name: "空分类".into(),
+                kind: "phrase".into(),
+                parent_id: None,
+                position: 1,
+                background: "#84c394".into(),
+            })
+            .unwrap();
+        store
+            .save_category(Category {
+                id: String::new(),
+                name: "空分组".into(),
+                kind: "phrase".into(),
+                parent_id: Some(root),
+                position: 0,
+                background: String::new(),
+            })
+            .unwrap();
+        let before = store.categories().unwrap();
+        let ids = before
+            .iter()
+            .filter(|c| c.kind == "phrase")
+            .map(|c| c.id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            store
+                .delete_local_content("phrase", &[], true, &ids)
+                .unwrap(),
+            0
+        );
+        assert!(store.categories().unwrap().iter().all(|c| c.kind == "file"));
+        let records = store.recycle_records().unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records
+            .iter()
+            .all(|r| r.kind == "primary-category" && r.phrases.is_empty()));
+        assert_eq!(
+            store
+                .restore_recycled(
+                    &records.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+                    false
+                )
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            category_state(&store.categories().unwrap()),
+            category_state(&before)
+        );
+        assert_eq!(
+            store
+                .delete_local_content("phrase", &[], false, &ids)
+                .unwrap(),
+            0
+        );
+        drop(store);
+        let reopened = Store::open(dir.path()).unwrap();
+        assert!(reopened
+            .categories()
+            .unwrap()
+            .iter()
+            .all(|c| c.kind == "file"));
+        assert!(reopened.recycle_records().unwrap().is_empty());
+    }
+    #[test]
+    fn bulk_delete_rejects_changed_categories_and_rolls_back_category_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = crate::store::test_store(dir.path()).unwrap();
+        let phrase = store.save_phrase(sample(), None).unwrap();
+        let before = serde_json::to_value(store.library().unwrap()).unwrap();
+        for categories in [
+            vec![],
+            vec!["common".into(), "common".into()],
+            vec!["local-files".into()],
+        ] {
+            assert!(store
+                .delete_local_content("phrase", std::slice::from_ref(&phrase), true, &categories)
+                .unwrap_err()
+                .contains("分类列表已变化"));
+            assert_eq!(
+                serde_json::to_value(store.library().unwrap()).unwrap(),
+                before
+            );
+            assert!(store.recycle_records().unwrap().is_empty());
+        }
+        store.conn.execute_batch("CREATE TRIGGER simulate_category_failure BEFORE DELETE ON categories BEGIN SELECT RAISE(ABORT,'模拟分类删除失败'); END;").unwrap();
+        assert!(store
+            .delete_local_content("phrase", &[phrase], true, &["common".into()])
+            .unwrap_err()
+            .contains("模拟分类删除失败"));
+        assert_eq!(
+            serde_json::to_value(store.library().unwrap()).unwrap(),
+            before
+        );
+        assert!(store.recycle_records().unwrap().is_empty());
     }
     #[test]
     fn bulk_delete_rejects_stale_duplicate_missing_or_wrong_scope_ids() {
@@ -1632,19 +1790,19 @@ mod tests {
             vec![first.clone(), "不存在".into()],
         ] {
             assert!(store
-                .delete_local_content("phrase", &ids, true)
+                .delete_local_content("phrase", &ids, true, &["common".into()])
                 .unwrap_err()
                 .contains("列表已变化"));
             assert_eq!(store.library().unwrap().phrases.len(), 2);
             assert!(store.recycle_records().unwrap().is_empty());
         }
         assert!(store
-            .delete_local_content("file", &[first.clone(), second.clone()], false)
+            .delete_local_content("file", &[first.clone(), second.clone()], false, &[])
             .is_err());
         assert_eq!(store.library().unwrap().phrases.len(), 2);
         assert_eq!(
             store
-                .delete_local_content("phrase", &[second, first], true)
+                .delete_local_content("phrase", &[second, first], true, &["common".into()])
                 .unwrap(),
             2
         );
@@ -1653,14 +1811,30 @@ mod tests {
     fn bulk_phrase_restore_preserves_order_for_reversed_selection() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = crate::store::test_store(dir.path()).unwrap();
+        let second_root = store
+            .save_category(Category {
+                id: String::new(),
+                name: "第二分类".into(),
+                kind: "phrase".into(),
+                parent_id: None,
+                position: 1,
+                background: String::new(),
+            })
+            .unwrap();
         for title in ["第一", "第二", "第三"] {
             let mut p = sample();
             p.title = title.into();
+            if title == "第二" {
+                p.root_id = second_root.clone();
+            }
             store.save_phrase(p, None).unwrap();
         }
         let before = store.library().unwrap();
         let ids: Vec<_> = before.phrases.iter().map(|p| p.id.clone()).collect();
-        store.delete_local_content("phrase", &ids, true).unwrap();
+        let category_ids = vec!["common".into(), second_root];
+        store
+            .delete_local_content("phrase", &ids, true, &category_ids)
+            .unwrap();
         let mut records = store.recycle_records().unwrap();
         records.sort_by_key(|r| std::cmp::Reverse(r.phrases[0].position));
         store
@@ -1669,9 +1843,18 @@ mod tests {
                 false,
             )
             .unwrap();
+        let after = store.library().unwrap();
+        assert_eq!(after.phrases.len(), before.phrases.len());
+        for phrase in &before.phrases {
+            assert_eq!(
+                serde_json::to_value(after.phrases.iter().find(|p| p.id == phrase.id).unwrap())
+                    .unwrap(),
+                serde_json::to_value(phrase).unwrap()
+            );
+        }
         assert_eq!(
-            serde_json::to_value(&store.library().unwrap().phrases).unwrap(),
-            serde_json::to_value(&before.phrases).unwrap()
+            category_state(&after.categories),
+            category_state(&before.categories)
         );
         assert!(store.recycle_records().unwrap().is_empty());
     }
@@ -1711,7 +1894,7 @@ mod tests {
             };
             store.conn.execute_batch(&format!("CREATE TRIGGER simulate_delete_failure BEFORE DELETE ON {table} WHEN OLD.id='{}' BEGIN SELECT RAISE(ABORT,'模拟删除失败'); END;", ids[1])).unwrap();
             assert!(store
-                .delete_local_content(kind, &ids, true)
+                .delete_local_content(kind, &ids, true, &["common".into()])
                 .unwrap_err()
                 .contains("模拟删除失败"));
             let library = store.library().unwrap();

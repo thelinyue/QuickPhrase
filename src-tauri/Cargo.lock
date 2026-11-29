@@ -3137,6 +3137,7 @@ dependencies = [
  "uuid",
  "webview2-com",
  "windows",
+ "zeroize",
  "zip 9.0.1",
 ]
 

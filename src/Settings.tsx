@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getVersion } from '@tauri-apps/api/app';
 import { open } from '@tauri-apps/plugin-dialog';
 import { call } from './api';
-import { Button, CategoryColorPicker, Feedback, FormDialog, phraseTitleColor, Titlebar, type DialogSpec } from './ui';
+import { Button, CategoryColorPicker, Feedback, FormDialog, HelpPopover, phraseTitleColor, Titlebar, type DialogSpec } from './ui';
 import { categoryLabel, type Library, type Settings } from './types';
 import { McpSettings } from './McpSettings';
 import { TeamSettings } from './TeamSettings';
@@ -14,10 +14,10 @@ import { useSettingsSave } from './useSettingsSave';
 import { useCloseGuard } from './close';
 import { useNotices } from './notices';
 
-/** 序号只录入一次组合键。草稿显示到保存回执，失败后回到原绑定，不遗留看似已保存的值。 */
+/** 序号只录入一次组合键。草稿显示到保存回执，失败保留草稿并显示错误，实际生效值仍由保存回执决定。 */
 function SequenceBinding({ index, value, disabled, save, error }: { index: number; value: string; disabled: boolean; save: (value: string) => Promise<boolean>; error: (message: string) => void }) {
   const [draft, setDraft] = useState<string | null>(null);
-  const record = async (value: string) => { setDraft(value); try { await save(value); } finally { setDraft(null); } };
+  const record = async (value: string) => { setDraft(value); if (await save(value)) setDraft(null); };
   return <div className="sequence-binding"><label htmlFor={`sequence-${index}`}>发送序号{index + 1}</label><input id={`sequence-${index}`} type="text" value={draft ?? value} placeholder="未绑定" readOnly disabled={disabled} title="点击后按单个组合键录入" onKeyDown={e => {
     if (e.key === 'Tab' || e.key === 'Escape') return;
     e.preventDefault();
@@ -26,34 +26,34 @@ function SequenceBinding({ index, value, disabled, save, error }: { index: numbe
     const mods = [[e.ctrlKey, 'Ctrl'], [e.altKey, 'Alt'], [e.shiftKey, 'Shift'], [e.metaKey, 'Win']].filter(([active]) => active).map(([, name]) => name);
     if (!mods.length || !/^[A-Z0-9]$|^F(?:[1-9]|1[0-9]|2[0-4])$/.test(key)) { error('序号快捷键请录入单个组合键，例如 Ctrl+1。'); return; }
     void record([...mods, key].join('+'));
-  }} /><Button variant="ghost" type="button" aria-label={`关闭序号${index + 1}快捷键`} disabled={disabled || !value} onClick={() => void record('')}>关闭</Button></div>;
+  }} /><Button variant="ghost" type="button" aria-label={`关闭序号${index + 1}快捷键`} disabled={disabled || !value} onClick={() => void record('')}>清除</Button></div>;
 }
 
 const tabs = ['常用设置', '界面设置', '吸附设置', '账号', 'AI 连接', '导入数据', '导出数据', '快捷键', '缓存管理', '问题诊断', '关于'];
 const accountTab = (tab: string) => ['共享话术', '账号与同步', '账号与共享'].includes(tab) ? '账号' : tab;
 const FieldErrors = createContext<Record<string, string>>({});
-function Row({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
+function Row({ label, children, hint }: { label: ReactNode; children: ReactNode; hint?: string }) {
   const errors = useContext(FieldErrors), ref = useRef<HTMLDivElement>(null); const [message, setMessage] = useState('');
   useLayoutEffect(() => { setMessage([...new Set(Array.from(ref.current?.querySelectorAll<HTMLElement>('[data-setting]') || []).map(el => errors[el.dataset.setting!]).filter(Boolean))].join(' ')); }, [errors]);
   return <div ref={ref} className="settings-row" title={hint}><span className="settings-label">{label}</span><div className="settings-options">{children}</div>{hint && <p className="settings-hint">{hint}</p>}{message && <p role="alert" className="validation-error">{message}</p>}</div>;
 }
 /** 输入过程不随后台快照重建；未提交文字保留，结束编辑后接受实际生效值。 */
 function SettingInput({ value, save, label, ...props }: { value: string; save: (value: string) => Promise<boolean>; label: string } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'onBlur'>) {
-  const [draft, setDraft] = useState(value); const focused = useRef(false);
-  useEffect(() => { if (!focused.current) setDraft(value); }, [value]);
-  return <input {...props} aria-label={label} value={draft} onChange={e => setDraft(e.target.value)} onFocus={e => { focused.current = true; props.onFocus?.(e); }} onBlur={() => { focused.current = false; if (draft !== value) void save(draft).then(ok => { if (!ok && !focused.current) setDraft(value); }); }} />;
+  const [draft, setDraft] = useState(value); const focused = useRef(false); const failed = useRef(false);
+  useEffect(() => { if (!focused.current && !failed.current) setDraft(value); }, [value]);
+  return <input {...props} aria-label={label} value={draft} onChange={e => setDraft(e.target.value)} onFocus={e => { focused.current = true; props.onFocus?.(e); }} onBlur={() => { focused.current = false; if (draft !== value) void save(draft).then(ok => { failed.current = !ok; }); }} />;
 }
 
 /** 位置示意只读取现有设置，用布局表达侧栏与底部面板的关系，不操作真实聊天窗口。 */
 function DockIllustration({ settings }: { settings: Settings }) {
   const side = settings.dockSide === 'left' ? '左侧' : '右侧';
   const bottom = [settings.dockSearch && '搜索', settings.dockCommon && '常用短语'].filter(Boolean).join('与');
-  return <figure className="dock-illustration"><figcaption>位置示意</figcaption>
+  return <figure className="dock-illustration"><figcaption>位置示意<HelpPopover name="位置示意说明"><p>底部搜索与常用短语可在“界面设置”中开关。</p></HelpPopover></figcaption>
     <div className="dock-preview" data-side={settings.dockSide} role="img" aria-label={`闪语位于聊天窗口${side}${bottom ? `，底部显示${bottom}` : '，底部面板已关闭'}`}>
       <div className="dock-preview-sidebar" aria-hidden="true"><strong>闪语</strong><i /><i /><i /><i /></div>
       <div className="dock-preview-chat" aria-hidden="true"><strong>聊天窗口</strong><div className="dock-preview-messages"><i /><i /></div><span>输入区</span></div>
       {bottom && <div className="dock-preview-bottom" aria-hidden="true">{settings.dockCommon && <div className="dock-preview-common">常用短语</div>}{settings.dockSearch && <div className="dock-preview-search">搜索</div>}</div>}
-    </div><p className="settings-hint">底部搜索与常用短语可在“界面设置”中开关。</p>
+    </div>
   </figure>;
 }
 
@@ -106,6 +106,8 @@ export function SettingsWindow({ library, initialTab, initialCategoryId = '', in
   }, []);
   const savingRef = useRef(false);
   const [dialog, setDialog] = useState<DialogSpec | null>(null);
+  const currentLibrary = useRef(library.libraryId); currentLibrary.current = library.libraryId;
+  const phraseCategories = library.categories.filter(c => c.kind === 'phrase' && !c.readOnly);
   const [transferTeam, setTransferTeam] = useState(initialTeamId); const [transferCategory, setTransferCategory] = useState(initialCategoryId);
   const [cache, setCache] = useState(0);
   const [colorCategory, setColorCategory] = useState(initialCategoryId || library.categories.find(c => !c.parentId)?.id || '');
@@ -133,45 +135,62 @@ export function SettingsWindow({ library, initialTab, initialCategoryId = '', in
   /** 确认窗口固定本次内容主键；其他窗口新增或删除后由后端拒绝旧列表，避免误删未确认内容。 */
   function deleteLocal(kind: 'phrase' | 'common') {
     const ids = (kind === 'phrase' ? library.phrases : library.commonPhrases).map(item => item.id); const label = kind === 'phrase' ? '个人话术' : '常用短语';
+    const libraryId = library.libraryId;
+    const categoryIds = phraseCategories.map(c => c.id);
+    const rootCount = phraseCategories.filter(c => !c.parentId).length;
+    const groupCount = phraseCategories.length - rootCount;
     setDialog({ title: `删除全部${label}`, hasDraft: false, submit: '确认删除', danger: true, fields: <div className="cache-delete-confirm"><p>将删除全部 {ids.length} 条{label}，请谨慎操作。</p>
-      {kind === 'phrase' ? <><label><input type="checkbox" name="recycle" defaultChecked />删除的话术移入回收站（可以还原）</label><p className="settings-hint">取消勾选将永久删除，无法恢复。</p><p className="settings-hint">分类、常用短语、文件关联、图片素材和源文件会保留。</p></> : <><p className="validation-error">常用短语不进入回收站，删除后无法恢复。建议先导出完整备份。</p><p className="settings-hint">个人话术、分类、图片素材和文件关联会保留。</p></>}
-    </div>, onSubmit: async data => { const count = await call<number>('delete_local_content', { kind, ids, recycle: kind === 'phrase' && data.has('recycle') }); notices.success(`已删除 ${count} 条${label}`); } });
+      {kind === 'phrase' ? <><p>同时删除 {rootCount} 个一级分类、{groupCount} 个二级分类。</p><label><input type="checkbox" name="recycle" defaultChecked />话术和分类移入回收站（可以还原）</label><p className="settings-hint">取消勾选将永久删除，无法恢复。</p><p className="settings-hint">常用短语、文件关联、图片素材和源文件会保留。</p></> : <><p className="validation-error">常用短语不进入回收站，删除后无法恢复。建议先导出完整备份。</p><p className="settings-hint">个人话术、分类、图片素材和文件关联会保留。</p></>}
+    </div>, onSubmit: async data => {
+      if (currentLibrary.current !== libraryId) throw new Error('个人库已切换，请关闭确认窗口后重新操作。');
+      const count = await call<number>('delete_local_content', { kind, ids, libraryId, recycle: kind === 'phrase' && data.has('recycle'), ...(kind === 'phrase' ? { categoryIds } : {}) });
+      notices.success(kind === 'phrase' ? `已删除 ${count} 条个人话术、${rootCount} 个一级分类、${groupCount} 个二级分类` : `已删除 ${count} 条${label}`);
+    } });
   }
   const folder = (kind: string) => void call('open_directory', { kind }).catch(e => setMessage(String(e)));
   let content: ReactNode;
-  if (tab === '常用设置') content = <div className="general-settings"><Row label="应用设置"><div className="startup-grid">{checkbox('startup', '开机启动')}{checkbox('tray', '最小化到托盘')}{checkbox('showFloatingOnMinimize', '最小化显示悬浮窗')}</div></Row>
-    <Row label="系统缩放"><span className="system-scale-status">自动适配 Windows 缩放比例</span></Row>
-    <Row label="发送按键模式" hint="发送按键应与目标软件中的设置一致，直接发送时生效。">{radio('enter', 'enter', 'Enter 键')}{radio('enter', 'ctrl-enter', 'Ctrl+Enter 键')}</Row>
-    <Row label="搜索匹配方式">{radio('searchMode', 'fuzzy', '模糊匹配')}{radio('searchMode', 'exact', '精确匹配')}</Row>
-    <Row label="搜索结果使用后">{radio('exitSearch', true, '退出搜索结果界面')}{radio('exitSearch', false, '保留搜索结果界面')}</Row>
-    <Row label="话术双击" hint="保留目标现有草稿；直接发送作用于输入区的最终内容。">{radio('phraseDoubleClick', 'insert', '输入到编辑区')}{radio('phraseDoubleClick', 'send', '直接发送')}</Row>
-    <Row label="悬浮时贴边自动隐藏">{checkbox('edgeAutoHide', '开启', '悬浮时贴边自动隐藏')}</Row>
-    <Row label="贴边隐藏防误触" hint="独立主窗口贴屏幕左右边缘时隐藏，鼠标停留指定时长后展开。">{radio('edgeRevealDelay', 0, '不等待', !settings.edgeAutoHide)}{radio('edgeRevealDelay', 500, '等0.5秒', !settings.edgeAutoHide)}{radio('edgeRevealDelay', 1000, '等1秒', !settings.edgeAutoHide)}</Row>
-    <Row label="分段发送间隔" hint="两段之间的间隔，默认500毫秒。"><div className="interval-presets">{radio('interval', 100, <span>间隔小<small>（100毫秒）</small></span>)}{radio('interval', 500, <span>间隔正常<small>（500毫秒）</small></span>)}{radio('interval', 1000, <span>间隔大<small>（1000毫秒）</small></span>)}</div><label>自定义{number('interval', '自定义分段间隔', 0, 10000)}毫秒</label></Row></div>;
+  if (tab === '常用设置') content = <div className="general-settings">
+    <section className="settings-section"><h2 className="settings-section-title">应用与窗口</h2>
+      <Row label="启动与最小化"><div className="startup-grid">{checkbox('startup', '开机启动')}{checkbox('tray', '最小化到托盘')}{checkbox('showFloatingOnMinimize', '最小化显示悬浮窗')}</div></Row>
+      <Row label={<>贴边隐藏<HelpPopover name="贴边隐藏说明"><p>独立主窗口贴屏幕左右边缘时隐藏，鼠标停留后展开。</p></HelpPopover></>}>{checkbox('edgeAutoHide', '开启', '悬浮时贴边自动隐藏')}</Row>
+      {settings.edgeAutoHide && <Row label="停留展开">{radio('edgeRevealDelay', 0, '不等待')}{radio('edgeRevealDelay', 500, '等0.5秒')}{radio('edgeRevealDelay', 1000, '等1秒')}</Row>}
+    </section>
+    <section className="settings-section"><h2 className="settings-section-title">发送</h2>
+      <Row label={<>发送按键<HelpPopover name="发送按键说明"><p>需与目标软件的发送按键一致。</p></HelpPopover></>}>{radio('enter', 'enter', 'Enter 键')}{radio('enter', 'ctrl-enter', 'Ctrl+Enter 键')}</Row>
+      <Row label="话术双击" hint={settings.phraseDoubleClick === 'send' ? '将发送输入区全部内容（含草稿）。' : undefined}>{radio('phraseDoubleClick', 'insert', '输入到编辑区')}{radio('phraseDoubleClick', 'send', '直接发送')}</Row>
+      <Row label="分段间隔"><div className="interval-presets">{radio('interval', 100, '100 毫秒')}{radio('interval', 500, '500 毫秒（默认）')}{radio('interval', 1000, '1000 毫秒')}</div><label>自定义{number('interval', '自定义分段间隔', 0, 10000)}毫秒</label></Row>
+    </section>
+    <section className="settings-section"><h2 className="settings-section-title">搜索</h2>
+      <Row label="匹配方式">{radio('searchMode', 'fuzzy', '模糊匹配')}{radio('searchMode', 'exact', '精确匹配')}</Row>
+      <Row label="使用结果后">{radio('exitSearch', true, '退出搜索')}{radio('exitSearch', false, '保留搜索')}</Row>
+    </section>
+  </div>;
   else if (tab === '界面设置') content = <div className="interface-settings">
     <section className="settings-section"><h2 className="settings-section-title">面板与显示</h2><div className="panel-settings"><div className="panel-options">{checkbox('showSearch', '显示主窗口搜索功能')}{checkbox('showCommon', '显示主窗口常用短语')}{checkbox('dockSearch', '显示底部吸附搜索栏')}{checkbox('dockCommon', '显示底部吸附常用短语')}{checkbox('freeResize', '支持窗口自由拉宽拉窄')}{checkbox('showNumbers', '显示话术序号')}{checkbox('rememberDock', '记住主窗口吸附状态')}{checkbox('pinned', '主窗口置顶')}</div></div></section>
     <section className="settings-section"><h2 className="settings-section-title">主题与文字</h2>
     <Row label="主题风格"><select aria-label="主题风格" data-setting="theme" value={settings.theme} disabled={busy('theme')} onChange={e => void change({ theme: e.target.value as Settings['theme'] })}>{([['default', '雾蓝灰（默认）'], ['green', '清新绿'], ['blue', '竹月蓝'], ['black', '鸦青黑'], ['pink', '少女粉'], ['lavender', '长春花蓝'], ['orange', '活力橙']] as const).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Row>
     <Row label="话术字体大小"><select aria-label="话术字体大小" data-setting="fontSize" value={settings.fontSize} disabled={busy('fontSize')} onChange={e => void change({ fontSize: Number(e.target.value) })}>{[...new Set([10, 12, 14, 16, 18, settings.fontSize])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}</option>)}</select></Row>
-    <Row label="话术标题字体颜色" hint="默认使用暖橙色，单条话术自行设置的颜色优先。"><span data-setting="titleColor"><CategoryColorPicker label="话术标题" fontColor value={phraseTitleColor('', settings.titleColor) || ''} defaultColor={defaultTitleColor} disabled={busy('titleColor')} onChange={color => void change({ titleColor: color || '#ff5100' })} /></span></Row>
+    <Row label={<>标题颜色<HelpPopover name="标题颜色说明"><p>单条话术自行设置的颜色优先。</p></HelpPopover></>}><span data-setting="titleColor"><CategoryColorPicker label="话术标题" fontColor value={phraseTitleColor('', settings.titleColor) || ''} defaultColor={defaultTitleColor} disabled={busy('titleColor')} onChange={color => void change({ titleColor: color || '#ff5100' })} /></span></Row>
+
     </section><section className="settings-section"><h2 className="settings-section-title">分类与列表</h2>
     {/* 原生下拉负责键盘、取消和焦点；选择另一项才交换两个位置，点击本身不保存。 */}
-    <Row label="类目显示位置排序" hint="点击选择，交换位置。">{([{ key: 'filesFirst', label: '类目', options: ['话术', '文件'] }, { key: 'teamsFirst', label: '话术库', options: ['个人话术', '共享话术'] }] as const).map(({ key, label, options }) => <div key={key} className="setting-tab-order" role="group" aria-label={`${label}显示位置排序`}>{(settings[key] ? [...options].reverse() : options).map((item, index) => <select key={index} aria-label={`${label}第${index + 1}位`} title="点击选择并交换位置" data-setting={key} value={item} disabled={busy(key)} onChange={e => { if (e.target.value !== item) void change({ [key]: !settings[key] }); }}>{options.map(option => <option key={option} value={option}>{option}</option>)}</select>)}</div>)}</Row>
+    <Row label="显示顺序">{([{ key: 'filesFirst', label: '类目', options: ['话术', '文件'] }, { key: 'teamsFirst', label: '话术库', options: ['个人话术', '共享话术'] }] as const).map(({ key, label, options }) => <div key={key} className="setting-tab-order" role="group" aria-label={`${label}显示位置排序`}>{(settings[key] ? [...options].reverse() : options).map((item, index) => <select key={index} aria-label={`${label}第${index + 1}位`} data-setting={key} value={item} disabled={busy(key)} onChange={e => { if (e.target.value !== item) void change({ [key]: !settings[key] }); }}>{options.map(option => <option key={option} value={option}>{option}</option>)}</select>)}</div>)}</Row>
     <Row label="分类默认背景色"><span data-setting="phraseCategoryColor"><CategoryColorPicker label="个人分类" value={settings.phraseCategoryColor} defaultColor={defaultCategoryColor} disabled={busy('phraseCategoryColor')} onChange={color => void change({ phraseCategoryColor: color })} /></span><span data-setting="fileCategoryColor"><CategoryColorPicker label="文件分类" value={settings.fileCategoryColor} defaultColor={defaultCategoryColor} disabled={busy('fileCategoryColor')} onChange={color => void change({ fileCategoryColor: color })} /></span></Row>
-    <Row label="一级分类背景色" hint="仅修改所选一级分类标签；恢复默认后使用上方分类默认背景色。"><select aria-label="背景色所属分类" value={colorCategory} disabled={saving} onChange={e => setColorCategory(e.target.value)}>{library.categories.filter(c => !c.parentId).map(c => <option value={c.id} key={c.id}>{categoryLabel(c, library.categories)}{c.kind === 'file' ? '（文件）' : ''}</option>)}</select><CategoryColorPicker key={colorCategory} label={category?.name || '分类'} value={category?.background || ''} defaultColor={(category?.kind === 'file' ? settings.fileCategoryColor : settings.phraseCategoryColor) || defaultCategoryColor} disabled={saving || !category} onChange={color => void categoryColor(color)} /></Row>
+    <Row label="单个分类背景色"><select aria-label="背景色所属分类" value={colorCategory} disabled={saving} onChange={e => setColorCategory(e.target.value)}>{library.categories.filter(c => !c.parentId).map(c => <option value={c.id} key={c.id}>{categoryLabel(c, library.categories)}{c.kind === 'file' ? '（文件）' : ''}</option>)}</select><CategoryColorPicker key={colorCategory} label={category?.name || '分类'} value={category?.background || ''} defaultColor={(category?.kind === 'file' ? settings.fileCategoryColor : settings.phraseCategoryColor) || defaultCategoryColor} disabled={saving || !category} onChange={color => void categoryColor(color)} /></Row>
     <Row label="话术显示模式">{([[true, true, '显示标题和内容'], [true, false, '只显示标题'], [false, true, '只显示内容']] as const).map(([showTitle, showPreview, text]) => <label key={text}><input type="radio" name="display-mode" checked={settings.showTitle === showTitle && settings.showPreview === showPreview} data-setting="showTitle" disabled={busy('showTitle', 'showPreview')} onChange={() => void change({ showTitle, showPreview })} />{text}</label>)}</Row>
     <Row label="二级分类下的话术">{radio('expand', true, '默认展开')}{radio('expand', false, '默认收起')}</Row>
-    </section><section className="settings-section"><h2 className="settings-section-title">区域高度</h2>
-    <Row label="话术分类区域高度" hint="最小31—200像素；自动换行，超出200可滚动。">{number('categoryHeight', '一级分类区域高度', 31, 200)}</Row>
-    <Row label="文件分类区域高度">{number('fileCategoryHeight', '文件分类区域高度', 31, 200)}</Row>
-    <Row label="侧边短语区域最大高度">{number('commonHeight', '侧边短语区域最大高度', 28, 300)}</Row>
-    <Row label="底部吸附短语每行显示" hint="底部面板跟随目标窗口；超出指定行数时可滚动查看。">{radio('dockCommonRows', 1, '一行')}{radio('dockCommonRows', 2, '两行')}{radio('dockCommonRows', 3, '三行')}{radio('dockCommonRows', 0, '完全自适应')}</Row></section>
+    </section><section className="settings-section"><h2 className="settings-section-title">区域高度<HelpPopover name="区域高度说明"><p>分类区域自动换行，超出高度可滚动查看。底部短语超出所选行数时可滚动。</p></HelpPopover></h2>
+    <Row label="话术分类（像素）">{number('categoryHeight', '一级分类区域高度', 31, 200)}</Row>
+    <Row label="文件分类（像素）">{number('fileCategoryHeight', '文件分类区域高度', 31, 200)}</Row>
+    <Row label="短语上限（像素）">{number('commonHeight', '侧边短语区域最大高度', 28, 300)}</Row>
+    <Row label="底部短语行数">{radio('dockCommonRows', 1, '一行')}{radio('dockCommonRows', 2, '两行')}{radio('dockCommonRows', 3, '三行')}{radio('dockCommonRows', 0, '自适应')}</Row></section>
   </div>;
-  else if (tab === '吸附设置') content = <><p>请选择使用聊天工具时，话术窗口的跟随位置：</p><div className="setting-block">{radio('dockSide', 'left', '聊天窗口左侧')}{radio('dockSide', 'right', '聊天窗口右侧')}</div><div className="setting-block"><p>请选择要吸附的软件：</p><div className="dock-software">{checkbox('dock', '企业微信')}</div></div><DockIllustration settings={settings} /></>;
+  else if (tab === '吸附设置') content = <><Row label="跟随位置">{radio('dockSide', 'left', '聊天窗口左侧')}{radio('dockSide', 'right', '聊天窗口右侧')}</Row><Row label="吸附软件">{checkbox('dock', '企业微信')}</Row><DockIllustration settings={settings} /></>;
   else if (tab === '导入数据' || tab === '导出数据') content = <DataTransfer key={`${tab}:${transferTeam}:${transferCategory}`} mode={tab === '导入数据' ? 'import' : 'export'} library={library} initialTeamId={transferTeam} initialCategoryId={transferCategory} />;
   else if (tab === '快捷键') content = <div className="hotkey-settings">
-    {([['定位到搜索', 'searchHotkey', '上下键选择搜索结果，Enter 添加到输入区，Esc 退出'], ['显示／隐藏侧栏', 'windowHotkey', '左右键选择分类，上下键选择内容，Enter 添加到输入区'], ['定位到常用短语', 'commonHotkey', '左右键、上下键选择短语，Enter 直接发送']] as const).map(([label, key, hint]) => <div className="hotkey-row" key={key}><div className="hotkey-main"><span>{label}</span><strong>Alt键</strong><span>＋</span><SettingInput data-setting={key} type="text" maxLength={1} value={settings[key]} label={`${label}快捷键`} onFocus={e => e.target.select()} disabled={busy(key)} save={value => change({ [key]: value.toUpperCase() })} />{errors[key] && <small role="alert" className="validation-error">{errors[key]}</small>}</div><p>{hint}</p></div>)}
-    <div className="sequence-settings"><div className="hotkey-section-title"><strong>序号话术快捷键</strong><div>{checkbox('sequenceHotkeys', '开启', '开启序号快捷键')}<span className="settings-hint">关闭设置窗口后生效。</span></div></div>
+    <div className="settings-section-heading"><p className="settings-hint">关闭设置窗口后生效。</p><HelpPopover name="键盘操作说明"><p>搜索结果用上下键选择，Enter 添加到输入区，Esc 退出。</p><p>侧栏用左右键选择分类，上下键选择内容，Enter 添加到输入区。</p><p>常用短语用方向键选择，Enter 直接发送。</p></HelpPopover></div>
+    {([['定位到搜索', 'searchHotkey'], ['显示／隐藏侧栏', 'windowHotkey'], ['定位到常用短语', 'commonHotkey']] as const).map(([label, key]) => <div className="hotkey-row" key={key}><div className="hotkey-main"><span>{label}</span><strong>Alt</strong><span>＋</span><SettingInput data-setting={key} type="text" maxLength={1} value={settings[key]} label={`${label}快捷键`} onFocus={e => e.target.select()} disabled={busy(key)} save={value => change({ [key]: value.toUpperCase() })} />{errors[key] && <small role="alert" className="validation-error">{errors[key]}</small>}</div></div>)}
+    <div className="sequence-settings"><div className="hotkey-section-title"><strong>序号话术快捷键</strong><div>{checkbox('sequenceHotkeys', '开启', '开启序号快捷键')}</div></div>
       <div className="sequence-send-option"><label><input type="checkbox" checked={!!settings.sequenceDirectSend} disabled={busy('sequenceDirectSend')} onChange={e => void change({ sequenceDirectSend: e.target.checked })} />直接发送</label><span className="settings-hint">未勾选时仅添加到输入区。</span></div>
       <div className="sequence-bindings">{(settings.sequenceBindings || Array.from({ length: 10 }, (_, i) => `Ctrl+${(i + 1) % 10}`)).map((binding, index) => <SequenceBinding key={index} index={index} value={binding} disabled={busy('sequenceBindings')} error={setMessage} save={value => { const bindings = [...settings.sequenceBindings]; bindings[index] = value; return change({ sequenceBindings: bindings }); }} />)}</div>
     </div>
@@ -179,13 +198,15 @@ export function SettingsWindow({ library, initialTab, initialCategoryId = '', in
       <div className="hotkey-section-title"><strong>生效范围</strong><div>{checkbox('globalPhraseHotkeys', '全局生效')}<span className="settings-hint">适用于序号和自定义快捷键。</span></div></div>
       <p className="settings-hint">默认仅在闪语或目标窗口生效；勾选“全局生效”后可用于其他窗口。</p>
     </div>
+
   </div>;
-  else if (tab === '缓存管理') content = <div className="cache-settings"><div className="setting-block"><Button variant="secondary" className="wide-button" onClick={() => folder('cache')}>打开本地缓存文件夹</Button></div>
-    <div className="setting-block"><h2 className="settings-heading">一键删除（请谨慎操作）</h2><div className="setting-buttons"><Button disabled={!library.phrases.length} onClick={() => deleteLocal('phrase')}>个人话术</Button><Button disabled={!library.commonPhrases.length} onClick={() => deleteLocal('common')}>常用短语</Button></div></div>
-    <div className="setting-block"><h2 className="settings-heading">清理本地缓存</h2><div className="setting-buttons"><Button onClick={() => void clear('thumbnails')}>清理缩略图</Button><Button onClick={() => void clear('temp')}>清理临时文件</Button></div><p className="settings-hint">可重新生成的缓存：{(cache / 1024 / 1024).toFixed(2)} MB</p><p className="settings-hint">清理缓存会保留话术、图片素材和关联的原文件。</p></div></div>;
-  else content = <><div className="about-brand"><img src="/shanyu.png" width="72" height="72" alt="" draggable={false} /><div><h2 className="settings-heading">闪语 QuickPhrase</h2><p>Windows 本地话术工具{appVersion && ` · v${appVersion}`}</p></div></div><div className="setting-block"><p>快速找到话术，添加到输入区，按需直接发送。</p><p>支持本地文件、图片附件和分段话术。</p></div><UpdateSettings /><div className="setting-block"><p>本地数据目录</p><p className="data-path">{dataDirectory?.path || '正在读取…'}</p><div className="setting-buttons"><Button onClick={() => folder('data')}>打开数据文件夹</Button><Button disabled={!dataDirectory?.path || choosingDirectory || saving || pending} onClick={() => void chooseDataDirectory()}>{choosingDirectory ? '选择中…' : '更换目录'}</Button></div>{dataDirectory?.message && <p role="status">{dataDirectory.message}</p>}<p className="settings-hint">升级与卸载会保留本地数据。</p></div></>;
+  else if (tab === '缓存管理') content = <div className="cache-settings">
+    <section className="setting-block"><div className="settings-section-heading"><h2 className="settings-heading">本地缓存</h2><span className="settings-hint">{(cache / 1024 / 1024).toFixed(2)} MB</span></div><div className="setting-buttons"><Button onClick={() => void clear('thumbnails')}>清理缩略图</Button><Button onClick={() => void clear('temp')}>清理临时文件</Button><Button variant="text" onClick={() => folder('cache')}>打开缓存文件夹</Button></div><p className="settings-hint">清理缓存会保留话术、图片素材和关联的原文件。</p></section>
+    <section className="setting-block"><h2 className="settings-heading">删除内容</h2><div className="setting-buttons"><Button danger disabled={!library.phrases.length && !phraseCategories.length} onClick={() => deleteLocal('phrase')}>删除个人话术</Button><Button danger disabled={!library.commonPhrases.length} onClick={() => deleteLocal('common')}>删除常用短语</Button></div></section>
+  </div>;
+  else content = <><div className="about-brand"><img src="/shanyu.png" width="72" height="72" alt="" draggable={false} /><div><h2 className="settings-heading">闪语 QuickPhrase</h2><p>Windows 本地话术工具{appVersion && ` · v${appVersion}`}</p></div></div><UpdateSettings /><section className="setting-block"><div className="settings-section-heading"><h2 className="settings-heading">本地数据目录</h2><div className="setting-buttons"><Button variant="text" onClick={() => folder('data')}>打开数据文件夹</Button><Button disabled={!dataDirectory?.path || choosingDirectory || saving || pending} onClick={() => void chooseDataDirectory()}>{choosingDirectory ? '选择中…' : '更换目录'}</Button></div></div><p className="data-path">{dataDirectory?.path || '正在读取…'}</p>{dataDirectory?.message && <p role="status">{dataDirectory.message}</p>}<p className="settings-hint">升级与卸载会保留本地数据。</p></section></>;
   if (tab === '账号') content = <TeamSettings />;
   if (tab === 'AI 连接') content = <McpSettings library={library} />;
   if (tab === '问题诊断') content = <Diagnostics />;
-  return <FieldErrors.Provider value={errors}><section className="client-window settings-window"><Titlebar title="设置" minimize /><div className="settings-layout"><aside className="settings-sidebar"><nav>{tabs.map(t => <Button variant="ghost" key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>{t}</Button>)}</nav><div className="settings-brand"><span>闪语</span>{appVersion && <small>{appVersion}</small>}</div></aside><div className="settings-content">{content}{[...new Set(Object.entries(errors).filter(([key]) => ['searchHotkey', 'windowHotkey', 'commonHotkey', 'sequenceBindings', 'sequenceDirectSend', 'sequenceHotkeys', 'customHotkeys', 'globalPhraseHotkeys', 'dock', 'dockSide'].includes(key)).map(([, error]) => error))].map(error => <p key={error} role="alert" className="validation-error">{error}</p>)}</div></div>{dialog && <FormDialog spec={dialog} close={() => setDialog(null)} />}<Feedback message={notices.current?.message || ''} kind={notices.current?.kind} title={notices.current?.title} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} /></section></FieldErrors.Provider>;
+  return <FieldErrors.Provider value={errors}><section className="client-window settings-window"><Titlebar title="设置" minimize /><div className="settings-layout"><aside className="settings-sidebar"><nav>{tabs.map(t => <Button variant="ghost" key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>{t}</Button>)}</nav><div className="settings-brand"><span>闪语</span>{appVersion && <small>{appVersion}</small>}</div></aside><div key={`${tab}:${library.libraryId || ''}`} className="settings-content">{content}{[...new Set(Object.entries(errors).filter(([key]) => ['sequenceBindings', 'sequenceDirectSend', 'sequenceHotkeys', 'customHotkeys', 'globalPhraseHotkeys'].includes(key)).map(([, error]) => error))].map(error => <p key={error} role="alert" className="validation-error">{error}</p>)}</div></div>{dialog && <FormDialog spec={dialog} close={() => setDialog(null)} />}<Feedback message={notices.current?.message || ''} kind={notices.current?.kind} title={notices.current?.title} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} /></section></FieldErrors.Provider>;
 }

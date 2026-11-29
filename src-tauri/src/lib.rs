@@ -32,6 +32,7 @@ mod transfer;
 mod update_activity;
 mod update_protocol;
 mod updater;
+mod wecom_replies;
 mod window_size;
 
 use delivery::{DeliveryReport, Mode};
@@ -675,18 +676,25 @@ fn delete_local_content(
     ids: Vec<String>,
     recycle: Option<bool>,
     library_id: Option<String>,
+    category_ids: Option<Vec<String>>,
 ) -> Result<usize> {
+    let category_ids = if kind == "phrase" {
+        category_ids.ok_or("请重新打开删除确认窗口，核对话术及分类后重试。")?
+    } else {
+        Vec::new()
+    };
     let count = if kind == "file" {
         state
             .device_store
             .lock()
             .unwrap()
-            .delete_local_content(&kind, &ids, false)?
+            .delete_local_content(&kind, &ids, false, &[])?
     } else {
         private_commands::active_store(&state, library_id.as_deref())?.delete_local_content(
             &kind,
             &ids,
             recycle.unwrap_or(true),
+            &category_ids,
         )?
     };
     changed(&app, &state)?;
@@ -1544,6 +1552,10 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            #[cfg(windows)]
+            app.manage(wecom_replies::ReplySource(Arc::new(
+                wecom_replies::native::NativeReader,
+            )));
             let dir = app.path().app_local_data_dir()?;
             #[cfg(debug_assertions)]
             let dir = std::env::var_os("SHANYU_TEST_DATA_DIR")
@@ -2056,6 +2068,9 @@ pub fn run() {
                 transfer::preview_import,
                 transfer::has_legacy_private_content,
                 transfer::preview_legacy_private_content,
+                transfer::has_wecom_reply_source,
+                transfer::wecom_reply_accounts,
+                transfer::preview_wecom_replies,
                 transfer::confirm_import,
                 transfer::export_data,
                 transfer::cancel_data_transfer,

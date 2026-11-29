@@ -175,3 +175,22 @@ it('重连失败仍保留账号与重连入口，不弹出登录表单', async (
   expect(screen.queryByLabelText('密码')).toBeNull();
   expect(screen.getByRole('button', { name: '重连' }).hasAttribute('disabled')).toBe(false);
 });
+
+
+it('连接失败集中显示一次并提供重连，权限和保存错误留在对应区域', async () => {
+  status = { ...status, offline: true, memberPhraseSync: true };
+  const network = '无法连接闪云，请检查地址或网络。';
+  vi.mocked(call).mockImplementation(async command => {
+    if (command === 'get_private_status') return { libraryId: 'local', username: 'admin', sameAccount: true, initialized: true, enabled: true, message: network };
+    if (command === 'get_member_view') return { message: network, state: '离线', ownerLabel: '', subscription: { grantId: null } };
+    if (command === 'get_member_overview') throw new Error('没有查看成员共享的权限，请联系管理员。');
+    return null;
+  });
+  render(<TeamSettings />);
+  await screen.findByText(network);
+  expect(screen.getAllByText(network)).toHaveLength(1);
+  expect(screen.getByRole('button', { name: '重连' })).toBeTruthy();
+  expect(await screen.findByText(/没有查看成员共享的权限/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '重连' }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith('team_refresh'));
+});

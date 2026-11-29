@@ -62,7 +62,7 @@ it('待确认批次只核对，不自动重发，核对后沿用原预览编号'
   expect(commands('confirm_import')).toHaveLength(0);
   expect((screen.getByRole('button', { name: '选择文件' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: '核对结果' }));
-  await enabled('预览导入');
+  await enabled('查看预览');
   expect(call).toHaveBeenCalledWith('check_import_result', expect.objectContaining({ previewId: 'batch', target }));
   expect(commands('confirm_import')).toHaveLength(0);
 });
@@ -124,4 +124,227 @@ it('设备部分使用独立目标和设置选项，不能找回历史个人内�
   expect(screen.queryByRole('button', { name: '找回旧本机内容' })).toBeNull();
   await prepare();
   expect(call).toHaveBeenCalledWith('preview_import', expect.objectContaining({ target: { ...target, devicePart: true }, restoreSettings: false }));
+});
+
+it('企微多账号由用户选择，取消预览后可重新读取，确认只用最新批次', async () => {
+  let revision = 0;
+  vi.mocked(call).mockImplementation(async (command, args) => {
+    if (command === 'has_wecom_reply_source') return true;
+    if (command === 'wecom_reply_accounts') return ['账号甲', '账号乙'];
+    if (command === 'preview_wecom_replies') {
+      revision++;
+      return { ...preview, id: 'wecom-' + revision, kind: 'wecom', filename: '企业微信 · ' + args?.account,
+        rows: [{ category: '问候', title: '', text: '第' + revision + '次内容' }] };
+    }
+    if (command === 'confirm_import') return { state: 'completed', message: '导入完成' };
+    return null;
+  });
+  render(<DataTransfer mode="import" library={library} />);
+  const start = await screen.findByRole('button', { name: '从企业微信导入' });
+  for (const n of [1, 2]) {
+    fireEvent.click(start);
+    const select = await screen.findByLabelText('企业微信账号');
+    expect((select as HTMLSelectElement).value).toBe('');
+    expect(commands('preview_wecom_replies')).toHaveLength(n - 1);
+    fireEvent.change(select, { target: { value: '账号乙' } });
+    await screen.findByText('第' + n + '次内容');
+    expect(commands('preview_wecom_replies')[n - 1][1]).toMatchObject({ account: '账号乙', target });
+    expect(commands('confirm_import')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: n === 1 ? '取消' : '确认导入' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    if (n === 1) {
+      expect(screen.queryByLabelText('合并同级唯一同名分类')).toBeNull();
+      expect(screen.queryByLabelText('恢复个人设置')).toBeNull();
+      expect(screen.getByRole('button', { name: '重新读取' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '查看预览' }));
+      await screen.findByRole('dialog');
+      expect(commands('preview_wecom_replies')).toHaveLength(1);
+      fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    }
+  }
+  expect(commands('confirm_import')[0][1]).toMatchObject({ previewId: 'wecom-2', target });
+  expect(open).not.toHaveBeenCalled();
+});
+it('缺少企微读取端时隐藏入口，打开个人导入页不会枚举来源账号', async () => {
+  render(<DataTransfer mode="import" library={library} />);
+  await waitFor(() => expect(commands('has_wecom_reply_source')).toHaveLength(1));
+  expect(screen.queryByRole('button', { name: '从企业微信导入' })).toBeNull();
+  expect(commands('wecom_reply_accounts')).toHaveLength(0);
+});
+
+it('导入选项默认收起，空闲页省略路径占位，Excel 禁止恢复设置', async () => {
+  render(<DataTransfer mode="import" library={library} />);
+  const options = screen.getByRole('button', { name: '导入选项' });
+  expect(options.getAttribute('aria-expanded')).toBe('false');
+  expect(document.getElementById(options.getAttribute('aria-controls')!)?.hidden).toBe(true);
+  expect(screen.queryByText('未选择文件')).toBeNull();
+  vi.mocked(open).mockResolvedValue('D:/文字.xlsx');
+  fireEvent.click(screen.getByRole('button', { name: '选择文件' }));
+  await screen.findByText('D:/文字.xlsx');
+  fireEvent.click(options);
+  expect(options.getAttribute('aria-expanded')).toBe('true');
+  expect(document.getElementById(options.getAttribute('aria-controls')!)?.hidden).toBe(false);
+  expect((screen.getByLabelText('恢复个人设置') as HTMLInputElement).disabled).toBe(true);
+});
+
+it('企微图文与文件预览显示素材数量，关闭后查看沿用原批次', async () => {
+  const media = { ...preview, kind: 'wecom', images: 1, attachments: 2, filename: '企业微信 · 账号甲',
+    rows: [{ category: '图文', title: '', text: '图文正文\n[图片] 原图.png\n[文件] 资料.pdf' }],
+    notes: ['再次导入可能重复。'] };
+  vi.mocked(call).mockImplementation(async command => command === 'has_wecom_reply_source' ? true : command === 'wecom_reply_accounts' ? ['账号甲'] : command === 'preview_wecom_replies' ? media : null);
+  render(<DataTransfer mode="import" library={library} />);
+  fireEvent.click(await screen.findByRole('button', { name: '从企业微信导入' }));
+  await screen.findByRole('dialog');
+  expect(screen.getByText('1 个分类 · 1 条话术 · 1 张图片 · 2 个附件')).toBeTruthy();
+  expect(screen.getByText('再次导入可能重复。')).toBeTruthy();
+  expect(screen.queryByText(/0 条常用短语/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  fireEvent.click(screen.getByRole('button', { name: '查看预览' }));
+  await screen.findByRole('dialog');
+  expect(commands('preview_wecom_replies')).toHaveLength(1);
+  expect(commands('confirm_import')).toHaveLength(0);
+});
+
+it('成功消息短暂显示，失败消息保留并使用错误语义', async () => {
+  vi.useFakeTimers();
+  try {
+    render(<DataTransfer mode="import" library={library} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '下载文字模板' })); });
+    expect(screen.getByText('文字模板已保存').className).toContain('transfer-message--success');
+    await act(async () => { vi.advanceTimersByTime(3500); });
+    expect(screen.queryByText('文字模板已保存')).toBeNull();
+    vi.mocked(call).mockImplementation(async command => { if (command === 'export_template') throw new Error('磁盘空间不足，请释放空间后重试。'); return null; });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '下载文字模板' })); });
+    expect(screen.getByRole('alert').textContent).toContain('磁盘空间不足');
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    expect(screen.getByRole('alert').textContent).toContain('磁盘空间不足');
+  } finally { vi.useRealTimers(); }
+});
+
+
+it.each(['读取失败', '取消'])('企微重读%s后保留上次批次，读取时禁止确认，成功后替换', async outcome => {
+  let attempt = 0, fail!: (reason: string) => void;
+  const original = { ...preview, kind: 'wecom', id: 'old-wecom', filename: '企业微信 · 账号甲' };
+  vi.mocked(call).mockImplementation(async command => {
+    if (command === 'has_wecom_reply_source') return true;
+    if (command === 'wecom_reply_accounts') return ['账号甲'];
+    if (command === 'preview_wecom_replies') {
+      attempt++;
+      if (attempt === 2) return new Promise((_, reject) => { fail = reject; });
+      return { ...original, id: attempt === 1 ? original.id : 'new-wecom' };
+    }
+    if (command === 'cancel_data_transfer') fail('读取已取消');
+    if (command === 'confirm_import') return { state: 'completed', message: '导入完成' };
+    return null;
+  });
+  render(<DataTransfer mode="import" library={library} />);
+  fireEvent.click(await screen.findByRole('button', { name: '从企业微信导入' }));
+  await screen.findByRole('dialog'); fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+  await waitFor(() => expect(attempt).toBe(2));
+  expect((screen.getByRole('button', { name: '查看预览' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(/上次结果/)).toBeTruthy();
+  if (outcome === '取消') fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  else await act(async () => fail('无法读取，请重新登录企业微信后重试。'));
+  await enabled('查看预览'); fireEvent.click(screen.getByRole('button', { name: '查看预览' }));
+  await screen.findByRole('dialog'); expect(commands('confirm_import')).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  fireEvent.click(screen.getByRole('button', { name: '重新读取' })); await screen.findByRole('dialog');
+  fireEvent.click(screen.getByRole('button', { name: '确认导入' }));
+  await waitFor(() => expect(commands('confirm_import')[0][1]).toMatchObject({ previewId: 'new-wecom' }));
+});
+
+it('导入选项按 Esc 恢复入口焦点，外部点击收起且保留选项', () => {
+  render(<DataTransfer mode="import" library={library} />);
+  const trigger = screen.getByRole('button', { name: '导入选项' });
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByLabelText('合并同级唯一同名分类'));
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(trigger.getAttribute('aria-expanded')).toBe('false'); expect(document.activeElement).toBe(trigger);
+  fireEvent.click(trigger);
+  expect((screen.getByLabelText('合并同级唯一同名分类') as HTMLInputElement).checked).toBe(true);
+  fireEvent.pointerDown(document.body); expect(trigger.getAttribute('aria-expanded')).toBe('false');
+});
+
+const partialPreview = {
+  ...preview, id: 'partial-wecom', kind: 'wecom', filename: '企业微信 · 账号甲', images: 0, attachments: 0,
+  wecom: { available: { ...preview, phrases: 2, images: 1, rows: [...preview.rows, { category: '欢迎', title: '', text: '可用文字', partial: true }] }, attachments: 1, skipped: 1, partial: 1,
+    issues: [{ group: '欢迎', ordinal: 2, material: '未缓存.png', reason: '素材尚未缓存' }, { group: '欢迎', ordinal: 3, material: null, reason: '正文超过长度限制' }] },
+};
+function mockPartial(value = partialPreview) {
+  vi.mocked(call).mockImplementation(async command => command === 'has_wecom_reply_source' ? true : command === 'wecom_reply_accounts' ? ['账号甲'] : command === 'preview_wecom_replies' ? value : command === 'confirm_import' ? { state: 'completed', message: '导入完成' } : null);
+}
+it('企微默认跳过不完整话术，切换只更新冻结预览，关闭重开保留选择并确认最新模式', async () => {
+  mockPartial(); render(<DataTransfer mode="import" library={library} />);
+  fireEvent.click(await screen.findByRole('button', { name: '从企业微信导入' })); await screen.findByRole('dialog');
+  expect((screen.getByLabelText('保留不完整话术的可用内容') as HTMLInputElement).checked).toBe(false);
+  expect(screen.getByText('已跳过 2 条话术')).toBeTruthy();
+  expect(screen.getByText('查看详情').closest('details')).toHaveProperty('open', false);
+  fireEvent.click(screen.getByLabelText('保留不完整话术的可用内容'));
+  expect(screen.getByText('1 个分类 · 2 条话术 · 1 张图片 · 1 个附件')).toBeTruthy();
+  expect(screen.getByText('部分内容')).toBeTruthy();
+  expect(screen.getByRole('list', { name: '话术样例' })).toBeTruthy();
+  expect(screen.queryByRole('table')).toBeNull();
+  expect(screen.queryByText('无标题')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  fireEvent.click(screen.getByRole('button', { name: '查看预览' })); await screen.findByRole('dialog');
+  expect((screen.getByLabelText('保留不完整话术的可用内容') as HTMLInputElement).checked).toBe(true);
+  expect(commands('preview_wecom_replies')).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: '确认导入' }));
+  await waitFor(() => expect(commands('confirm_import')[0][1]).toMatchObject({ previewId: 'partial-wecom', includePartial: true }));
+});
+it('企微零条默认禁止确认，保留可用内容后才能提交，提交失败可保留选择重试', async () => {
+  mockPartial({ ...partialPreview, phrases: 0, rows: [] });
+  const base = vi.mocked(call).getMockImplementation()!; let attempts = 0;
+  vi.mocked(call).mockImplementation(async (command, args) => {
+    if (command === 'confirm_import' && ++attempts === 1) throw new Error('事务失败，请重试');
+    return base(command, args);
+  });
+  render(<DataTransfer mode="import" library={library} />);
+  fireEvent.click(await screen.findByRole('button', { name: '从企业微信导入' })); await screen.findByRole('dialog');
+  expect(screen.getByRole('button', { name: '确认导入' })).toHaveProperty('disabled', true);
+  fireEvent.submit(screen.getByRole('dialog').querySelector('form')!); expect(commands('confirm_import')).toHaveLength(0);
+  fireEvent.click(screen.getByLabelText('保留不完整话术的可用内容'));
+  fireEvent.click(screen.getByRole('button', { name: '确认导入' }));
+  await screen.findByText(/事务失败，请重试/);
+  expect(screen.getByLabelText('保留不完整话术的可用内容')).toHaveProperty('checked', true);
+  fireEvent.click(screen.getByRole('button', { name: '确认导入' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(commands('confirm_import')).toHaveLength(2);
+  expect(commands('confirm_import').every(([, args]) => args?.includePartial === true)).toBe(true);
+});
+it('企微全部不可用仍显示问题报告，禁止空批次且无保留选项', async () => {
+  mockPartial({ ...partialPreview, phrases: 0, rows: [], wecom: { ...partialPreview.wecom, partial: 0, skipped: 2 } });
+  render(<DataTransfer mode="import" library={library} />);
+  fireEvent.click(await screen.findByRole('button', { name: '从企业微信导入' })); await screen.findByRole('dialog');
+  expect(screen.queryByLabelText('保留不完整话术的可用内容')).toBeNull();
+  expect(screen.getByText('当前选择没有可导入的话术。')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '确认导入' })).toHaveProperty('disabled', true);
+  fireEvent.submit(screen.getByRole('dialog').querySelector('form')!); expect(commands('confirm_import')).toHaveLength(0);
+});
+
+it('企微重读失败保留部分导入选择，新快照与重启恢复默认跳过', async () => {
+  mockPartial(); const base = vi.mocked(call).getMockImplementation()!; let reads = 0;
+  vi.mocked(call).mockImplementation(async (command, args) => {
+    if (command === 'preview_wecom_replies') {
+      if (++reads === 2) throw new Error('读取已取消');
+      return { ...partialPreview, id: 'partial-' + reads };
+    }
+    return base(command, args);
+  });
+  const rendered = render(<DataTransfer mode="import" library={library} />);
+  fireEvent.click(await screen.findByRole('button', { name: '从企业微信导入' })); await screen.findByRole('dialog');
+  fireEvent.click(screen.getByLabelText('保留不完整话术的可用内容'));
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  fireEvent.click(screen.getByRole('button', { name: '重新读取' })); await enabled('查看预览');
+  fireEvent.click(screen.getByRole('button', { name: '查看预览' })); await screen.findByRole('dialog');
+  expect(screen.getByLabelText('保留不完整话术的可用内容')).toHaveProperty('checked', true);
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  fireEvent.click(screen.getByRole('button', { name: '重新读取' })); await screen.findByRole('dialog');
+  expect(screen.getByLabelText('保留不完整话术的可用内容')).toHaveProperty('checked', false);
+  fireEvent.click(screen.getByLabelText('保留不完整话术的可用内容')); rendered.unmount();
+  vi.mocked(call).mockImplementation(async command => command === 'get_import_pending' ? partialPreview : command === 'has_wecom_reply_source' ? true : null);
+  render(<DataTransfer mode="import" library={library} />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看预览' })); await screen.findByRole('dialog');
+  expect(screen.getByLabelText('保留不完整话术的可用内容')).toHaveProperty('checked', false);
 });

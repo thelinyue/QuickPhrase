@@ -48,6 +48,66 @@ pub(crate) fn phrase_snapshot(
     })
 }
 
+/// 整库回收只读取一次库视图，各一级分类快照包含空分组和原始排序。
+pub(crate) fn category_snapshot(library: &Library, source: &str) -> Result<RecycleRecord> {
+    let record_kind = if library
+        .categories
+        .iter()
+        .any(|c| c.id == source && c.parent_id.is_some())
+    {
+        "secondary-category"
+    } else {
+        "primary-category"
+    };
+    let (label, location, phrases, categories) = {
+        let category = library
+            .categories
+            .iter()
+            .find(|c| c.id == source && c.kind == "phrase")
+            .cloned()
+            .ok_or("话术分类已不存在。")?;
+        let parent = category.parent_id.as_deref();
+        let phrases = library
+            .phrases
+            .iter()
+            .filter(|p| {
+                if parent.is_some() {
+                    p.group_id.as_deref() == Some(source)
+                } else {
+                    p.root_id == source
+                }
+            })
+            .cloned()
+            .collect();
+        let location = parent
+            .and_then(|id| library.categories.iter().find(|c| c.id == id))
+            .map_or("一级分类".into(), |c| c.name.clone());
+        let categories = library
+            .categories
+            .iter()
+            .filter(|c| {
+                c.id == source
+                    || c.parent_id.as_deref() == Some(source)
+                    || parent == Some(c.id.as_str())
+            })
+            .cloned()
+            .collect();
+        (category.name.clone(), location, phrases, categories)
+    };
+    Ok(RecycleRecord {
+        id: id(),
+        kind: record_kind.into(),
+        label,
+        location,
+        deleted_at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(db_error)?
+            .as_millis() as u64,
+        categories,
+        phrases,
+    })
+}
+
 /// 删除与保存回收记录在同一 SQLite 事务内完成；恢复亦先写回全部内容，再移除记录。
 /// 不按名称合并分类、不覆盖当前内容、不移除图片或外部文件，失败时完整回滚。
 impl Store {
@@ -55,61 +115,7 @@ impl Store {
         if kind == "phrase" {
             return phrase_snapshot(&self.phrase(source)?, &self.categories()?);
         }
-        let library = self.library()?;
-        let record_kind = if library
-            .categories
-            .iter()
-            .any(|c| c.id == source && c.parent_id.is_some())
-        {
-            "secondary-category"
-        } else {
-            "primary-category"
-        };
-        let (label, location, phrases, categories) = {
-            let category = library
-                .categories
-                .iter()
-                .find(|c| c.id == source && c.kind == "phrase")
-                .cloned()
-                .ok_or("话术分类已不存在。")?;
-            let parent = category.parent_id.as_deref();
-            let phrases = library
-                .phrases
-                .into_iter()
-                .filter(|p| {
-                    if parent.is_some() {
-                        p.group_id.as_deref() == Some(source)
-                    } else {
-                        p.root_id == source
-                    }
-                })
-                .collect();
-            let location = parent
-                .and_then(|id| library.categories.iter().find(|c| c.id == id))
-                .map_or("一级分类".into(), |c| c.name.clone());
-            let categories = library
-                .categories
-                .into_iter()
-                .filter(|c| {
-                    c.id == source
-                        || c.parent_id.as_deref() == Some(source)
-                        || parent == Some(c.id.as_str())
-                })
-                .collect();
-            (category.name.clone(), location, phrases, categories)
-        };
-        Ok(RecycleRecord {
-            id: id(),
-            kind: record_kind.into(),
-            label,
-            location,
-            deleted_at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(db_error)?
-                .as_millis() as u64,
-            categories,
-            phrases,
-        })
+        category_snapshot(&self.library()?, source)
     }
     pub fn recycle_records(&self) -> Result<Vec<RecycleRecord>> {
         let mut stmt = self
@@ -180,45 +186,43 @@ impl Store {
         let settings = self.settings()?;
         let tx = self.conn.transaction().map_err(db_error)?;
         let mut recreated = HashMap::new();
-        for record in &selected {
-            for c in record
-                .categories
-                .iter()
-                .filter(|c| c.parent_id.is_none())
-                .chain(record.categories.iter().filter(|c| c.parent_id.is_some()))
-            {
-                let mut c = c.clone();
-                if let Some(parent) = &c.parent_id {
-                    let moved: i64 = tx
-                        .query_row(
-                            "SELECT count(*) FROM categories WHERE id=?1 AND parent_id IS NOT ?2",
-                            params![c.id, parent],
-                            |r| r.get(0),
-                        )
-                        .map_err(db_error)?;
-                    if moved > 0 {
-                        // 删除后分组可能被用户移动；在原位置重建快照，不迁回或改写活动分组。
-                        c.id = recreated
-                            .entry((c.id.clone(), parent.clone()))
-                            .or_insert_with(id)
-                            .clone();
-                    }
-                }
-                let exists: i64 = tx
+        // 先按原位置恢复全部一级分类，再恢复分组；逐条处理倒序记录会把已恢复分类再次后移。
+        let mut categories = selected
+            .iter()
+            .flat_map(|record| record.categories.iter().cloned())
+            .collect::<Vec<_>>();
+        categories.sort_by_key(|c| (c.parent_id.is_some(), c.position));
+        for mut c in categories {
+            if let Some(parent) = &c.parent_id {
+                let moved: i64 = tx
                     .query_row(
-                        "SELECT count(*) FROM categories WHERE id=?1",
-                        [&c.id],
+                        "SELECT count(*) FROM categories WHERE id=?1 AND parent_id IS NOT ?2",
+                        params![c.id, parent],
                         |r| r.get(0),
                     )
                     .map_err(db_error)?;
-                if exists == 0 {
-                    tx.execute("UPDATE categories SET position=position+1 WHERE kind=?1 AND parent_id IS ?2 AND position>=?3", params![c.kind,c.parent_id,c.position]).map_err(db_error)?;
-                    tx.execute(
-                        "INSERT INTO categories VALUES(?1,?2,?3,?4,?5,?6)",
-                        params![c.id, c.name, c.kind, c.parent_id, c.position, c.background],
-                    )
-                    .map_err(db_error)?;
+                if moved > 0 {
+                    // 删除后分组可能被用户移动；在原位置重建快照，不迁回或改写活动分组。
+                    c.id = recreated
+                        .entry((c.id.clone(), parent.clone()))
+                        .or_insert_with(id)
+                        .clone();
                 }
+            }
+            let exists: i64 = tx
+                .query_row(
+                    "SELECT count(*) FROM categories WHERE id=?1",
+                    [&c.id],
+                    |r| r.get(0),
+                )
+                .map_err(db_error)?;
+            if exists == 0 {
+                tx.execute("UPDATE categories SET position=position+1 WHERE kind=?1 AND parent_id IS ?2 AND position>=?3", params![c.kind,c.parent_id,c.position]).map_err(db_error)?;
+                tx.execute(
+                    "INSERT INTO categories VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![c.id, c.name, c.kind, c.parent_id, c.position, c.background],
+                )
+                .map_err(db_error)?;
             }
         }
         // 先补齐全部分类，再按原位置还原本批次的全部话术；不按回收记录的选择顺序逐条插入，

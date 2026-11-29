@@ -55,7 +55,8 @@ export function SearchHistoryBar({ items, clearing, onSelect, onClear, label, pr
 }) {
   if (!items.length && presentation !== 'main') return null;
   if (presentation === 'main') return <section className="search-history main-search-history" aria-label="搜索记录">
-    <header><span>搜索方式，可使用拼音、关键词、拼音首字母</span><IconButton type="button" className="clear-search-history" aria-label="清空搜索记录" title="清空搜索记录" disabled={clearing || !items.length} onClick={onClear}><Icon name="trash" /></IconButton></header>
+    <header><span>搜索记录</span><IconButton type="button" className="clear-search-history" aria-label="清空搜索记录" title="清空搜索记录" disabled={clearing || !items.length} onClick={onClear}><Icon name="trash" /></IconButton></header>
+    {!items.length && <p className="search-history-hint">输入关键词、拼音或首字母搜索</p>}
     {!!items.length && <div className="search-history-items">{items.map(query => <Button variant="ghost" type="button" key={query} title={query} onClick={() => onSelect(query)}>{query}</Button>)}</div>}
   </section>;
   return <section className="search-history" aria-label="搜索记录">

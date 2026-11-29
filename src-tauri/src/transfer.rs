@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
-use tauri::State;
+use tauri::{Manager, State};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -108,29 +108,60 @@ pub struct Preview {
     restore_settings: bool,
     state: String,
     attachments: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wecom: Option<WecomPreview>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WecomPreview {
+    available: backup::ImportPreview,
+    attachments: usize,
+    skipped: usize,
+    partial: usize,
+    issues: Vec<crate::wecom_replies::ReplyIssue>,
+}
+fn attachment_count(pending: &PendingImport) -> usize {
+    pending
+        .library
+        .phrases
+        .iter()
+        .chain(pending.recycle_bin.iter().flat_map(|r| &r.phrases))
+        .flat_map(|p| &p.segments)
+        .flat_map(|s| &s.blocks)
+        .filter(|b| matches!(b, Block::File { .. }))
+        .count()
 }
 impl Batch {
     fn preview(&self) -> Preview {
+        let selected = self
+            .pending
+            .wecom
+            .as_ref()
+            .map(|_| crate::wecom_replies::selected(&self.pending, false));
+        let pending = selected.as_ref().unwrap_or(&self.pending);
+        let wecom = self.pending.wecom.as_ref().map(|report| {
+            let available = crate::wecom_replies::selected(&self.pending, true);
+            WecomPreview {
+                attachments: attachment_count(&available),
+                available: available.preview,
+                skipped: report.skipped,
+                partial: report.partial_ids.len(),
+                issues: report.issues.clone(),
+            }
+        });
         Preview {
-            preview: self.pending.preview.clone(),
+            preview: pending.preview.clone(),
             target: self.target.clone(),
             target_label: self.label.clone(),
             merge: self.merge,
             restore_settings: self.restore_settings,
             state: self.state.clone(),
-            attachments: self
-                .pending
-                .library
-                .phrases
-                .iter()
-                .chain(self.pending.recycle_bin.iter().flat_map(|r| &r.phrases))
-                .flat_map(|p| &p.segments)
-                .flat_map(|s| &s.blocks)
-                .filter(|b| matches!(b, Block::File { .. }))
-                .count(),
+            attachments: attachment_count(pending),
+            wecom,
         }
     }
 }
+
 #[derive(Default)]
 pub struct TransferState {
     operation: Mutex<Option<(String, CancellationToken)>>,
@@ -494,11 +525,10 @@ pub async fn preview_import(
     restore_settings: bool,
     operation_id: String,
 ) -> Result<Preview> {
-    let pending = backup::preview(Path::new(&path))?;
     prepare_import(
         app,
         state,
-        pending,
+        |_| async { backup::preview(Path::new(&path)) },
         target,
         merge,
         restore_settings,
@@ -608,16 +638,101 @@ pub async fn preview_legacy_private_content(
             images: HashMap::new(),
             materials: HashMap::new(),
             material_dir: None,
+            wecom: None,
             settings_scope: SettingsScope::None,
         }
     };
-    prepare_import(app, state, pending, target, false, false, operation_id).await
+    prepare_import(
+        app,
+        state,
+        |_| async { Ok(pending) },
+        target,
+        false,
+        false,
+        operation_id,
+    )
+    .await
 }
 
-async fn prepare_import(
+#[tauri::command]
+pub fn has_wecom_reply_source(app: tauri::AppHandle) -> bool {
+    app.try_state::<crate::wecom_replies::ReplySource>()
+        .is_some()
+}
+
+#[tauri::command]
+pub async fn wecom_reply_accounts(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-    mut pending: PendingImport,
+    operation_id: String,
+) -> Result<Vec<String>> {
+    let operation = state.transfer.begin(operation_id)?;
+    let source = app
+        .try_state::<crate::wecom_replies::ReplySource>()
+        .ok_or("此版本尚未接入企业微信读取端。")?;
+    let source = source.0.clone();
+    let cancel = operation.cancel.clone();
+    let accounts = tauri::async_runtime::spawn_blocking(move || {
+        source.accounts(&|| check_read_cancel(&cancel))
+    })
+    .await
+    .map_err(|_| "企业微信账号读取任务意外结束，请重试。")??;
+    operation.check()?;
+    Ok(accounts)
+}
+
+#[tauri::command]
+pub async fn preview_wecom_replies(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    target: Target,
+    account: String,
+    operation_id: String,
+) -> Result<Preview> {
+    let Target::Private {
+        library_id,
+        device_part: false,
+        ..
+    } = &target
+    else {
+        return Err("企业微信快捷回复只能导入当前个人话术库。".into());
+    };
+    local::scope(&state.store.lock().unwrap(), Some(library_id))?;
+    let source = app
+        .try_state::<crate::wecom_replies::ReplySource>()
+        .ok_or("此版本尚未接入企业微信读取端。")?;
+    let source = source.0.clone();
+    prepare_import(
+        app.clone(),
+        state,
+        |cancel| async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                let data = source.read_personal(&account, &|| check_read_cancel(&cancel))?;
+                crate::wecom_replies::pending(&account, data)
+            })
+            .await
+            .map_err(|_| "企业微信读取任务意外结束，请重试。")?
+        },
+        target,
+        false,
+        false,
+        operation_id,
+    )
+    .await
+}
+
+fn check_read_cancel(cancel: &CancellationToken) -> Result<()> {
+    if cancel.is_cancelled() {
+        Err("操作已取消。".into())
+    } else {
+        Ok(())
+    }
+}
+
+async fn prepare_import<F: std::future::Future<Output = Result<PendingImport>>>(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    read: impl FnOnce(CancellationToken) -> F,
     target: Target,
     merge: bool,
     restore_settings: bool,
@@ -629,6 +744,10 @@ async fn prepare_import(
     if previous.as_ref().is_some_and(|b| b.state == "pending") {
         return Err("上次导入结果待确认，请先核对。".into());
     }
+    // Operation 在等待后台读取期间仍持有互斥和取消状态，避免并发导入绕过原有保护。
+    let mut pending = read(operation.cancel.clone()).await?;
+    operation.check()?;
+    check_target_epoch(&state, &target)?;
     if matches!(target, Target::Team { .. }) {
         let _ = state.teams.refresh_authorization(&app).await;
     }
@@ -756,14 +875,17 @@ async fn prepare_import(
     let persist = (|| {
         operation.check()?;
         check(&state, &batch, false)?;
-        if let Some(old) = previous {
-            finish(&state, &old)?;
-        }
         save(&state, &batch)
     })();
     if let Err(e) = persist {
         let _ = remove_batch_dir(&root(&state), &batch.pending.preview.id);
         return Err(e);
+    }
+    // 新批次的索引原子替换成功后再清理旧预览，保存失败时旧素材和批次仍可确认。
+    if let Some(old) = previous {
+        if let Err(e) = finish(&state, &old) {
+            log::warn!("旧导入预览清理失败：{e}");
+        }
     }
     Ok(batch.preview())
 }
@@ -943,6 +1065,7 @@ pub async fn confirm_import(
     preview_id: String,
     target: Target,
     operation_id: String,
+    include_partial: Option<bool>,
 ) -> Result<ImportResult> {
     let operation = state.transfer.begin(operation_id)?;
     let mut batch = load(&state, &preview_id, &target)?.ok_or("请先选择文件并预览。")?;
@@ -956,6 +1079,9 @@ pub async fn confirm_import(
     }
     if batch.state == "invalid" {
         return Err("共享话术已更新，请重新预览。".into());
+    }
+    if include_partial.unwrap_or(false) && batch.pending.wecom.is_none() {
+        return Err("保留可用内容仅适用于企业微信导入。".into());
     }
     match &batch.target {
         Target::Private { .. } => {
@@ -972,7 +1098,15 @@ pub async fn confirm_import(
                 {
                     return Err("内容或设置已更新，请重新预览。".into());
                 }
-                let mut pending = batch.pending.clone();
+                let mut pending = crate::wecom_replies::selected(
+                    &batch.pending,
+                    include_partial.unwrap_or(false),
+                );
+                if pending.preview.kind == "wecom" && pending.library.phrases.is_empty() {
+                    return Err(
+                        "当前选择没有可导入的话术，请查看跳过原因或选择保留可用内容。".into(),
+                    );
+                }
                 import_settings(&mut pending, &store.settings()?, batch.target.device_part())?;
                 state.teams.with_transfer_epoch(batch.epoch, || {
                     backup::apply_prepared(
@@ -1364,6 +1498,7 @@ mod tests {
             images: HashMap::new(),
             materials: HashMap::new(),
             material_dir: None,
+            wecom: None,
             settings_scope: SettingsScope::Device,
             preview: backup::ImportPreview {
                 id: id(),

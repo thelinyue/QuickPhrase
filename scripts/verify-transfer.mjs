@@ -91,14 +91,14 @@ async function settings(tab) {
   const view = await until(() => context.pages().find(p => p.url().includes('#settings'))); await hook(view); await view.locator('.settings-layout').waitFor(); return view;
 }
 async function checkFormAlignment(view) {
-  const rows = await view.locator('.transfer-row').evaluateAll(labels => labels.map(label => {
+  const rows = await view.locator('.transfer-row:has(select)').evaluateAll(labels => labels.map(label => {
     const text = label.querySelector('span').getBoundingClientRect(), field = label.querySelector('select').getBoundingClientRect();
-    return { left: field.left, width: field.width, height: field.height, gap: field.left - text.right, centered: Math.abs((text.top + text.bottom - field.top - field.bottom) / 2) };
+    return { available: label.getBoundingClientRect().right - field.left, labelWidth: text.width, left: field.left, width: field.width, height: field.height, gap: field.left - text.right, centered: Math.abs((text.top + text.bottom - field.top - field.bottom) / 2) };
   }));
   assert.ok(rows.length > 0);
   for (const row of rows) {
-    assert.ok(row.width >= 180 && row.width <= 310);
-    assert.equal(row.height, 32); assert.ok(row.gap >= 16 && row.centered < 1);
+    assert.equal(row.labelWidth, 112); assert.ok(row.width > 0 && row.width === row.available);
+    assert.equal(row.height, 32); assert.ok(row.gap === 8 && row.centered < 1);
     assert.equal(row.left, rows[0].left); assert.equal(row.width, rows[0].width);
   }
 }
@@ -154,6 +154,65 @@ try {
     const library = await invoke('get_library'), bad = await transfer('preview_import', { path: invalid }); await assert.rejects(transfer('confirm_import', { previewId: bad.id }), /5000/);
     assert.equal((await invoke('get_library')).phrases.length, library.phrases.length); await transfer('discard_import', { previewId: bad.id });
   });
+  await check('企微缺失素材夹具在两种模式下预览与入库一致，零条不可提交且重开保留选择', async () => {
+    // 只改隔离批次，模拟读取端已经冻结的完整、部分可用和全部不可用记录。
+    // 原始企微数据库、映射和素材不参与故障注入。
+    for (const mode of [false, true, 'empty']) {
+      const preview = await transfer('preview_import', { path: pack }), before = await invoke('get_library');
+      const dir = path.join(evidence, device, 'transfer'), batchPath = path.join(dir, preview.id, 'batch.json');
+      const batch = JSON.parse(await fs.readFile(batchPath, 'utf8')), pending = batch.pending;
+      const partial = pending.library.phrases[0];
+      partial.segments[0].blocks[0].text = '可用文字\r\n\r\nhttps://example.com/';
+      const complete = { ...structuredClone(partial), id: randomUUID(), title: '完整话术', segments: [{ blocks: [{ kind: 'text', text: '完整正文' }] }] };
+      pending.library.phrases = mode === 'empty' ? [] : [complete, partial];
+      pending.preview.kind = 'wecom'; pending.preview.filename = '企业微信 · 隔离素材夹具';
+      pending.wecom = { partial_ids: mode === 'empty' ? [] : [partial.id], skipped: 1, issues: [
+        { group: '导入验收', ordinal: 2, material: '不可用图片.png', reason: '素材尚未缓存，请在企业微信中下载后重新读取。' },
+        { group: '导入验收', ordinal: 3, material: null, reason: '全部内容不可用。' },
+      ] };
+      await fs.writeFile(batchPath, JSON.stringify(batch)); await fs.writeFile(path.join(dir, batch.index_name), JSON.stringify(batch));
+      const view = await settings('导入数据'); await view.setViewportSize({ width: 480, height: 480 });
+      await view.getByRole('button', { name: '查看预览', exact: true }).click(); await view.getByRole('dialog').waitFor();
+      assert.equal(await view.locator('.import-issues details').getAttribute('open'), null);
+      const confirm = view.getByRole('button', { name: '确认导入', exact: true });
+      if (mode === 'empty') {
+        assert.ok(await confirm.isDisabled()); await assert.rejects(transfer('confirm_import', { previewId: preview.id, includePartial: true }), /没有可导入/);
+        await view.getByRole('button', { name: '取消', exact: true }).click(); await transfer('discard_import', { previewId: preview.id });
+      } else {
+        const toggle = view.getByLabel('保留不完整话术的可用内容'); assert.equal(await toggle.isChecked(), false);
+        await toggle.check(); await view.getByText('部分内容', { exact: true }).waitFor();
+        assert.ok((await view.locator('.import-preview > p[aria-live]').textContent()).includes('2 条话术'));
+        await view.getByRole('button', { name: '取消', exact: true }).click();
+        await view.getByRole('button', { name: '查看预览', exact: true }).click(); assert.equal(await toggle.isChecked(), true);
+        if (!mode) await toggle.uncheck();
+        await view.locator('.import-issue-details > summary').click(); await view.getByText(/不可用图片.png/).waitFor();
+        for (const [width, height] of [[480, 480], [594, 620]]) {
+          await view.setViewportSize({ width, height });
+          const layout = await view.locator('dialog').evaluate(el => {
+            const rect = selector => el.querySelector(selector).getBoundingClientRect();
+            const detail = rect('.import-issue-details'), summary = rect('.import-issue-details summary'), issues = rect('.import-issues ul'), samples = rect('.import-samples');
+            const option = rect('.import-partial-option'), checkbox = rect('.import-partial-option input'), actions = rect('.dialog-actions'), fields = el.querySelector('.import-preview');
+            return { overflow: el.scrollWidth > el.clientWidth, detailFits: issues.top >= summary.bottom && issues.bottom <= detail.bottom, samplesBelow: samples.top >= detail.bottom, inline: checkbox.left - option.left < 2 && checkbox.top - option.top < 6, actionsVisible: actions.bottom <= innerHeight - 10, fieldsScroll: getComputedStyle(fields).overflowY === 'auto', fieldsAboveActions: fields.getBoundingClientRect().bottom <= actions.top };
+          });
+          assert.deepEqual(layout, { overflow: false, detailFits: true, samplesBelow: true, inline: true, actionsVisible: true, fieldsScroll: true, fieldsAboveActions: true });
+          await view.screenshot({ path: path.join(evidence, 'wecom-partial-' + mode + '-' + width + '.png') });
+        }
+        assert.ok(await view.locator('.import-preview').evaluate(el => {
+          el.scrollTop = el.scrollHeight;
+          return el.lastElementChild.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1;
+        }), '正文滚动到末尾时说明完整可达，不能绘制到确认按钮后方');
+        await view.screenshot({ path: path.join(evidence, 'wecom-partial-' + mode + '.png') });
+        await confirm.click(); await view.getByRole('dialog').waitFor({ state: 'detached' });
+        const after = await invoke('get_library'), added = after.phrases.filter(p => !before.phrases.some(old => old.id === p.id));
+        assert.equal(added.length, mode ? 2 : 1); assert.ok(added.some(p => p.id === complete.id));
+        if (mode) assert.equal(added.find(p => p.id === partial.id).segments[0].blocks[0].text, partial.segments[0].blocks[0].text);
+        else assert.ok(!added.some(p => p.id === partial.id));
+        await assert.rejects(transfer('confirm_import', { previewId: preview.id, includePartial: mode }));
+        assert.equal((await invoke('get_library')).phrases.length, after.phrases.length);
+      }
+      await Promise.all([view.waitForEvent('close'), view.getByRole('button', { name: '关闭窗口', exact: true }).click()]);
+    }
+  });
   await startClient('account');
   await check('统一设置入口默认私人，导入选项关闭，移除个人备份按钮', async () => {
     await invoke('team_login', { server: clientBase, username: 'qa-admin', password: initial }); await invoke('team_change_password', { request: { currentPassword: initial, password } });
@@ -183,7 +242,7 @@ try {
     await runPython("import sys,zipfile,json; z=zipfile.ZipFile(sys.argv[1]); data=json.loads(z.read('private.json')); [(r.update(value='ctrl-enter') if r['kind']=='setting' and r['id']=='enter' else r.update(value='blue') if r['kind']=='setting' and r['id']=='theme' else None) for r in data['records']]; out=zipfile.ZipFile(sys.argv[2],'w'); [out.writestr(n,json.dumps(data,ensure_ascii=False).encode('utf8') if n=='private.json' else z.read(n)) for n in z.namelist()]; out.close()", [personal, configured]);
     await invoke('pause_private_sync');
     const importView = await settings('导入数据'); await importView.evaluate(file => { window.__transferQA.openPath = file; }, configured);
-    await importView.getByRole('button', { name: '选择文件', exact: true }).click(); await importView.getByLabel('恢复个人设置').check();
+    await importView.getByRole('button', { name: '选择文件', exact: true }).click(); await importView.getByRole('button', { name: '导入选项', exact: true }).click(); await importView.getByLabel('恢复个人设置').check();
     await importView.getByRole('button', { name: '预览导入', exact: true }).click(); await importView.getByRole('dialog').waitFor();
     await importView.screenshot({ path: path.join(evidence, 'private-import-preview.png') });
     await importView.getByRole('button', { name: '确认导入', exact: true }).click(); await importView.getByText('导入完成', { exact: true }).waitFor(); await importView.getByRole('button', { name: '关闭窗口', exact: true }).click();
@@ -236,9 +295,16 @@ try {
     const scope = await target(team), operationId = randomUUID();
     const exporting = invoke('export_data', { path: output, kind: 'backup', categoryId: null, target: scope, operationId }).then(() => ({ ok: true }), error => ({ ok: false, error: String(error) }));
     await until(() => delayedAsset); await invoke('cancel_data_transfer', { operationId }); const canceled = await exporting; assert.equal(canceled.ok, false); releaseAsset?.(); assert.equal(await fs.readFile(output, 'utf8'), 'existing-backup');
+    // 首次取消只保证成品不提交，素材可已进入可重建缓存；第二次故障需重新制造缓存缺失。
+    const cached = (await invoke('get_team_view', { teamId: team })).phrases.flatMap(p => p.segments).flatMap(s => s.blocks).filter(block => block.kind !== 'text' && block.path).map(block => block.path);
+    for (const cachedPath of new Set(cached)) {
+      assert.ok(path.resolve(cachedPath).startsWith(path.resolve(evidence) + path.sep));
+      await fs.rm(cachedPath, { force: true });
+    }
     fault.delayAsset = true; delayedAsset = false;
-    const exportingAgain = transfer('export_data', { path: output, kind: 'backup', categoryId: null }, scope).then(() => true, () => false);
-    await until(() => delayedAsset); await invoke('team_logout'); releaseAsset?.(); assert.equal(await exportingAgain, false); await delay(150); assert.equal(await fs.readFile(output, 'utf8'), 'existing-backup');
+    let retryOutcome = '';
+    const exportingAgain = transfer('export_data', { path: output, kind: 'backup', categoryId: null }, scope).then(() => { retryOutcome = '导出已完成'; return true; }, error => { retryOutcome = String(error); return false; });
+    await until(() => delayedAsset || !!retryOutcome); assert.ok(delayedAsset, '第二次故障未触发下载，实际结果为 ' + retryOutcome); await invoke('team_logout'); releaseAsset?.(); assert.equal(await exportingAgain, false); await delay(150); assert.equal(await fs.readFile(output, 'utf8'), 'existing-backup');
     assert.equal((await invoke('get_team_status')).teams.length, 0); await assert.rejects(invoke('get_team_view', { teamId: team }));
     await invoke('team_login', { server: clientBase, username: 'qa-admin', password });
   });

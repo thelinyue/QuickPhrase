@@ -3,6 +3,9 @@ import { call } from './api';
 import { IconButton, Button, DialogHeader, DialogWindowClose, FormDialog } from './ui';
 import { useModalClose } from './close';
 
+/** 仅合并后端已明确识别的连接错误，权限、冲突和写入错误保留在业务位置。 */
+export const isConnectionFailure = (message: string) => /^(?:Error: )?无法连接闪云/.test(message);
+
 /** 密码只存在表单内；生成使用系统安全随机数，关闭弹窗即销毁输入。 */
 export function PasswordField({ label, name, current = false, autoFocus = false, generate = false }: { label: string; name: string; current?: boolean; autoFocus?: boolean; generate?: boolean }) {
   const [shown, setShown] = useState(false); const id = useId(); const input = useRef<HTMLInputElement>(null);

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { confirm } from '@tauri-apps/plugin-dialog';
 import { call } from './api';
-import { AccountModal } from './AccountControls';
+import { AccountModal, isConnectionFailure } from './AccountControls';
 import { useCloseGuard } from './close';
 import { useMembers } from './useMembers';
 import { categoryLabel, type MemberOverview, type TeamMemberIdentity, type TeamStatus } from './types';
@@ -13,7 +13,7 @@ interface ShareDraft { mode: 'all' | 'selected'; roots: string[]; version: numbe
 const shareValues = (draft: ShareDraft) => JSON.stringify([draft.mode, draft.mode === 'all' ? [] : [...draft.roots].sort()]);
 
 /** 共享一次开放，接收账号自主选择；三项操作各自提交，名单与人数使用同一份响应。 */
-export function MemberSyncSettings({ account, syncPaused = false }: { account: TeamStatus; syncPaused?: boolean }) {
+export function MemberSyncSettings({ account, syncPaused = false, onConnectionError }: { account: TeamStatus; syncPaused?: boolean; onConnectionError?: (message: string) => void }) {
   const view = useMembers(account);
   const [overview, setOverview] = useState<MemberOverview | null>(null);
   const [message, setMessage] = useState(''); const [busy, setBusy] = useState(false); const busyRef = useRef(false);
@@ -60,23 +60,25 @@ export function MemberSyncSettings({ account, syncPaused = false }: { account: T
   const using = !!(overview?.subscription.grantId || view?.subscription.grantId);
   const usedCategories = sharing?.roots.map(category => categoryLabel(category, sharing.roots)).join('、') || '暂无有效分类';
   const users = [...(overview?.users || [])].sort((a, b) => a.username < b.username ? -1 : a.username > b.username ? 1 : 0);
-  const errorNotice = loadError && <p role="alert" className="validation-error">{loadError} <Button variant="text" disabled={loading} onClick={() => void refresh()}>重试</Button></p>;
+  const connectionError = [view?.message || '', loadError, message].find(isConnectionFailure) || '';
+  useEffect(() => { onConnectionError?.(connectionError); }, [connectionError, onConnectionError]);
+  const errorNotice = loadError && !(onConnectionError && isConnectionFailure(loadError)) && <p role="alert" className="validation-error">{loadError} <Button variant="text" disabled={loading} onClick={() => void refresh()}>重试</Button></p>;
   const offline = overview?.offline || account.offline;
   if (!account.user) return null;
   return <>
-    <div className="sync-setting member-sync-settings"><div className="sync-row"><strong>成员话术</strong><span className="sync-summary">{view?.ownerLabel || (currentGrant && memberName(currentGrant.owner))}{(view?.ownerLabel || currentGrant) && ' · '}{view?.state || '未使用'}</span>
+    <div className="sync-setting member-sync-settings"><div className="sync-row"><strong>成员话术</strong><div className="sync-controls"><span className="sync-summary">{view?.ownerLabel || (currentGrant && memberName(currentGrant.owner))}{(view?.ownerLabel || currentGrant) && ' · '}{view?.state || '未使用'}</span>
       <div className="setting-buttons"><Button disabled={busy || !online || !overview} onClick={() => { chooseInitial.current = overview?.subscription.grantId || ''; setChosen(chooseInitial.current); setChoose(true); setMessage(''); void refresh(); }}>{using ? '更换成员' : '选择成员'}</Button>
         {using && <Button disabled={busy || !online || !overview?.subscription.grantId} onClick={() => void run(async () => {
           if (await confirm('停止使用并清除本机成员缓存？此设置会同步到同账号的其他设备。', { title: '停止使用' })) await call('set_member_subscription', { sessionEpoch: epoch, request: { grantId: null, expectedVersion: overview!.subscription.version } });
-        })}>停止使用</Button>}</div></div>
-      {view?.message && <p role="status" className="validation-error">{view.message}</p>}
-      {!supported && <p className="account-warning">闪云需升级后才能使用成员话术。</p>}
+        })}>停止使用</Button>}</div></div></div>
+      {view?.message && !(onConnectionError && isConnectionFailure(view.message)) && <p role="status" className="validation-error">{view.message}</p>}
+      {offline && <p className="account-hint">离线 · 使用已缓存成员话术</p>}{!supported && <p className="account-warning">闪云需升级后才能使用成员话术。</p>}
     </div>
-    <div className="sync-setting member-share-settings"><div className="sync-row"><strong>开放共享</strong><span className="sync-summary">{sharing?.enabled ? <><span>{sharing.mode === 'all' ? '全部分类' : `已选 ${sharing.roots.length} 个分类`}</span><span aria-hidden="true"> · </span><Button variant="text" className="member-user-count" onClick={() => { setUsersOpen(true); void refresh(); }}>{users.length} 人使用</Button>{offline && <small>离线数据</small>}</> : overview ? '未开启' : loading ? '加载中…' : '暂不可用'}</span>
+    <div className="sync-setting member-share-settings"><div className="sync-row"><strong>开放共享</strong><div className="sync-controls"><span className="sync-summary">{sharing?.enabled ? <><span>{sharing.mode === 'all' ? '全部分类' : `已选 ${sharing.roots.length} 个分类`}</span><span aria-hidden="true"> · </span><Button variant="text" className="member-user-count" onClick={() => { setUsersOpen(true); void refresh(); }}>{users.length} 人使用</Button>{offline && <small>离线数据</small>}</> : overview ? '未开启' : loading ? '加载中…' : '暂不可用'}</span>
       <div className="setting-buttons"><Button disabled={busy || !online || !overview?.sourceReady} onClick={() => { const next: ShareDraft = { mode: sharing?.mode || 'all', roots: sharing?.rootIds || [], version: sharing?.version || 0 }; shareInitial.current = shareValues(next); setShare(next); setMessage(''); }}>{sharing?.enabled ? '调整范围' : '开启共享'}</Button>
         {sharing?.enabled && <Button disabled={busy || !online} onClick={() => void run(async () => {
           if (await confirm('关闭后所有成员停止使用，再次开启需由成员重新选择。离线设备联网后生效，已复制或发送的内容无法收回。', { title: '关闭共享', kind: 'warning' })) await call('save_member_share', { sessionEpoch: epoch, request: { enabled: false, mode: sharing.mode, rootIds: sharing.mode === 'all' ? [] : sharing.rootIds.filter(id => overview?.categories.some(c => c.id === id)), expectedVersion: sharing.version } });
-        })}>关闭共享</Button>}</div></div>
+        })}>关闭共享</Button>}</div></div></div>
       {sharing?.enabled && syncPaused && <p className="account-hint">同步已暂停，共享保留最后同步内容。</p>}
       {online && overview && !overview.sourceReady && <p className="account-hint">先开启多设备同步，上传本人话术后即可共享。</p>}
     </div>
@@ -102,6 +104,6 @@ export function MemberSyncSettings({ account, syncPaused = false }: { account: T
       <p className="account-hint">所选分类内新增内容自动共享；包含话术、图片和附件。</p>
       {message && <p role="alert" className="validation-error">{message}</p>}
     </AccountModal>}
-    {message && !share && !choose && <p role="alert" className="validation-error">{message}</p>}
+    {message && !(onConnectionError && isConnectionFailure(message)) && !share && !choose && <p role="alert" className="validation-error">{message}</p>}
   </>;
 }

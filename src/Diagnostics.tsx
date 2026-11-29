@@ -1,4 +1,4 @@
-import { Button } from './ui';
+import { Button, Feedback, HelpPopover } from './ui';
 import { useEffect, useRef, useState } from 'react';
 import { save } from '@tauri-apps/plugin-dialog';
 import { call, closeWindow } from './api';
@@ -67,11 +67,15 @@ export function Diagnostics() {
     });
   }
   return <div className="diagnostics-settings">
-    <h2 className="settings-heading">问题诊断</h2>
+    <h2 className="settings-heading">问题诊断<HelpPopover name="记录说明">
+      <p>不记录实际按键、话术、聊天、剪贴板正文或账号密码，不自动上传。</p>
+      <p>平时仅保留少量运行摘要。详细记录按所选问题开启，重启后仍可导出已保存的记录。</p>
+      <p>设置打开时快捷键暂停，请返回原窗口复现。日志不能覆盖所有问题，也不包含截图或内存转储。</p>
+    </HelpPopover></h2>
     <p className="settings-hint">开始后返回原窗口复现问题，再回此页导出日志。</p>
     <fieldset className="diagnostics-options" disabled={busy || !status || status.running}>
       <legend>选择问题 · 可多选</legend>
-      {categories.map(c => <label key={c.id}><input type="checkbox" checked={selected.includes(c.id)} onChange={e => setSelected(old => e.target.checked ? [...old, c.id] : old.filter(id => id !== c.id))} /><span>{c.label}<small>{c.hint}</small></span></label>)}
+      {categories.map(c => <label key={c.id} title={c.hint}><input type="checkbox" checked={selected.includes(c.id)} onChange={e => setSelected(old => e.target.checked ? [...old, c.id] : old.filter(id => id !== c.id))} /><span>{c.label}</span></label>)}
     </fieldset>
     <p role="status" className="diagnostics-status">{!status ? '正在读取…' : status.running ? `记录中 · 剩余 ${Math.floor(status.remainingSeconds / 60)}:${String(status.remainingSeconds % 60).padStart(2, '0')}` : '未在记录'}<span className="settings-hint">5 分钟后自动停止</span></p>
     {status?.diskFailed && <p role="alert">本地记录保存失败。当前内存记录仍可尝试导出，重启可能丢失。</p>}
@@ -79,14 +83,10 @@ export function Diagnostics() {
       {status?.running ? <><Button variant="primary" disabled={busy} onClick={() => void exportReport()}>停止并导出</Button><Button disabled={busy} onClick={() => void run(closeWindow)}>返回复现</Button></>
         : <><Button variant="primary" disabled={busy || !status || !selected.length} onClick={() => void start()}>开始记录</Button><Button disabled={busy || !status || (!status.records && !status.panicRecorded)} onClick={() => void exportReport()}>导出日志</Button></>}
     </div>
-    {message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}
-    <details className="diagnostics-details"><summary>记录说明</summary>
-      <p>不记录实际按键、话术、聊天、剪贴板正文或账号密码，不自动上传。</p>
-      <p>平时仅保留少量运行摘要。详细记录按所选问题开启，重启后仍可导出已保存的记录。</p>
-      <p>设置打开时快捷键暂停，请返回原窗口复现。日志不能覆盖所有问题，也不包含截图或内存转储。</p>
-      {status?.panicRecorded && <p>已有异常退出线索，导出时会一并附带。</p>}
-      {status && <p>已保存 {status.records} 条；覆盖 {status.overwritten} 条，丢弃 {status.dropped} 条。</p>}
-      <Button disabled={busy || !status || status.running} onClick={() => void run(async () => { setStatus(await call<Status>('diagnostics_clear')); setMessage('本地记录已清除。'); })}>清除本地记录</Button>
-    </details>
+    <Feedback message={error || message} kind={error ? 'error' : 'success'} clear={() => { setError(''); setMessage(''); }} />
+    {status?.panicRecorded && <p>已有异常退出线索，导出时会一并附带。</p>}
+    {status && <p>已保存 {status.records} 条；覆盖 {status.overwritten} 条，丢弃 {status.dropped} 条。</p>}
+    <Button danger disabled={busy || !status || status.running} onClick={() => void run(async () => { setStatus(await call<Status>('diagnostics_clear')); setMessage('本地记录已清除。'); })}>清除本地记录</Button>
+
   </div>;
 }

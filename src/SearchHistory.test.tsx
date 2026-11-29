@@ -371,12 +371,18 @@ it('同库较早读取晚返回，不能覆盖后来的清空刷新', async () =
   expect(screen.queryByRole('region', { name: '搜索记录' })).toBeNull();
 });
 
-it('主窗口空历史保留提示，遮罩只关闭，清空入口打开绑定库的独立确认', async () => {
-  stored.set('A', []); view();
+it('主窗口空历史保留提示，点击列表直接选中并关闭历史，清空入口绑定当前库', async () => {
+  stored.set('A', []); view(false, { ...library, settings: { ...library.settings, showCommon: true } });
   const history = await screen.findByRole('region', { name: '搜索记录' });
-  expect(within(history).getByText('搜索方式，可使用拼音、关键词、拼音首字母')).toBeTruthy();
+  expect(within(history).getByText('输入关键词、拼音或首字母搜索')).toBeTruthy();
+  expect(history.previousElementSibling?.classList.contains('common-phrases')).toBe(true);
+  expect(history.nextElementSibling?.id).toBe('search-bar');
   expect(within(history).getByRole('button', { name: '清空搜索记录' })).toHaveProperty('disabled', true);
-  fireEvent.click(document.querySelector('.search-backdrop')!);
+  const row = screen.getByRole('option');
+  fireEvent.wheel(row, { deltaY: 80 });
+  expect(screen.getByRole('region', { name: '搜索记录' })).toBeTruthy();
+  fireEvent.pointerDown(row); fireEvent.click(row);
+  expect(row.getAttribute('aria-selected')).toBe('true');
   expect(screen.queryByRole('region', { name: '搜索记录' })).toBeNull();
   expect(deliveries()).toHaveLength(0);
   stored.set('A', ['UPS']); await act(async () => notify('search-history-changed', 'A'));

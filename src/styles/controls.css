@@ -9,6 +9,7 @@
 .ui-button--primary { border-color: var(--theme-accent); background: var(--theme-accent); color: var(--theme-on-accent); }
 .ui-disclosure { min-width: var(--control-height); padding: 0; list-style: none; }
 .ui-disclosure::-webkit-details-marker { display: none; }
+.ui-disclosure--text { min-width: 0; padding: 0; border-color: transparent; background: transparent; color: var(--theme-accent); }
 .ui-button--ghost, .ui-button--text { min-width: 0; padding: 0 var(--space-2); border-color: transparent; background: transparent; color: var(--theme-accent); }
 .ui-button--text { padding: 0; }
 .ui-button--compact { height: var(--control-height-compact); min-width: 56px; padding: 0 var(--space-2); }
@@ -157,3 +158,9 @@ button[role="menuitem"]:focus { filter: none; }
 /* 使用名单保持白底，滚动区域取得键盘焦点时不染色；按钮仍沿用统一焦点反馈。 */
 .account-panel-body:has(.member-users) { background: var(--theme-surface); }
 .account-panel-body:has(.member-users):focus-visible { background: var(--theme-surface); }
+
+/* 帮助入口保持普通控件热区，正文与菜单共用浮层材料并允许复制。 */
+.help-trigger { color: var(--theme-muted); }
+.help-popover { position: fixed; z-index: 1000; width: max-content; max-width: min(320px, calc(100vw - 16px)); max-height: min(360px, calc(100vh - 16px)); overflow: auto; padding: var(--space-3); border: 1px solid var(--theme-control-line); border-radius: var(--radius-popover); box-shadow: var(--shadow-popover); background: var(--theme-surface); color: var(--theme-text); font-size: var(--font-body); font-weight: 400; line-height: 1.6; overflow-wrap: anywhere; user-select: text; }
+.help-popover p { margin: 0; }
+.help-popover p + p { margin-top: var(--space-2); }

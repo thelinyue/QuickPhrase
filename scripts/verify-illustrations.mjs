@@ -24,6 +24,13 @@ const hook = async view => view.evaluate(() => {
     const url = new URL(typeof input === 'string' ? input : input.url); if (url.hostname !== 'ipc.localhost') return original(input, init);
     const cmd = decodeURIComponent(url.pathname.slice(1)); let args = JSON.parse(init.body);
     const response = (value, state = 'ok') => new Response(JSON.stringify(value), { headers: { 'Tauri-Response': state, 'Content-Type': 'application/json' } });
+    // 只为设置布局种入长值显示样本，不登录或修改真实服务器及用户目录。
+    if (window.__illustrationQA.settingsFixture) {
+      const longPath = 'D:\\设置布局验证\\' + '长中文目录名称'.repeat(12);
+      if (cmd === 'get_data_directory') return response({ path: longPath, message: '' });
+      if (cmd === 'get_mcp_status') return response({ account: '', running: false, error: '', config: { enabled: false, port: 17823, grants: [], roots: [{ id: 'layout-root', path: longPath }] } });
+      if (cmd === 'get_team_status') return response({ sessionEpoch: 0, server: 'https://' + 'long-server-'.repeat(8) + '.example.com', username: '长账号'.repeat(16), user: { id: 'layout-only', username: '长账号'.repeat(16), displayName: '长昵称'.repeat(16), admin: false, mustChangePassword: false }, teams: [], offline: true, privateSync: false });
+    }
     if (cmd === 'plugin:dialog|message' && args.message === '放弃未保存的修改？') {
       const qa = window.__illustrationQA; (qa.confirmations ||= []).push(args.message); const cancel = qa.cancelNext; qa.cancelNext = false;
       return response(args.buttons.OkCancelCustom[cancel ? 1 : 0]);
@@ -61,7 +68,12 @@ const within = async locator => {
   const bounds = await locator.evaluate(el => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height, right: b.right, bottom: b.bottom, viewportWidth: innerWidth, viewportHeight: innerHeight }; });
   assert.ok(bounds.width > 0 && bounds.height > 0 && bounds.x >= 0 && bounds.y >= 0 && bounds.right <= bounds.viewportWidth + 1 && bounds.bottom <= bounds.viewportHeight + 1, `${locator} 超出窗口：${JSON.stringify(bounds)}`);
 };
-const dismiss = async view => { if (await view.getByRole('status').count()) await click(view.getByRole('status')); };
+const dismiss = async view => {
+  for (let i = 0; i < 10 && await view.locator('.feedback-close').count(); i++) {
+    await click(view.locator('.feedback-close'));
+    await view.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  }
+};
 const patchSettings = async patch => { const library = await invoke('get_library'); await invoke('save_settings', { settings: { ...library.settings, ...patch } }); };
 async function searchRecycle(recycle, query) { await recycle.getByRole('textbox', { name: '搜索回收站' }).fill(query); await recycle.locator('.recycle-search').evaluate(el => el.requestSubmit()); }
 // 样式样板只存在隔离 WebView 内；组件的事件、ref 与提交语义由 ui.test.tsx 验证。
@@ -242,6 +254,66 @@ try {
   await check('关于页保留72像素品牌图标，版本与数据目录入口保留', async () => {
     await click(settings.getByRole('button', { name: '关于', exact: true })); await screenshot(settings, 'about');
     assert.equal(await settings.locator('.about-brand img').evaluate(el => el.clientWidth), 72); await within(settings.getByRole('button', { name: '打开数据文件夹', exact: true }));
+  });
+  await check('设置全部11栏目在七种主题与默认及最小尺寸可达，长路径与长账号不溢出', async () => {
+    const tabs = ['常用设置', '界面设置', '吸附设置', '账号', 'AI 连接', '导入数据', '导出数据', '快捷键', '缓存管理', '问题诊断', '关于'];
+    await settings.evaluate(() => window.__illustrationQA.settingsFixture = true);
+    for (const size of [{ width: 594, height: 620 }, { width: 480, height: 480 }]) {
+      await settings.setViewportSize(size);
+      for (const theme of ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange']) {
+        await patchSettings({ theme });
+        await settings.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+        for (const tab of tabs) {
+          await click(settings.getByRole('button', { name: tab, exact: true }));
+          await settings.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          assert.ok(await settings.locator('.settings-content').evaluate(el => el.scrollWidth <= el.clientWidth + 1), `${tab} ${theme} ${size.width} 横向溢出`);
+          assert.ok(await settings.locator('.settings-content').evaluate(el => [...el.querySelectorAll('.setting-block, .account-section, .settings-row, .settings-section, .hotkey-row, .sequence-settings')].every(node => getComputedStyle(node).borderBottomWidth === '0px' && getComputedStyle(node).borderTopWidth === '0px')), '设置分组不应显示分割线');
+          if (tab === '常用设置') {
+            assert.ok(await settings.locator('.settings-row').filter({ has: settings.getByLabel('悬浮时贴边自动隐藏') }).evaluate(el => {
+              const label = el.querySelector('.settings-label'), help = el.querySelector('.help-trigger');
+              const labelBox = label.getBoundingClientRect(), helpBox = help.getBoundingClientRect();
+              return label.contains(help) && Math.abs((labelBox.top + labelBox.bottom - helpBox.top - helpBox.bottom) / 2) < 2;
+            }), '贴边说明应紧邻标签并垂直居中');
+          }
+          if (tab === '导入数据' || tab === '账号') {
+            const toggle = settings.getByRole('button', { name: tab === '导入数据' ? '导入选项' : '同步详情', exact: true });
+            assert.ok(await toggle.evaluate(el => {
+              const bounds = el.getBoundingClientRect();
+              return bounds.width > 0 && bounds.right <= window.innerWidth;
+            }), `${tab} 说明入口应与操作按钮同行`);
+            if (theme === 'default') {
+              const before = await toggle.boundingBox(); await toggle.focus(); await toggle.press('Enter');
+              assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+              const after = await toggle.boundingBox(); assert.ok(Math.abs(before.y - after.y) < 2, '展开正文不应把入口挤到下一行');
+              assert.ok(await settings.locator('.settings-content').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+              if (tab === '账号') {
+                const panel = settings.getByRole('region', { name: '同步详情' });
+                assert.ok(await panel.evaluate(el => { const b = el.getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight; }));
+                await toggle.press('Escape'); assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+                assert.ok(await toggle.evaluate(el => el === document.activeElement));
+                await toggle.press('Enter');
+              }
+              if (tab === '导入数据') assert.ok(await settings.locator('.transfer-options').evaluate(el => Math.abs(el.children[0].getBoundingClientRect().top - el.children[1].getBoundingClientRect().top) < 2), '导入选项空间足够时应保持一行');
+              await screenshot(settings, `settings-expanded-${size.width}-${tabs.indexOf(tab)}`);
+              await toggle.press('Enter'); assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+            }
+          }
+          for (const control of await settings.locator('.settings-content button:visible, .settings-content input:visible, .settings-content select:visible, .settings-content summary:visible').all()) await within(control);
+          if (theme === 'default') {
+            await settings.locator('.settings-content').evaluate(el => el.scrollTop = 0);
+            await screenshot(settings, `settings-${size.width}-${tabs.indexOf(tab)}`);
+          }
+        }
+      }
+    }
+    await click(settings.getByRole('button', { name: '常用设置', exact: true }));
+    const help = settings.getByRole('button', { name: '贴边隐藏说明', exact: true });
+    await help.focus(); await help.press('Enter');
+    assert.equal(await help.getAttribute('aria-expanded'), 'true');
+    await help.press('Escape'); assert.equal(await help.getAttribute('aria-expanded'), 'false');
+    assert.ok(await help.evaluate(el => el === document.activeElement));
+    await settings.evaluate(() => window.__illustrationQA.settingsFixture = false);
+    await settings.setViewportSize({ width: 594, height: 620 }); await patchSettings({ theme: 'default' });
   });
   await click(page.getByRole('button', { name: '主菜单', exact: true })); await click(page.getByRole('menuitem', { name: '回收站', exact: true }));
   const recycle = await view('recycle-bin', '.recycle-window');
@@ -443,6 +515,40 @@ try {
     await screenshot(dock, 'shortcut-overlay-status'); await dock.locator('input').first().fill(''); await dock.evaluate(() => { delete window.__illustrationQA.searchFixture; });
     await patchSettings({ dockSearch: false }); await page.setViewportSize({ width: 330, height: 720 });
   });
+  await check('底部短语与搜索在宽窄窗口、七主题及折叠状态下边缘和显隐图标对齐', async () => {
+    for (const text of ['不客气，有问题随时联系我们。', '收到，这边核实后给您回复。', '预计需要十五至二十分钟。']) await invoke('save_common_phrase', { phrase: { id: '', text, position: 0 } });
+    await patchSettings({ dockCommon: true, dockSearch: true, dockCommonRows: 0 });
+    const dock = await view('common-dock', '.common-dock');
+    const measure = () => dock.evaluate(() => {
+      const box = selector => { const r = document.querySelector(selector).getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
+      return { common: box('.common-phrases'), search: box('.dock-search-bar'), commonEye: box('.common-dock-toggle'), searchEye: box('.dock-search-toggle'), commonIcon: box('.common-dock-toggle svg'), searchIcon: box('.dock-search-toggle svg'), commonBackground: getComputedStyle(document.querySelector('.common-phrases')).backgroundColor, searchBackground: getComputedStyle(document.querySelector('.dock-search-bar')).backgroundColor, overflow: document.querySelector('.common-dock-content').scrollWidth > innerWidth };
+    });
+    for (const theme of ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange']) {
+      await patchSettings({ theme }); await dock.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+      for (const width of [1000, 330]) {
+        await dock.setViewportSize({ width, height: 200 });
+        const data = await measure();
+        assert.equal(data.common.left, data.search.left); assert.equal(data.common.right, data.search.right); assert.equal(data.commonBackground, data.searchBackground);
+        assert.equal(data.commonEye.left, data.searchEye.left); assert.equal(data.commonEye.width, data.searchEye.width); assert.equal(data.commonEye.height, data.searchEye.height);
+        assert.equal(data.commonIcon.left, data.searchIcon.left); assert.equal(data.commonIcon.width, data.searchIcon.width);
+        assert.equal(data.commonEye.top - data.common.top, data.searchEye.top - data.search.top);
+        assert.equal(data.common.bottom, data.search.top); assert.equal(data.search.height, 28); assert.equal(data.overflow, false);
+        if (width === 330) assert.ok(data.common.height > 28, '窄窗短语应自然换行');
+        if (theme === 'default') await screenshot(dock, 'dock-aligned-' + width);
+        await click(dock.getByRole('button', { name: '收起底部搜索', exact: true }));
+        const collapsed = await measure(); assert.equal(collapsed.searchEye.left, data.commonEye.left); assert.equal(collapsed.search.height, data.search.height);
+        assert.equal(await dock.getByRole('textbox', { name: '底部搜索话术、文件' }).count(), 0);
+        await click(dock.getByRole('button', { name: '展开底部搜索', exact: true }));
+        await dock.getByRole('textbox', { name: '底部搜索话术、文件' }).press('Escape');
+      }
+    }
+    await patchSettings({ theme: 'default', dockCommonRows: 1 });
+    await dock.waitForFunction(() => document.querySelector('.common-phrases').getBoundingClientRect().height === 28);
+    const limited = await measure(); assert.equal(limited.common.height, limited.search.height);
+    assert.ok(await dock.locator('.common-phrases').evaluate(el => el.scrollHeight > el.clientHeight), '限制一行时短语仍可滚动');
+    await screenshot(dock, 'dock-aligned-single-row');
+    await patchSettings({ dockCommonRows: 0, dockSearch: false });
+  });
   await check('一至三位序号跟随10、14、18号文字，标准与最小视口保持基线及图标居中', async () => {
     const total = await page.locator('.content-list [data-row]').count();
     for (let i = total; i < 100; i++) await invoke('save_phrase', { phrase: { ...item, id: '', title: '序号与长标题显示验证' + (i + 1), segments: [{ blocks: [{ kind: 'text', text: '用于验证大字号和三位序号的单行布局。' }] }] }, afterId: null });
@@ -464,6 +570,77 @@ try {
       await screenshot(page, 'number-100-' + width + '-' + fontSize);
     }
     await page.setViewportSize({ width: 330, height: 720 }); await patchSettings({ fontSize: 14 }); await row.scrollIntoViewIfNeeded();
+  });
+  await check('主窗短语与搜索统一悬浮，七主题宽窄窗口显隐不挤占列表且结果、历史和末行可达', async () => {
+    await dismiss(page);
+    const search = page.getByRole('textbox', { name: '搜索话术、文件', exact: true });
+    const historyLibrary = (await invoke('get_library')).libraryId;
+    for (const query of ['序号', '文件', '较长的历史关键词用于检查窄窗省略与完整提示']) await invoke('record_search_history', { libraryId: historyLibrary, query });
+    for (const theme of ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange']) {
+      await patchSettings({ theme, showSearch: true, fontSize: 14 });
+      await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+      for (const [width, height] of [[330, 720], [300, 400]]) for (const showCommon of [true, false]) {
+        await page.setViewportSize({ width, height }); await patchSettings({ showCommon, showSearch: true }); await search.waitFor();
+        await page.waitForFunction(value => !!document.querySelector('.main-floating-tools > .common-phrases') === value, showCommon);
+        await page.waitForFunction(() => Number.parseFloat(document.querySelector('.list-area').style.getPropertyValue('--floating-tools-height')) === document.querySelector('.main-floating-tools').offsetHeight);
+        const geometry = await page.evaluate(() => {
+          const list = document.querySelector('.list-area'), bar = document.querySelector('#search-bar'), tools = document.querySelector('.main-floating-tools');
+          const a = list.getBoundingClientRect(), b = bar.getBoundingClientRect(), c = tools.getBoundingClientRect();
+          return { height: a.height, left: b.left - a.left, right: a.right - b.right, bottom: a.bottom - b.bottom, barHeight: b.height, position: getComputedStyle(tools).position, blur: getComputedStyle(bar).backdropFilter, inputBackground: getComputedStyle(bar.querySelector('input')).backgroundColor, toolsTop: c.top };
+        });
+        assert.equal(geometry.position, 'absolute'); assert.equal(geometry.left, 8); assert.equal(geometry.right, 8); assert.equal(geometry.bottom, 8); assert.equal(geometry.barHeight, 36);
+        assert.equal(geometry.blur, 'blur(8px)'); assert.equal(geometry.inputBackground, 'rgba(0, 0, 0, 0)');
+        if (showCommon) {
+          assert.ok(await page.locator('.main-floating-tools > .common-phrases').evaluate(el => {
+            const bar = document.querySelector('#search-bar'), a = el.getBoundingClientRect(), b = bar.getBoundingClientRect();
+            return b.top - a.bottom === 6 && a.left === b.left && a.right === b.right && getComputedStyle(el).backgroundColor === getComputedStyle(bar).backgroundColor && getComputedStyle(el).backdropFilter === 'blur(8px)';
+          }));
+          await within(page.locator('.common-phrases .add-common'));
+        }
+        await page.locator('.content-list').evaluate(el => { el.scrollTop = el.scrollHeight; });
+        assert.ok(await page.locator('.content-list [data-row]').last().evaluate(el => el.getBoundingClientRect().bottom <= document.querySelector('.main-floating-tools').getBoundingClientRect().top - 7), '最后一条话术应能滚动到整个悬浮区上方');
+        await page.locator('.content-list').focus(); await page.keyboard.press('ArrowUp');
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+        assert.ok(await page.locator('.content-list .selected').evaluate(el => el.getBoundingClientRect().bottom <= document.querySelector('.main-floating-tools').getBoundingClientRect().top), '键盘选中项不能被悬浮区遮住');
+        await patchSettings({ showSearch: false }); await search.waitFor({ state: 'detached' });
+        assert.equal(await page.locator('.list-area').evaluate(el => el.getBoundingClientRect().height), geometry.height);
+        if (showCommon) assert.equal(await page.locator('.main-floating-tools').evaluate(el => el.parentElement.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom), 8);
+        else assert.equal(await page.locator('.main-floating-tools').count(), 0);
+        await patchSettings({ showSearch: true }); await search.waitFor();
+        await search.focus(); await page.locator('.main-search-history').waitFor();
+        await page.locator('.main-search-history').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+        assert.ok(await page.locator('.main-search-history').evaluate(el => {
+          const history = el.getBoundingClientRect(), search = document.querySelector('#search-bar').getBoundingClientRect(), common = document.querySelector('.main-floating-tools > .common-phrases')?.getBoundingClientRect();
+          return search.top - history.bottom === 6 && (!common || history.top - common.bottom === 6);
+        }));
+        assert.ok(await page.locator('.main-search-history .search-history-items').evaluate(el => el.scrollWidth <= el.clientWidth));
+        if (theme === 'default' && showCommon) await screenshot(page, `floating-search-history-${width}`);
+        await search.fill('序号'); await page.locator('#search-results [data-row]').first().waitFor();
+        await page.locator('.search-panel').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+        assert.ok(await page.locator('.search-panel').evaluate(el => el.getBoundingClientRect().height >= 128), '窄窗搜索结果应保留多行阅读空间');
+        assert.ok(await page.locator('.search-panel').evaluate(el => { const r = el.getBoundingClientRect(), list = el.parentElement.getBoundingClientRect(); return r.top >= list.top && r.bottom < document.querySelector('.main-floating-tools').getBoundingClientRect().top; }));
+        assert.ok(await search.evaluate(el => { const r = el.getBoundingClientRect(); return document.elementFromPoint(r.left + 5, r.top + r.height / 2) === el; }), '输入区域不能被遮罩挡住');
+        await page.locator('#search-results').evaluate(el => { el.scrollTop = el.scrollHeight; });
+        await within(page.locator('#search-results [data-row]').last());
+        if (theme === 'default') await screenshot(page, `floating-search-results-${width}-${showCommon ? 'common' : 'alone'}`);
+        await search.press('Escape'); await page.locator('.search-panel').waitFor({ state: 'detached' });
+        if (theme === 'default' && showCommon) await screenshot(page, `floating-search-common-${width}`);
+      }
+    }
+    await search.focus(); await page.locator('.main-search-history .search-history-items button').filter({ hasText: /^序号$/ }).press('Enter');
+    await page.locator('#search-results [data-row]').first().waitFor(); assert.equal(await search.inputValue(), '序号');
+    assert.ok(await search.evaluate(el => document.activeElement === el), '选择历史词后焦点回到输入框');
+    await search.press('Escape');
+    await page.emulateMedia({ reducedMotion: 'reduce' }); await search.focus();
+    assert.equal(await page.locator('.main-search-history').evaluate(el => getComputedStyle(el).animationName), 'none');
+    await search.press('Escape'); await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await patchSettings({ theme: 'default', showCommon: true });
+    await click(page.locator('.content-tabs').getByRole('button', { name: '文件', exact: true }));
+    await page.getByRole('listbox', { name: '文件列表', exact: true }).waitFor();
+    assert.ok(await search.evaluate(el => el.closest('.list-area') !== null));
+    await screenshot(page, 'floating-search-files-minimum');
+    await click(page.locator('.content-tabs').getByRole('button', { name: '话术', exact: true }));
+    await page.setViewportSize({ width: 330, height: 720 });
   });
   await check('候选1、10和12条快照的32像素行、表头与底栏不裁切，超出10条独立滚动', async () => {
     // 前一组切换过18号字；跨窗设置异步传播，先确认候选窗已恢复14号再验证32px行高。
@@ -669,6 +846,41 @@ try {
       }
     }
     await patchSettings({ theme: 'default' });
+  });
+  await check('整库删除核对分类范围，按一级分类回收，空分类可恢复且永久删除后界面归空', async () => {
+    const root = await invoke('save_category', { category: { id: '', name: '空一级分类验证', kind: 'phrase', parentId: null, position: 0, background: '' } });
+    await invoke('save_category', { category: { id: '', name: '空二级分组验证', kind: 'phrase', parentId: root, position: 0, background: '' } });
+    await click(settings.getByRole('button', { name: '缓存管理', exact: true }));
+    const remove = settings.getByRole('button', { name: '删除个人话术', exact: true });
+    const submit = async () => { await settings.locator('dialog form').evaluate(el => el.requestSubmit()); };
+    await click(remove); await click(settings.getByRole('button', { name: '取消', exact: true }));
+    await click(remove);
+    await invoke('save_category', { category: { id: '', name: '确认期间新增的空分类', kind: 'phrase', parentId: null, position: 0, background: '' } });
+    await submit(); await settings.getByText('分类列表已变化，请关闭确认窗口后重新操作。', { exact: false }).waitFor();
+    await click(settings.getByRole('button', { name: '取消', exact: true }));
+    const before = await invoke('get_library'), oldRecords = await invoke('get_recycle_bin');
+    const roots = before.categories.filter(c => c.kind === 'phrase' && !c.parentId);
+    const normalize = rows => [...rows].sort((a, b) => a.id.localeCompare(b.id));
+    await click(remove); await settings.getByRole('checkbox', { name: '话术和分类移入回收站（可以还原）' }).waitFor();
+    await screenshot(settings, 'delete-personal-with-categories'); await submit(); await settings.locator('dialog').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.querySelector('.empty-state')?.textContent.includes('还没有一级分类'));
+    const cleared = await invoke('get_library'); assert.equal(cleared.phrases.length, 0); assert.equal(cleared.categories.filter(c => c.kind === 'phrase').length, 0);
+    for (const key of ['files', 'commonPhrases']) assert.deepEqual(cleared[key], before[key]);
+    const records = (await invoke('get_recycle_bin')).filter(r => !oldRecords.some(old => old.id === r.id));
+    assert.equal(records.length, roots.length); assert.ok(records.every(r => r.kind === 'primary-category'));
+    await invoke('restore_recycled', { ids: records.map(r => r.id).reverse(), withoutShortcuts: false, libraryId: before.libraryId });
+    const restored = await invoke('get_library');
+    assert.deepEqual(normalize(restored.phrases), normalize(before.phrases)); assert.deepEqual(normalize(restored.categories), normalize(before.categories));
+    await remove.waitFor(); await click(remove); await settings.getByRole('checkbox', { name: '话术和分类移入回收站（可以还原）' }).uncheck();
+    await submit(); await settings.locator('dialog').waitFor({ state: 'detached' });
+    assert.deepEqual(await invoke('get_recycle_bin'), oldRecords);
+    await page.getByText('还没有一级分类', { exact: true }).waitFor(); await screenshot(page, 'deleted-personal-empty');
+    const empty = await invoke('save_category', { category: { id: '', name: '仅有空分类', kind: 'phrase', parentId: null, position: 0, background: '' } });
+    await settings.waitForFunction(() => !document.querySelector('.cache-settings .ui-button--danger').disabled);
+    await click(remove); await settings.getByText('将删除全部 0 条个人话术，请谨慎操作。', { exact: true }).waitFor(); await submit(); await settings.locator('dialog').waitFor({ state: 'detached' });
+    const emptyRecord = (await invoke('get_recycle_bin')).find(r => !oldRecords.some(old => old.id === r.id)); assert.equal(emptyRecord.phraseCount, 0);
+    await invoke('restore_recycled', { ids: [emptyRecord.id], withoutShortcuts: false, libraryId: before.libraryId });
+    assert.ok((await invoke('get_library')).categories.some(c => c.id === empty));
   });
   const report = { date: new Date().toISOString(), scope: 'illustrations-and-theme', checks: results.length, results, limits: ['真实WebView2与SQLite使用隔离数据，窗口保持隐藏；较小尺寸通过CDP视口验证', '七种主题逐一检查六处界面并保存截图；预览与候选种入显示快照，未重验实体快捷键、真实发送、系统DPI、多显示器和安装流程'] };
   await fs.writeFile(path.join(evidence, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify({ evidence, checks: results.length }, null, 2));

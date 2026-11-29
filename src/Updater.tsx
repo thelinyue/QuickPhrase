@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getVersion } from '@tauri-apps/api/app';
 import { call, openWindow } from './api';
-import { Button, FormDialog } from './ui';
+import { Button, FormDialog, HelpPopover } from './ui';
 
 export interface UpdateConfig { automatic: boolean; route: 'default' | 'backup' | 'custom' | 'direct'; customProxy: string; storeUrl?: string }
 export interface UpdateStatus {
@@ -47,7 +47,7 @@ export function UpdateSettings() {
     setLater(false); accept(await call<UpdateStatus>('check_update'));
   });
   return <section className="setting-block update-settings" aria-label="软件更新">
-    <h2 className="settings-heading">软件更新</h2>
+    <h2 className="settings-heading">软件更新<HelpPopover name="下载说明"><p>公共代理暂时不可用时，可更换线路或直连重试。</p></HelpPopover></h2>
     {config && <fieldset disabled={busy} className="update-config">
       <label><input type="checkbox" checked={config.automatic} onChange={e => setDraft({ ...config, automatic: e.target.checked })} />自动检查更新，手动下载安装</label>
       <label>工具商店<input type="url" aria-label="工具商店" value={config.storeUrl ?? ''} placeholder="http://192.168.101.104:9863" onChange={e => setDraft({ ...config, storeUrl: e.target.value })}/></label>
@@ -65,7 +65,8 @@ export function UpdateSettings() {
     {status?.manualInstallAvailable && <Button disabled={busy} onClick={() => void run(async () => { await call('open_update_download_directory'); })}>打开下载目录</Button>}
     {status?.message && <p role="status">{later && status.phase === 'ready' ? '可以继续使用，稍后回到此处安装。' : status.message}</p>}
     {error && <p role="alert" className="validation-error">{error}</p>}
-    <p className="settings-hint">公共代理可能暂时不可用，可更换线路或直连重试。下载后会验证发布签名；程序和安装器仍未附带 Windows 代码签名。</p>
+    <p className="settings-hint">下载后验证发布签名，程序和安装器未附带 Windows 代码签名。</p>
+
     {confirm && <FormDialog close={() => setConfirm(false)} spec={{ title: '退出并安装更新', submit: '退出并安装', fields: <><p>请先保存并关闭编辑、排序和管理窗口，等待发送及传输完成。</p><p>安装版沿用原安装目录；免安装版将转为安装版，原文件夹保留。</p><p>安装和升级保留本地数据。安装向导启动后，闪语将退出。</p></>, onSubmit: async () => { await call('install_update'); } }} />}
   </section>;
 }

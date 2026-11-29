@@ -105,7 +105,7 @@
 .clear-search-history:disabled { opacity: .55; }
 .search-bar { height: var(--search-height); display: flex; align-items: center; border: 1px solid var(--theme-control-line); border-radius: var(--theme-radius); flex-shrink: 0; margin: 0 8px 6px; padding: 0 9px; background: var(--theme-surface); }
 .search-bar > svg { color: var(--theme-muted); margin-right: 5px; width: 18px; height: 18px; }
-.search-bar input { border: 0; min-width: 0; flex: 1; font-size: var(--font-body); background: var(--theme-surface); color: var(--theme-text); padding: 0; height: 100%; }
+.search-bar input { border: 0; min-width: 0; flex: 1; font-size: var(--font-body); background: transparent; color: var(--theme-text); padding: 0; height: 100%; }
 .search-bar input::placeholder { color: var(--theme-muted); }
 .search-bar > button { border: 1px solid var(--theme-line); width: 16px; height: 16px; background: var(--theme-surface); color: var(--theme-muted); padding: 0; font-size: var(--font-body); line-height: 12px; }
 .search-backdrop { position: absolute; inset: 40px 0 76px; background: #26313b70; z-index: 2; }
@@ -128,16 +128,17 @@
 .main-footer button svg { width: 18px; height: 18px; }
 .main-footer .settings-button svg { width: 20px; height: 20px; stroke-width: 1.5; }
 /* 短语和新增按钮共用换行布局，空列表仅一行；设置限制最大高度，超出后整栏滚动。 */
-.common-phrases { display: flex; flex-wrap: wrap; align-items: center; align-content: start; gap: 5px; flex-shrink: 0; background: var(--theme-panel); border-top: 1px solid var(--line); padding: 4px 8px; overflow-y: auto; scrollbar-width: thin; user-select: none; }
+.common-phrases { display: flex; flex-wrap: wrap; align-items: center; align-content: start; gap: 5px; flex-shrink: 0; background: var(--theme-surface); border-top: 1px solid var(--line); padding: 4px 8px; overflow-y: auto; scrollbar-width: thin; user-select: none; }
 .common-phrase-list { display: contents; }
 .common-phrase-list button { flex-shrink: 0; border: 1px solid var(--line); background: var(--theme-surface); color: var(--theme-muted); padding: 3px 7px; height: 25px; max-width: 100%; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-small); display: block; }
 .common-phrase-list button:disabled { opacity: .55; }
 .add-common { flex-shrink: 0; width: 25px; height: 25px; border: 1px solid var(--theme-line); background: var(--theme-surface); color: var(--theme-muted); padding: 0; font-size: var(--font-detail); line-height: 22px; }
 .common-empty { color: var(--theme-muted); line-height: 25px; padding: 0 5px; }
-.common-phrases.compact { display: flex; flex-wrap: wrap; align-items: center; align-content: start; gap: 3px 5px; min-height: 28px; max-height: 150px; padding: 1px 3px; border: 1px solid var(--theme-line); background: var(--theme-panel); overflow-y: auto; scrollbar-width: thin; }
+.common-phrases.compact { display: flex; flex-wrap: wrap; align-items: center; align-content: start; gap: 3px 5px; min-height: 28px; max-height: 150px; padding: 1px 3px; border: 1px solid var(--theme-line); background: var(--theme-surface); overflow-y: auto; scrollbar-width: thin; }
 .compact .common-phrase-list button { flex-shrink: 0; max-width: min(360px, 100%); height: 24px; padding: 2px 7px; }
 .compact .add-common { order: -1; width: 24px; height: 24px; }
-.common-dock-toggle { order: -3; height: 24px; width: 22px; padding: 0; background: transparent; border: 0; color: var(--theme-muted); display: grid; place-items: center; }
+.common-dock-toggle { order: -3; }
+.common-dock-toggle, .dock-search-bar > .dock-search-toggle { height: 24px; width: 22px; padding: 0; background: transparent; border: 0; color: var(--theme-muted); display: grid; place-items: center; }
 .common-label { display: flex; align-items: center; gap: 5px; flex-shrink: 0; border: 0; color: var(--theme-muted); background: transparent; padding: 0 3px; height: 24px; order: -2; }
 .common-dock-content { width: 100%; display: grid; grid-template-rows: auto minmax(0, auto) auto; max-height: 420px; }
 /* 搜索覆盖短语而不移除基础布局；浮层更高时向上扩展，输入行固定在基础区域下方。 */
@@ -155,10 +156,10 @@
 .dock-search-results { background: var(--theme-surface); min-height: 0; max-height: 228px; overflow-y: auto; font-size: var(--phrase-size); flex-shrink: 1; }
 .dock-search-results .no-results { padding: 8px 14px; }
 .search-history-label { flex-shrink: 0; line-height: 22px; color: var(--theme-muted); }
-.dock-search-bar { grid-area: 3 / 1; height: 30px; gap: 5px; margin: 0; border-radius: 0; }
+/* 与紧凑短语栏共用内边距和单行高度，让两行的显隐图标保持同一条轴线。 */
+.dock-search-bar { grid-area: 3 / 1; height: 28px; gap: 5px; margin: 0; padding: 1px 3px; border-radius: 0; }
 .dock-search-bar > svg { flex-shrink: 0; margin: 0; }
 .dock-search-bar > button { display: grid; place-items: center; flex-shrink: 0; padding: 0; }
-.dock-search-bar > .dock-search-toggle { width: 22px; height: 24px; border: 0; background: transparent; color: var(--theme-muted); }
 .dock-search-toggle svg { width: 18px; height: 18px; }
 .dock-search-bar > .dock-search-clear { width: 18px; height: 18px; line-height: 1; }
 .common-dock { position: relative; border: 0; box-shadow: none; }
@@ -211,17 +212,54 @@ button[role="option"]:focus-visible:not([aria-selected="true"]) { background: va
 .scope-bar .team-selector > button:not(.active):is(:hover:not(:disabled), :focus-visible) { background: var(--theme-selection); color: var(--blue); }
 .scope-bar .scope-name.active:is(:hover, :focus-visible) { background: var(--theme-accent-hover); }
 
-/* 主搜索浮层只覆盖内容区；列表、常用短语和搜索框始终保留原来的布局尺寸。 */
+/* 主窗工具浮在列表上方，短语在搜索框上方；实际高度同时用于滚动留白和搜索面板定位。 */
 .main-search-content { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.main-search-content > .search-backdrop { inset: 0; }
-.main-search-content:has(> .search-backdrop)::after { content: ""; position: absolute; bottom: 0; left: 0; right: 0; height: 10px; background: var(--theme-accent, var(--blue)); z-index: 2; }
-.main-search-content > .search-panel { border-radius: 0; }
-.main-search-history { position: absolute; bottom: 10px; left: 0; right: 0; z-index: 3; max-height: calc(100% - 10px); flex-direction: column; padding: 6px 7px; border: 1px solid var(--theme-line); gap: var(--space-1); box-shadow: var(--shadow-popover); }
-.main-search-history > header { display: flex; align-items: flex-start; gap: var(--space-1); width: 100%; flex-shrink: 0; font-size: var(--font-small); line-height: 22px; color: var(--theme-muted); }
-.main-search-history > header > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.main-search-history > .search-history-items { flex: 0 1 auto; width: 100%; min-height: 0; }
-.main-search-history::after { content: ""; position: absolute; bottom: -8px; left: calc(50% - 8px); border-left: 8px solid transparent; border-right: 8px solid transparent; border-top: 8px solid var(--theme-surface); }
-.main-search-content > .search-panel::after { content: ""; position: absolute; bottom: -8px; left: calc(50% - 8px); border-left: 8px solid transparent; border-right: 8px solid transparent; border-top: 8px solid var(--theme-surface); }
+.main-search-content .floating-tools-enabled > .content-list { padding-bottom: calc(var(--floating-tools-height, 0px) + 24px); scroll-padding-bottom: calc(var(--floating-tools-height, 0px) + 24px); }
+.main-floating-tools { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 4; display: flex; flex-direction: column; gap: 6px; max-height: calc(100% - 96px); }
+.main-search-content .list-area:has(> .search-panel) > .main-floating-tools { max-height: calc(100% - 160px); }
+.main-floating-tools > .common-phrases,
+.main-floating-tools > .search-bar,
+.main-floating-tools > .main-search-history,
+.main-search-content .list-area > .search-panel { border: 1px solid var(--theme-control-line); border-radius: var(--radius-popover); background: var(--theme-surface); box-shadow: var(--shadow-popover); }
+@supports (backdrop-filter: blur(8px)) {
+  .main-floating-tools > .common-phrases,
+  .main-floating-tools > .search-bar,
+  .main-floating-tools > .main-search-history,
+  .main-search-content .list-area > .search-panel { background: color-mix(in srgb, var(--theme-surface) 90%, transparent); backdrop-filter: blur(8px); }
+}
+.main-floating-tools > .common-phrases { min-height: 0; flex-shrink: 1; padding: 6px; gap: 5px; }
+.main-floating-tools .common-phrase-list button { height: 26px; border-radius: var(--theme-radius); }
+.main-floating-tools .common-phrase-list button, .main-search-history .search-history-items button { transition: background-color 120ms ease, border-color 120ms ease; }
+.main-floating-tools .common-phrase-list button:not([aria-selected="true"]):not(:hover):not(:focus-visible) { background: transparent; }
+.main-floating-tools .add-common { height: 26px; width: 26px; background: transparent; }
+.main-floating-tools #search-bar { height: 36px; margin: 0; transition: border-color 140ms ease, box-shadow 140ms ease; }
+.main-floating-tools #search-bar:focus-within { border-color: var(--theme-accent); box-shadow: 0 2px 12px color-mix(in srgb, var(--theme-accent) 16%, transparent); }
+.main-floating-tools #search-bar > button { height: 24px; width: 24px; border: 0; background: transparent; display: grid; place-items: center; line-height: 1; }
+.main-floating-tools #search-bar > button:is(:hover, :focus-visible) { background: var(--theme-hover); color: var(--theme-text); }
+.main-search-content .list-area > .search-backdrop { inset: 0; pointer-events: none; background: color-mix(in srgb, var(--theme-text) 10%, transparent); animation: search-backdrop-in 140ms ease-out; }
+.main-search-content .list-area > .search-panel { left: 8px; right: 8px; bottom: calc(var(--floating-tools-height, 0px) + 16px); width: auto; max-height: min(420px, calc(100% - var(--floating-tools-height, 0px) - 24px)); overflow: hidden; animation: search-panel-in 160ms cubic-bezier(.2, .8, .2, 1); transform-origin: bottom; }
+.main-search-content .list-area > .search-panel { padding-bottom: 4px; }
+.main-search-content .search-panel > header { height: 32px; padding-inline: 10px 5px; }
+.main-search-content .search-panel > header > span { display: flex; align-items: center; gap: 6px; }
+.search-result-count { font-size: var(--font-caption); color: var(--theme-accent); background: var(--theme-selection); border-radius: 4px; padding: 0 5px; }
+.main-search-content .search-group-title { padding: 3px 10px; font-size: var(--font-caption); }
+.main-search-content .search-result-group + .search-result-group { border: 0; margin-top: 4px; }
+.main-search-content .no-results { padding: 16px 12px; }
+.main-floating-tools:has(> .main-search-history) > .common-phrases { min-height: 40px; }
+.main-search-history { position: relative; flex: 0 1 auto; min-height: 60px; overflow: hidden; flex-direction: column; padding: 6px; gap: 6px; animation: search-panel-in 160ms cubic-bezier(.2, .8, .2, 1); transform-origin: bottom; }
+.main-search-history > header { display: flex; align-items: center; gap: 4px; width: 100%; flex-shrink: 0; padding-left: 4px; font-size: var(--font-small); line-height: 22px; color: var(--theme-muted); }
+.main-search-history > header > span { flex: 1; min-width: 0; }
+.main-search-history > .search-history-items { flex: 0 1 auto; width: 100%; min-height: 0; max-height: 104px; }
+.main-search-history .search-history-items button { height: 26px; border: 1px solid var(--theme-line); border-radius: var(--theme-radius); background: transparent; color: var(--theme-text); }
+.main-search-history .search-history-items button:is(:hover, :focus-visible) { background: var(--theme-hover); border-color: var(--theme-accent); }
+.search-history-hint { margin: 0; padding: 2px 4px 6px; color: var(--theme-muted); font-size: var(--font-small); overflow-y: auto; }
+.main-search-history::after, .main-search-content .list-area > .search-panel::after { content: none; }
+@keyframes search-panel-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes search-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .main-search-content .search-panel, .main-search-history, .main-search-content .search-backdrop { animation: none; }
+  .main-floating-tools #search-bar, .main-floating-tools .common-phrase-list button, .main-search-history .search-history-items button { transition: none; }
+}
 
 /* 名称直达默认库，箭头保持独立选择入口；窄窗口仍允许名称省略。 */
 .team-split { display: flex; min-width: 0; }
