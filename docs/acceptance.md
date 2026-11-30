@@ -1,5 +1,22 @@
 # 闪语验收记录
 
+## 话术一键折叠与闪云自助注册（2026-11-30，未发布）
+
+主窗口“全部折叠／全部展开”只切换当前一级分类下的二级分类，混合状态先全部折叠；无分组禁用、文件页隐藏，个人及只读共享分类可用，不保存到设置。根据界面反馈，将折叠和一级分类菜单收成右侧紧邻的操作组，移除两处自动左边距造成的大空隙，统一26×28 DIP热区，使用双箭头；现有36 DIP栏高不变。可见列表继续重建序号和快捷键映射。
+
+闪云自助注册默认关闭，服务管理员在账号管理顶部开启，保存在服务数据库，立即生效且重启保留。未登录账号页注册成功后返回登录、预填用户名并清空密码；新账号直接启用，无需再次改密，不创建本机会话、不自动开启同步。注册仅接受用户名及密码，不能注入权限；服务端复用用户名校验、Argon2及事务，提交前复核开关，拒绝并发重名，独立限制每服务每分钟10次尝试。普通账号仍可查看下载云文件和使用开放成员话术，其他权限保持独立授权。旧服务端提示升级；失败保留表单，提交锁定关闭和重复请求，切号后忽略旧响应。
+
+前端464项、客户端Rust253项、发布脚本12项通过；TypeScript、Vite、两仓库Rust格式、Clippy和构建通过。闪云Rust61项通过、1项既有测试跳过，Python发布检查4项通过。新增测试覆盖折叠范围、混合状态、个人／只读共享库记忆与序号映射，以及注册校验、关闭保护、迟到响应、默认关闭、普通用户越权、并发重名、限流、旧数据库迁移、开关关闭后的提交拒绝及SQLite重开／备份恢复。
+
+[最终真实WebView2联调4组](../.build/registration-1796036408378/report.json)通过，使用隔离Windows客户端、真实Rust IPC和回环闪云HTTP。覆盖旧服务端404及非法地址、管理员开关与匿名查询一致、注册弹窗真实校验及注册后登录、普通账号无管理入口、当前分类一键和逐组折叠；七主题下检查主窗300×400、账号设置480×480、账号管理480×440 DIP布局和操作组紧邻等宽。截图：[折叠按钮最终位置](../.build/registration-1796036408378/collapse-minimum.png)、[注册最小窗口](../.build/registration-1796036408378/registration-minimum.png)、[账号管理最小窗口](../.build/registration-1796036408378/management-minimum.png)。早期按钮分散的截图不作为最终外观依据。
+
+容器续验已完成：WSL Debian构建本地Linux amd64镜像 `quickphrase-hub:registration-local-20261130`，真实容器10组全部通过。新增断言确认注册默认关闭、管理员开启后可注册普通账号并登录，注册设置和账号在换容器、共享备份恢复及完整运维恢复后保留；原有云文件／云命令授权、话术及素材、旧UID10001目录接入、旧会话失效和私人世代清理继续通过。Hub证据见 `D:\code\QuickPhrase-hub\.build\registration-container-report.json`、同目录的 `registration-container-build.log` 和 `registration-container-tests.log`。
+
+本轮Windows外网已恢复，但WSL仍有依赖连接停滞及默认 `docker0` 缺失。验收使用临时Dockerfile，固定已缓存的官方Rust1.99-bookworm／Debian bookworm-slim摘要，按原锁文件离线整理依赖并以 `--network none` 编译；共享协议固定Git依赖未变。临时验收适配脚本只为 `docker run` 指定独立临时网桥，公开Compose仍使用自己的隔离网络，运行原有容器脚本全部断言。没有改项目Dockerfile、Docker全局代理配置或重启Docker，因此本次不能证明正式Dockerfile按浮动标签联网构建的路径已恢复。
+
+随机验收容器、网络和临时数据目录均已清理，临时连接转发已停止；原有Docker服务容器的ID、镜像、启动时间及重启次数不变，原安装客户端实例仍在运行。本轮不代表真实局域网、HTTPS代理、企业微信、系统DPI或安装升级验收；未提交、推送、发布或部署生产。
+
+
 ## 0.2.15 正式发布核验（2026-11-12）
 
 正式标签 `v0.2.15` 指向 `42449f983d38eed5764c433897ee3ae532dcae6f`。[主分支 CI](https://github.com/thelinyue/QuickPhrase/actions/runs/43124086102)、[标签 CI](https://github.com/thelinyue/QuickPhrase/actions/runs/43124112467)及[正式发布工作流](https://github.com/thelinyue/QuickPhrase/actions/runs/43124114315)全部成功。[公开 Release](https://github.com/thelinyue/QuickPhrase/releases/tag/v0.2.15)为正式、非草稿、非预发布且是 latest，五项资产均上传完成；未移动既有标签或替换旧资产。本次无闪云服务端发布或生产部署。

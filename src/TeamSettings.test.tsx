@@ -16,6 +16,88 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+it('注册核对两次密码，失败保留表单，成功返回登录并清空密码', async () => {
+  status = { ...status, user: null };
+  vi.mocked(call).mockImplementation(async command => command === 'team_registration' ? { enabled: true, server: status.server } : command === 'team_register' ? { username: 'new-user', server: status.server } : null);
+  render(<TeamSettings />);
+  fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'old-login-password' } });
+  fireEvent.click(screen.getByRole('button', { name: '注册账号' }));
+  const dialog = await screen.findByRole('dialog', { name: '注册账号' });
+  fireEvent.change(within(dialog).getByLabelText('注册用户名'), { target: { value: 'new-user' } });
+  fireEvent.change(within(dialog).getByLabelText('注册密码'), { target: { value: 'new-password' } });
+  fireEvent.change(within(dialog).getByLabelText('确认密码'), { target: { value: 'different-password' } });
+  fireEvent.submit(dialog.querySelector('form')!);
+  await screen.findByText('Error: 两次密码不一致。');
+  expect(vi.mocked(call).mock.calls.some(([command]) => command === 'team_register')).toBe(false);
+  fireEvent.change(within(dialog).getByLabelText('确认密码'), { target: { value: 'new-password' } });
+  vi.mocked(call).mockRejectedValueOnce(new Error('409: 用户名已存在'));
+  fireEvent.submit(dialog.querySelector('form')!);
+  await screen.findByText('Error: 409: 用户名已存在');
+  expect((within(dialog).getByLabelText('注册密码') as HTMLInputElement).value).toBe('new-password');
+  fireEvent.submit(dialog.querySelector('form')!);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect((screen.getByLabelText('用户名') as HTMLInputElement).value).toBe('new-user');
+  expect((screen.getByLabelText('密码') as HTMLInputElement).value).toBe('');
+  expect(screen.getByText('注册成功，请登录')).toBeTruthy();
+  expect(vi.mocked(call).mock.calls.some(([command]) => command === 'team_login')).toBe(false);
+});
+
+it('注册关闭和旧版本或网络错误均保留登录入口，可再次查询重试', async () => {
+  status = { ...status, user: null };
+  let problem = '';
+  vi.mocked(call).mockImplementation(async command => {
+    if (command !== 'team_registration') return null;
+    if (problem) throw new Error(problem);
+    return { enabled: false, server: status.server };
+  });
+  render(<TeamSettings />);
+  fireEvent.click(screen.getByRole('button', { name: '注册账号' }));
+  await screen.findByText('Error: 该闪云未开放自助注册。');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  for (const message of ['该闪云版本不支持自助注册，请联系管理员升级服务端。', '无法连接闪云，请重试。']) {
+    fireEvent.click(screen.getByRole('button', { name: '关闭提示' })); problem = message;
+    fireEvent.click(screen.getByRole('button', { name: '注册账号' }));
+    await screen.findByText(`Error: ${message}`);
+    expect((screen.getByRole('button', { name: '登录' }) as HTMLButtonElement).disabled).toBe(false);
+  }
+});
+
+it('注册状态查询期间切号，忽略旧响应', async () => {
+  status = { ...status, user: null };
+  let finish!: (value: { enabled: boolean; server: string }) => void;
+  vi.mocked(call).mockImplementation(command => command === 'team_registration' ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(null));
+  const view = render(<TeamSettings />);
+  fireEvent.click(screen.getByRole('button', { name: '注册账号' }));
+  status = { ...status, sessionEpoch: 9, server: 'http://other-server' };
+  view.rerender(<TeamSettings />);
+  await act(async () => finish({ enabled: true, server: 'http://old-server' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('注册提交阻止重复及取消，切号后的旧提交不能关闭新弹窗或回填用户名', async () => {
+  status = { ...status, user: null };
+  let finish!: (value: { server: string; username: string }) => void;
+  vi.mocked(call).mockImplementation(command => command === 'team_registration' ? Promise.resolve({ enabled: true, server: status.server }) : command === 'team_register' ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(null));
+  const view = render(<TeamSettings />);
+  fireEvent.click(screen.getByRole('button', { name: '注册账号' }));
+  const dialog = await screen.findByRole('dialog', { name: '注册账号' });
+  fireEvent.change(within(dialog).getByLabelText('注册密码'), { target: { value: 'new-password' } });
+  fireEvent.change(within(dialog).getByLabelText('确认密码'), { target: { value: 'new-password' } });
+  fireEvent.submit(dialog.querySelector('form')!); fireEvent.submit(dialog.querySelector('form')!);
+  expect(vi.mocked(call).mock.calls.filter(([command]) => command === 'team_register')).toHaveLength(1);
+  expect(dialog.querySelector('fieldset')!.disabled).toBe(true);
+  fireEvent(dialog, new Event('cancel', { cancelable: true }));
+  expect(screen.getByRole('dialog')).toBe(dialog);
+  status = { ...status, sessionEpoch: 10, server: 'http://new-server', username: 'another-user' };
+  view.rerender(<TeamSettings />);
+  fireEvent.click(screen.getByRole('button', { name: '注册账号' }));
+  const newDialog = await screen.findByRole('dialog', { name: '注册账号' });
+  await act(async () => finish({ server: 'http://old-server', username: 'old-user' }));
+  expect(screen.getByRole('dialog')).toBe(newDialog);
+  expect((within(newDialog).getByLabelText('注册用户名') as HTMLInputElement).value).toBe('another-user');
+  expect(screen.queryByText('注册成功，请登录')).toBeNull();
+});
+
 it('未登录以连接表单为主，密码显示切换不改变值，提交期间锁定表单', async () => {
   status = { ...status, user: null };
   let complete!: () => void;

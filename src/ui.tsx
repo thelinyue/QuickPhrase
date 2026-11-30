@@ -74,6 +74,8 @@ export function useEnterSubmit() {
 }
 
 const paths: Record<string, string> = {
+  'collapse-all': 'm5 9 5-4 5 4M5 15l5-4 5 4',
+  'expand-all': 'm5 5 5 4 5-4M5 11l5 4 5-4',
   help: 'M10 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16ZM7.5 7a2.5 2.5 0 1 1 4 2c-1 .6-1.5 1-1.5 2M10 14h.01',
   check: 'm4 10 4 4 8-8',
   // 话术类型使用独立轮廓，避免调整列表图标时影响编辑器和预览的通用图标。

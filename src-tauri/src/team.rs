@@ -674,6 +674,51 @@ impl TeamClient {
             .await
             .map_err(|_| "服务器返回的内容无法读取。".into())
     }
+    /// 匿名注册不携带当前会话，也不写入连接、凭据或个人同步状态。
+    pub async fn registration_request(
+        &self,
+        server: &str,
+        credentials: Option<wire::Login>,
+    ) -> Result<serde_json::Value> {
+        let server = normalize_server(server)?;
+        let registering = credentials.is_some();
+        let request = if let Some(credentials) = credentials {
+            self.client
+                .post(format!("{server}/api/register"))
+                .json(&credentials)
+        } else {
+            self.client.get(format!("{server}/api/registration"))
+        };
+        let response = request
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|_| {
+                "无法连接闪云，请检查服务地址、网络和证书后重试；HTTPS 不会降级为 HTTP。".to_owned()
+            })?;
+        if matches!(response.status().as_u16(), 404 | 405) {
+            return Err("该闪云版本不支持自助注册，请联系管理员升级服务端。".into());
+        }
+        let mut value = self
+            .check(response)
+            .await?
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|_| "注册响应无法读取，请确认服务地址和闪云版本。".to_owned())?;
+        if !(if registering {
+            value
+                .get("username")
+                .is_some_and(serde_json::Value::is_string)
+        } else {
+            value
+                .get("enabled")
+                .is_some_and(serde_json::Value::is_boolean)
+        }) {
+            return Err("注册响应无法读取，请确认服务地址和闪云版本。".into());
+        }
+        value["server"] = server.into();
+        Ok(value)
+    }
     pub async fn login(
         self: &Arc<Self>,
         app: &tauri::AppHandle,

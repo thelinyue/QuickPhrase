@@ -38,6 +38,9 @@
 .user-management .management-account { padding: 7px 12px; align-items: center; min-width: 0; }
 .user-management .management-account > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .user-account-count { flex-shrink: 0; color: var(--theme-muted); }
+.registration-control { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--theme-line); }
+.registration-control .account-switch { flex-shrink: 0; }
+.registration-control .account-hint { margin: 0; flex: 1 1 240px; }
 .user-management .user-toolbar { padding: 8px 12px; gap: 10px; }
 .user-search-controls { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
 .user-toolbar-actions { display: flex; align-items: center; gap: 6px; min-width: 0; flex-shrink: 0; }

@@ -30,6 +30,40 @@ const library: Library = {
 };
 const mapping = () => { const args = vi.mocked(call).mock.calls.filter(([name]) => name === 'sync_sequence_map').at(-1)?.[1]; return args ? { ids: args.ids, loading: args.loading } : undefined; };
 const view = () => render(<MainWindow library={library} refresh={vi.fn(async () => {})} />);
+
+it('一键折叠处理混合状态并重建可见序号，再次点击全部展开', async () => {
+  view();
+  fireEvent.click(screen.getByRole('button', { name: '分组' }));
+  expect(mapping()?.ids).toEqual(['A', 'C']);
+  fireEvent.click(screen.getByRole('button', { name: '全部折叠' }));
+  expect(mapping()?.ids).toEqual(['A']);
+  expect(document.querySelector('[data-row="B"]')).toBeNull();
+  expect(document.querySelector('[data-row="C"]')).toBeNull();
+  expect(screen.getByRole('button', { name: '全部展开' }).getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(screen.getByRole('button', { name: '全部展开' }));
+  expect(mapping()?.ids).toEqual(['A', 'B', 'C']);
+  expect(vi.mocked(call).mock.calls.some(([command]) => command === 'save_settings')).toBe(false);
+});
+
+it('一键操作仅改变当前一级分类，无分组禁用且文件页隐藏', () => {
+  const extra = { ...library, categories: [...library.categories, { id: 'other-group', name: '其他分组', kind: 'phrase' as const, parentId: 'other', position: 0, background: '' }], phrases: [...library.phrases, phrase('E', 'other-group', 'other')] };
+  render(<MainWindow library={extra} refresh={vi.fn(async () => {})} />);
+  fireEvent.click(screen.getByRole('button', { name: '全部折叠' }));
+  fireEvent.click(screen.getByRole('button', { name: '其他' }));
+  expect(document.querySelector('[data-row="E"]')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '全部折叠' }));
+  fireEvent.click(screen.getByRole('button', { name: '常用' }));
+  fireEvent.click(screen.getByRole('button', { name: '全部展开' }));
+  fireEvent.click(screen.getByRole('button', { name: '其他' }));
+  expect(document.querySelector('[data-row="E"]')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '文件' }));
+  expect(screen.queryByRole('button', { name: '全部展开' })).toBeNull();
+});
+
+it('没有二级分类时禁用一键操作', () => {
+  view(); fireEvent.click(screen.getByRole('button', { name: '其他' }));
+  expect((screen.getByRole('button', { name: '全部展开' }) as HTMLButtonElement).disabled).toBe(true);
+});
 const teamFixture = () => {
   const status: TeamStatus = { server: 'http://192.168.1.20', username: '001', user: { id: 'employee', username: '001', admin: false, disabled: false, mustChangePassword: false, displayName: '', contact: '', canCreateTeams: false }, teams: [{ teamId: 'A-team', name: '售前小组', version: 1, editable: false, role: 'member', membershipVersion: 1, lifecycleVersion: 1 }, { teamId: 'B-team', name: '售后小组', version: 1, editable: true, role: 'editor', membershipVersion: 1, lifecycleVersion: 1 }], offline: false };
   const views = new Map<string, TeamView>(status.teams.map(t => [t.teamId, { team: t, categories: [{ id: `${t.teamId}-root`, name: `${t.name}分类`, kind: 'phrase', parentId: null, position: 0, background: '' }, { id: `${t.teamId}-child`, name: `${t.name}分组`, kind: 'phrase', parentId: `${t.teamId}-root`, position: 0, background: '' }], phrases: [{ ...phrase(`team:${t.teamId}:shared:1:1`, `${t.teamId}-child`, `${t.teamId}-root`), title: `${t.name}话术`, contentRef: { source: 'team', teamId: t.teamId, id: 'shared', revision: 1, lifecycleVersion: 1 }, ready: true }], offline: false }]));
@@ -37,6 +71,23 @@ const teamFixture = () => {
   vi.mocked(useTeamView).mockImplementation(id => ({ view: views.get(id) || null, error: '' }));
   return status;
 };
+
+it('一键折叠支持只读共享话术并分别记忆个人及共享库状态', async () => {
+  teamFixture(); view();
+  fireEvent.click(screen.getByRole('button', { name: '全部折叠' }));
+  fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
+  await waitFor(() => expect(screen.getByText('售前小组话术')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: '全部折叠' }));
+  await waitFor(() => expect(mapping()?.ids).toEqual([]));
+  fireEvent.click(screen.getByRole('button', { name: '个人话术' }));
+  await waitFor(() => expect(mapping()?.ids).toEqual(['A']));
+  fireEvent.click(screen.getByRole('button', { name: '全部展开' }));
+  fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
+  await waitFor(() => expect(mapping()?.ids).toEqual([]));
+  expect(screen.getByRole('button', { name: '全部展开' })).toBeTruthy();
+});
 
 it('主窗口显示插入及快捷键投递的占用程序提示', async () => {
   const message = 'example.exe（PID 1234）在检测时可能占用剪贴板，请检查后重试。';

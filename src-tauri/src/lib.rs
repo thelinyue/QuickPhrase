@@ -1983,6 +1983,8 @@ pub fn run() {
                 team_preferences::set_default_team,
                 team_commands::get_team_view,
                 team_commands::team_login,
+                team_commands::team_registration,
+                team_commands::team_register,
                 team_commands::team_logout,
                 team_commands::team_refresh,
                 team_commands::team_change_password,

@@ -24,7 +24,9 @@
 .scope-bar .scope-name.active { color: #fff; background: var(--blue); font-weight: 600; }
 /* 组名在入口内省略，菜单中保留完整提示；窄主窗口不能被长组名撑宽。 */
 .scope-bar > .scope-name { flex-shrink: 0; white-space: nowrap; }
-.scope-bar #top-menu { margin-left: auto; flex-shrink: 0; color: var(--blue); }
+/* 两个分类操作共享右侧余量，避免各自的自动外边距把折叠按钮推到栏中间。 */
+.scope-actions { display: flex; align-items: center; margin-left: auto; flex-shrink: 0; }
+.scope-bar .scope-actions > button { width: 26px; flex-shrink: 0; color: var(--blue); }
 .team-selector { flex: 0 1 auto; min-width: 0; position: relative; }
 .team-selector > button { display: flex; align-items: center; gap: 5px; max-width: 100%; }
 .team-selector > button > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -43,7 +45,7 @@
 .team-dropdown-actions { display: flex; border-top: 1px solid var(--theme-line); margin-top: 4px; background: var(--theme-panel); }
 .scope-bar .team-dropdown-actions button { flex: 1; justify-content: center; padding: 0 6px; white-space: nowrap; }
 .team-dropdown > p { color: var(--theme-muted); margin: 12px; }
-#top-menu { margin-left: auto; width: 26px; padding: 0; display: grid; place-items: center; }
+#top-menu { width: 26px; padding: 0; display: grid; place-items: center; }
 .category-tabs { display: flex; height: 31px; gap: 5px; padding: 3px 8px; border-bottom: 1px solid var(--line); flex-shrink: 0; align-items: start; background: var(--theme-surface); overflow-x: auto; scrollbar-width: none; }
 .category-tabs button { border: 0; border-radius: var(--radius-popover); background: var(--category-surface); color: var(--category-text); padding: 1px 8px; min-width: 24px; height: 24px; font-size: var(--font-small); white-space: nowrap; flex-shrink: 0; display: block; }
 .category-tabs button.active { background: var(--category-active); color: #fff; font-weight: 600; }
@@ -208,7 +210,7 @@ button[role="option"]:focus-visible:not([aria-selected="true"]) { background: va
 .common-phrase-list button[aria-selected="true"] { border-color: var(--theme-accent); background: var(--theme-selection); }
 .common-phrase-list button:hover:not(:disabled) { border-color: var(--theme-accent); background: var(--theme-hover); }
 .row-send:hover { background: var(--theme-selection); }
-.scope-bar > button:not(.active):is(:hover:not(:disabled), :focus-visible) { background: var(--theme-selection); color: var(--blue); }
+.scope-bar > button:not(.active):is(:hover:not(:disabled), :focus-visible), .scope-actions > button:is(:hover:not(:disabled), :focus-visible) { background: var(--theme-selection); color: var(--blue); }
 .scope-bar .team-selector > button:not(.active):is(:hover:not(:disabled), :focus-visible) { background: var(--theme-selection); color: var(--blue); }
 .scope-bar .scope-name.active:is(:hover, :focus-visible) { background: var(--theme-accent-hover); }
 

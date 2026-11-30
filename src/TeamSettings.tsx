@@ -18,14 +18,20 @@ export function TeamSettings() {
   const [connection, setConnection] = useState(false);
   const [syncPaused, setSyncPaused] = useState(false);
   const [server, setServer] = useState(''); const [username, setUsername] = useState('');
+  const [registration, setRegistration] = useState<{ server: string; username: string } | null>(null);
+  const loginForm = useRef<HTMLFormElement>(null);
+  const connectionRef = useRef({ server, account: '' });
   const defaultTeam = useDefaultTeam(status);
   const notices = useNotices(); const [password, setPassword] = useState(false);
   const [busy, setBusy] = useState(false); const busyRef = useRef(false);
   useCloseGuard({ busy: () => busyRef.current || defaultTeam.saving });
   const account = `${status.server}:${status.user?.id || ''}:${status.sessionEpoch ?? ''}`; const accountRef = useRef(account); accountRef.current = account;
+  connectionRef.current = { server, account };
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const manageable = !!status.user && !status.user.mustChangePassword && !status.offline;
   useEffect(() => { if (status.server) setServer(status.server); if (status.username) setUsername(status.username); }, [status.server, status.username]);
-  useEffect(() => { setPassword(false); setConnection(false); notices.clear(); setOwnConnectionError(''); setPrivateConnectionError(''); setMemberConnectionError(''); }, [account]);
+  useEffect(() => { setPassword(false); setConnection(false); setRegistration(null); notices.clear(); setOwnConnectionError(''); setPrivateConnectionError(''); setMemberConnectionError(''); }, [account]);
   useEffect(() => { if (status.user?.mustChangePassword && !status.offline) setPassword(true); }, [account, status.user?.mustChangePassword, status.offline]);
   async function run(work: () => Promise<unknown>) {
     if (busyRef.current) return; busyRef.current = true; setBusy(true);
@@ -36,12 +42,40 @@ export function TeamSettings() {
     e.preventDefault(); const form = e.currentTarget; const password = String(new FormData(form).get('password'));
     await run(async () => { await call('team_login', { server, username, password }); form.reset(); });
   }
+  async function beginRegistration() {
+    if (busyRef.current || status.user) return;
+    busyRef.current = true; setBusy(true);
+    const target = connectionRef.current;
+    const current = () => mounted.current && connectionRef.current.account === target.account && connectionRef.current.server === target.server;
+    try {
+      const result = await call<{ server: string; enabled: boolean }>('team_registration', { server: target.server });
+      if (!current()) return;
+      if (!result.enabled) throw new Error('该闪云未开放自助注册。');
+      setOwnConnectionError(''); notices.clear(); setRegistration({ server: result.server, username });
+    } catch (e) { if (current()) notices.error(String(e)); }
+    finally { busyRef.current = false; if (mounted.current) setBusy(false); }
+  }
   return <div className="team-settings account-settings"><h2 className="settings-heading">账号</h2>
-    {!status.user ? <><form className="team-connection" onSubmit={login}><fieldset disabled={busy} className="dialog-fields"><label>服务地址<input value={server} onChange={e => setServer(e.target.value)} placeholder="http://192.168.1.20:7823" required autoComplete="off" /></label><label>用户名<input value={username} onChange={e => setUsername(e.target.value)} required maxLength={64} autoComplete="username" /></label><PasswordField label="密码" name="password" current /><p className="account-hint">局域网可用 HTTP，公网建议 HTTPS。</p></fieldset><Button variant="primary" type="submit" busy={busy}>{busy ? '连接中…' : '登录'}</Button></form></> : <>
+    {!status.user ? <><form ref={loginForm} className="team-connection" onSubmit={login}><fieldset disabled={busy} className="dialog-fields"><label>服务地址<input value={server} onChange={e => setServer(e.target.value)} placeholder="http://192.168.1.20:7823" required autoComplete="off" /></label><label>用户名<input value={username} onChange={e => setUsername(e.target.value)} required maxLength={64} autoComplete="username" /></label><PasswordField label="密码" name="password" current /><p className="account-hint">局域网可用 HTTP，公网建议 HTTPS。</p></fieldset><div className="setting-buttons"><Button variant="primary" type="submit" busy={busy}>{busy ? '连接中…' : '登录'}</Button><Button disabled={busy} onClick={() => void beginRegistration()}>注册账号</Button></div></form></> : <>
       <section className="account-section account-identity"><div className="account-line"><strong>当前账号</strong><span className="account-user"><span className="account-user-name" title={status.user.displayName ? `${status.user.username} · ${status.user.displayName}` : status.user.username}>{status.user.username}{status.user.displayName && ` · ${status.user.displayName}`}</span><small>· {status.user.admin ? '服务管理员' : '用户'}</small></span><span className={`account-status${status.offline ? ' offline' : ''}`}>{status.offline ? '已断开连接' : '已连接'}</span></div><div className="account-line"><strong className="account-service-brand"><img src="/shanyun.svg" width="16" height="16" alt="" aria-hidden="true" />闪云</strong><span className="account-server" title={status.server}>{status.server}</span></div><div className="setting-buttons"><Button disabled={busy} onClick={() => setConnection(true)}>修改连接</Button><Button disabled={busy || status.offline} onClick={() => setPassword(true)}>修改密码</Button>{(status.offline || connectionError) && <Button disabled={busy} onClick={() => void run(() => call('team_refresh'))}>重连</Button>}<Button disabled={busy} onClick={() => void run(() => call('team_logout'))}>退出登录</Button></div>{connectionError && <p role="alert" className="validation-error">{connectionError}</p>}{status.user.mustChangePassword && <p className="account-warning">请先修改初始密码。</p>}</section>
     </>}<section className="account-section sync-sharing-settings"><h3>个人同步</h3><PrivateSyncSettings key={account} account={status} onPaused={setSyncPaused} onConnectionError={setPrivateConnectionError} /></section>{status.user && <><section className="account-section sync-sharing-settings"><h3>成员共享</h3><MemberSyncSettings key={`member:${account}`} account={status} syncPaused={syncPaused} onConnectionError={setMemberConnectionError} /></section>
       <section className="account-section shared-library-settings"><label className="default-team-setting">默认共享话术<select aria-label="默认共享话术" disabled={defaultTeam.saving} value={defaultTeam.id} onChange={e => void defaultTeam.save(e.target.value)}><option value="">未设置</option>{defaultTeam.id && !status.teams.some(t => t.teamId === defaultTeam.id) && <option value={defaultTeam.id} disabled>原默认库已不可访问</option>}{status.teams.map(t => <option key={t.teamId} value={t.teamId}>{t.name}</option>)}</select></label>{defaultTeam.error && <p role="alert">{defaultTeam.error}</p>}<div className="sync-row"><strong>共享话术</strong><div className="sync-controls"><span className="sync-summary">{status.user.admin ? '可管理' : '已加入'}：{status.teams.length}</span><div className="setting-buttons"><Button disabled={busy || !manageable} onClick={() => void run(() => openWindow('team-management'))}>管理话术</Button>{status.user.admin && <Button disabled={busy || !manageable} onClick={() => void run(() => openWindow('user-management'))}>账号管理</Button>}</div></div></div>{status.offline && <p className="account-hint">离线使用已缓存内容，重新连接后可管理。</p>}</section>
     </>}<AccountNotice message={notices.current?.message || ''} error={notices.current?.kind !== 'success'} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} />{password && status.user && !status.offline && <PasswordDialog key={account} first={status.user.mustChangePassword} close={() => setPassword(false)} changed={() => { if (accountRef.current === account) notices.success('密码已修改'); }} />}
+    {registration && !status.user && <FormDialog key={`register:${account}:${registration.server}`} close={() => { if (accountRef.current === account) setRegistration(current => current === registration ? null : current); }} spec={{ title: '注册账号', submit: '注册', className: 'account-dialog', fields: <>
+      <label>注册服务地址<input value={registration.server} readOnly /></label>
+      <label>注册用户名<input name="username" defaultValue={registration.username} required maxLength={64} autoComplete="username" autoFocus /></label>
+      <PasswordField label="注册密码" name="password" />
+      <PasswordField label="确认密码" name="confirmation" />
+      <p className="account-hint">密码至少8位，注册后使用普通账号权限。</p>
+    </>, onSubmit: async form => {
+      if (form.get('password') !== form.get('confirmation')) throw new Error('两次密码不一致。');
+      const target = registration;
+      if (accountRef.current !== account || !mounted.current) throw new Error('账号已变化，请重新注册。');
+      const result = await call<{ username: string; server: string }>('team_register', { server: target.server, username: String(form.get('username')), password: String(form.get('password')) });
+      if (accountRef.current !== account || !mounted.current) return;
+      loginForm.current?.reset(); setServer(result.server); setUsername(result.username);
+      notices.success('注册成功，请登录');
+    } }} />}
     {connection && status.user && <FormDialog key={`connection:${account}`} close={() => { if (accountRef.current === account) setConnection(false); }} spec={{ title: '修改连接', submit: '连接', className: 'account-dialog', fields: <>
       <label>服务地址<input name="server" defaultValue={status.server} required autoComplete="off" autoFocus /></label>
       <label>用户名<input name="username" defaultValue={status.username} required maxLength={64} autoComplete="username" /></label>

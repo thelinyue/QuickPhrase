@@ -5,6 +5,7 @@ import { call, openWindow, useTeams } from './api';
 import { Button, IconButton, FormDialog, Titlebar, type DialogSpec } from './ui';
 import { AccountNotice, PasswordDialog, PasswordField } from './AccountControls';
 import { UserAccountCard, type AccountEdit } from './UserAccountCard';
+import { RegistrationControl } from './RegistrationControl';
 import { useNotices } from './notices';
 import { useCloseGuard } from './close';
 import { syncTime, teamRoleLabel, type DeletedTeam, type TeamAssetCleanup, type TeamInfo, type TeamMember, type TeamMemberIdentity, type TeamMembers, type TeamRole, type TeamUser } from './types';
@@ -268,7 +269,7 @@ export function TeamManagementWindow({ mode, tab = '', teamId: initialTeam = '' 
   const blocked = !available || !sameAccount || (usersPage && !user?.admin);
   return <section className={`client-window team-management ${usersPage ? 'user-management' : 'group-management'}`}><Titlebar title={usersPage ? '账号管理' : '共享话术管理'} minimize /><div className="management-account"><span>{user ? `${user.admin ? '服务管理员' : '用户名'}：${user.username}` : '未登录'}</span>{usersPage && !blocked && <span className="user-account-count">共 {count} 个账号</span>}<span title={status.server}>{status.offline ? '离线' : status.server}</span></div>
     {blocked ? <div className="management-content"><p className="management-notice">{!user ? '请先登录。' : !sameAccount ? '正在读取账号…' : user.mustChangePassword ? '请先修改初始密码。' : status.offline ? '离线，管理暂不可用。' : '账号管理仅服务管理员可用。'}</p></div> : <>
-      {usersPage ? <><div className="management-toolbar user-toolbar">
+      {usersPage ? <><RegistrationControl key={account} version={version} sessionEpoch={status.sessionEpoch} /><div className="management-toolbar user-toolbar">
         <div className="user-search-controls"><input type="search" aria-label="搜索用户名" placeholder="搜索账号、昵称、联系方式" value={query} disabled={busy} onChange={e => { const value = e.target.value; void accountNavigate(() => { setQuery(value); setOffset(0); }); }} /><select aria-label="用户名状态筛选" value={filter} disabled={busy} onChange={e => { const value = e.target.value; void accountNavigate(() => { setFilter(value); setOffset(0); }); }}><option value="all">全部状态</option><option value="active">已启用</option><option value="disabled">已停用</option></select></div>
         <div className="user-toolbar-actions"><div className="user-pagination" aria-label="账号分页"><IconButton aria-label="上一页" title="上一页" disabled={busy || currentPage === 0} onClick={() => void accountNavigate(() => setOffset(currentPage - 1))}>‹</IconButton><span>{currentPage + 1}／{lastPage + 1}</span><IconButton aria-label="下一页" title="下一页" disabled={busy || currentPage === lastPage} onClick={() => void accountNavigate(() => setOffset(currentPage + 1))}>›</IconButton></div>
         <Button variant="primary" disabled={busy} onClick={() => void accountNavigate(() => profile())}>新建账号</Button><div className="management-more" ref={moreRef}><IconButton variant="secondary" className="user-toolbar-more" aria-label="更多" title="更多" aria-haspopup="menu" aria-expanded={more} disabled={busy} onClick={() => { setMembershipUser(''); setMore(value => !value); }}>···</IconButton>{more && <div role="menu" className="management-more-menu"><Button variant="ghost" role="menuitem" onClick={() => void run(backup)}>共享数据备份</Button><p>账号、共享话术、云文件及回收记录，不含个人内容。</p></div>}</div></div>

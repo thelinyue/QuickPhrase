@@ -13,6 +13,25 @@ pub fn get_team_view(state: State<AppState>, team_id: String) -> Result<team::Vi
     state.teams.view(&team_id)
 }
 #[tauri::command]
+pub async fn team_registration(
+    state: State<'_, AppState>,
+    server: String,
+) -> Result<serde_json::Value> {
+    state.teams.registration_request(&server, None).await
+}
+#[tauri::command]
+pub async fn team_register(
+    state: State<'_, AppState>,
+    server: String,
+    username: String,
+    password: String,
+) -> Result<serde_json::Value> {
+    state
+        .teams
+        .registration_request(&server, Some(wire::Login { username, password }))
+        .await
+}
+#[tauri::command]
 pub async fn team_login(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -259,6 +278,8 @@ pub async fn team_admin(
     }
     let (method, path) = match action.as_str() {
         "users" => (Method::GET, "users".into()),
+        "registration" => (Method::GET, "registration".into()),
+        "set-registration" => (Method::PUT, "registration".into()),
         "create-user" => (Method::POST, "users".into()),
         "update-user" => (Method::PUT, format!("users/{id}")),
         "create-team" => (Method::POST, "teams".into()),
@@ -291,7 +312,16 @@ pub async fn team_admin(
     let (result, epoch) = state
         .teams
         .admin_request(method, &path, request, session_epoch)
-        .await?;
+        .await
+        .map_err(|message| {
+            if matches!(action.as_str(), "registration" | "set-registration")
+                && (message.starts_with("404:") || message.starts_with("405:"))
+            {
+                "该闪云版本不支持自助注册，请联系管理员升级服务端。".to_owned()
+            } else {
+                message
+            }
+        })?;
     if action == "leave-team" || action == "delete-team" {
         state
             .teams

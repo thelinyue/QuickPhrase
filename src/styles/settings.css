@@ -16,7 +16,7 @@
 .team-connection { padding: 14px 0; }
 .team-connection .dialog-fields { display: grid; gap: var(--space-3); }
 .team-connection label { display: flex; flex-direction: column; gap: 6px; }
-.team-connection > button { margin-top: 16px; }
+.team-connection > .setting-buttons { margin-top: var(--space-4); }
 .team-connection .password-field { margin: 0; }
 .settings-window { background: var(--theme-surface); display: flex; flex-direction: column; }
 .settings-layout { display: flex; flex: 1; min-height: 0; }
