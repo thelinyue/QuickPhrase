@@ -18,7 +18,7 @@ export function PasswordField({ label, name, current = false, autoFocus = false,
   return <div className="password-field"><div className="password-label"><label htmlFor={id}>{label}</label>{generate && <Button variant="text" type="button" onClick={generatePassword}>生成密码</Button>}</div><span className="password-control"><input ref={input} id={id} name={name} type={shown ? 'text' : 'password'} required minLength={current ? undefined : 8} autoComplete={current ? 'current-password' : 'new-password'} autoFocus={autoFocus} /><Button variant="ghost" type="button" aria-label={`${shown ? '隐藏' : '显示'}${label}`} aria-pressed={shown} onClick={() => setShown(value => !value)}>{shown ? '隐藏' : '显示'}</Button></span></div>;
 }
 
-export function PasswordDialog({ first = false, close, changed, windowClose = false }: { first?: boolean; close: () => void; changed: () => void; windowClose?: boolean }) {
+export function PasswordDialog({ first = false, close, changed, windowClose }: { first?: boolean; close: () => void; changed: () => void; windowClose?: boolean }) {
   return <FormDialog close={close} windowClose={windowClose} spec={{ title: first ? '修改初始密码' : '修改密码', submit: '修改', className: 'account-dialog', fields: <><PasswordField label="当前密码" name="current" current autoFocus /><PasswordField label="新密码" name="password" /><PasswordField label="确认新密码" name="confirmation" /><p className="account-hint">新密码至少8位。</p></>, onSubmit: async form => {
     if (form.get('password') !== form.get('confirmation')) throw new Error('两次新密码不一致。');
     await call('team_change_password', { request: { currentPassword: String(form.get('current')), password: String(form.get('password')) } }); changed();

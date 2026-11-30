@@ -184,6 +184,12 @@ try {
         assert.ok((await view.locator('.import-preview > p[aria-live]').textContent()).includes('2 条话术'));
         await view.getByRole('button', { name: '取消', exact: true }).click();
         await view.getByRole('button', { name: '查看预览', exact: true }).click(); assert.equal(await toggle.isChecked(), true);
+        for (const action of ['关闭弹窗', 'Escape']) {
+          if (action === 'Escape') await view.getByRole('dialog').press('Escape');
+          else await view.getByRole('button', { name: action, exact: true }).click();
+          await view.getByRole('dialog').waitFor({ state: 'detached' });
+          await view.getByRole('button', { name: '查看预览', exact: true }).click(); assert.equal(await toggle.isChecked(), true);
+        }
         if (!mode) await toggle.uncheck();
         await view.locator('.import-issue-details > summary').click(); await view.getByText(/不可用图片.png/).waitFor();
         for (const [width, height] of [[480, 480], [594, 620]]) {
@@ -195,6 +201,8 @@ try {
             return { overflow: el.scrollWidth > el.clientWidth, detailFits: issues.top >= summary.bottom && issues.bottom <= detail.bottom, samplesBelow: samples.top >= detail.bottom, inline: checkbox.left - option.left < 2 && checkbox.top - option.top < 6, actionsVisible: actions.bottom <= innerHeight - 10, fieldsScroll: getComputedStyle(fields).overflowY === 'auto', fieldsAboveActions: fields.getBoundingClientRect().bottom <= actions.top };
           });
           assert.deepEqual(layout, { overflow: false, detailFits: true, samplesBelow: true, inline: true, actionsVisible: true, fieldsScroll: true, fieldsAboveActions: true });
+          assert.equal(await view.locator('dialog .dialog-window-close').count(), 0, '导入预览不应显示关闭宿主窗口的代理按钮');
+          assert.equal(await view.getByRole('dialog').getByRole('button', { name: '关闭弹窗', exact: true }).count(), 1);
           await view.screenshot({ path: path.join(evidence, 'wecom-partial-' + mode + '-' + width + '.png') });
         }
         assert.ok(await view.locator('.import-preview').evaluate(el => {

@@ -67,15 +67,15 @@ export function Diagnostics() {
     });
   }
   return <div className="diagnostics-settings">
-    <h2 className="settings-heading">问题诊断<HelpPopover name="记录说明">
+    <div className="diagnostics-heading"><h2 className="settings-heading">问题诊断<HelpPopover name="记录说明">
       <p>不记录实际按键、话术、聊天、剪贴板正文或账号密码，不自动上传。</p>
       <p>平时仅保留少量运行摘要。详细记录按所选问题开启，重启后仍可导出已保存的记录。</p>
       <p>设置打开时快捷键暂停，请返回原窗口复现。日志不能覆盖所有问题，也不包含截图或内存转储。</p>
     </HelpPopover></h2>
-    <p className="settings-hint">开始后返回原窗口复现问题，再回此页导出日志。</p>
+    <p className="settings-hint">开始后返回原窗口复现问题，再回此页导出日志。</p></div>
     <fieldset className="diagnostics-options" disabled={busy || !status || status.running}>
       <legend>选择问题 · 可多选</legend>
-      {categories.map(c => <label key={c.id} title={c.hint}><input type="checkbox" checked={selected.includes(c.id)} onChange={e => setSelected(old => e.target.checked ? [...old, c.id] : old.filter(id => id !== c.id))} /><span>{c.label}</span></label>)}
+      <div className="diagnostics-option-grid">{categories.map(c => <label key={c.id} title={c.hint}><input type="checkbox" checked={selected.includes(c.id)} onChange={e => setSelected(old => e.target.checked ? [...old, c.id] : old.filter(id => id !== c.id))} /><span>{c.label}</span></label>)}</div>
     </fieldset>
     <p role="status" className="diagnostics-status">{!status ? '正在读取…' : status.running ? `记录中 · 剩余 ${Math.floor(status.remainingSeconds / 60)}:${String(status.remainingSeconds % 60).padStart(2, '0')}` : '未在记录'}<span className="settings-hint">5 分钟后自动停止</span></p>
     {status?.diskFailed && <p role="alert">本地记录保存失败。当前内存记录仍可尝试导出，重启可能丢失。</p>}

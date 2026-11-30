@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { confirm } from '@tauri-apps/plugin-dialog';
 import { WindowCloseScope, useCloseGuard } from './close';
 import { FormDialog } from './ui';
+import { PasswordDialog } from './AccountControls';
 
 const native = vi.hoisted(() => ({ handlers: new Set<(e: { preventDefault: () => void }) => Promise<void>>(), destroyed: vi.fn(), close: vi.fn(async () => {}) }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ confirm: vi.fn(async () => true) }));
@@ -18,6 +19,34 @@ afterEach(() => { cleanup(); native.handlers.clear(); });
 function Guard({ busy = false, dirty = false, prepare }: { busy?: boolean; dirty?: boolean; prepare?: () => Promise<boolean> }) {
   useCloseGuard({ busy: () => busy, dirty: () => dirty, beforeClose: prepare }); return null;
 }
+
+it.each([undefined, true, false])('弹窗宿主关闭入口遵循显式选择 %s，未指定时沿用独立窗口', windowClose => {
+  render(<WindowCloseScope><FormDialog windowClose={windowClose} close={vi.fn()} spec={{ title: '预览', fields: <p>预览内容</p>, onSubmit: vi.fn() }} /></WindowCloseScope>);
+  expect(!!screen.queryByRole('button', { name: '关闭窗口' })).toBe(windowClose !== false);
+  expect(screen.getAllByRole('button', { name: '关闭弹窗' })).toHaveLength(1);
+  expect(native.handlers.size).toBe(1);
+});
+
+it('密码弹窗透传未指定的关闭选项，仍使用独立窗口的默认关闭入口', () => {
+  render(<WindowCloseScope><PasswordDialog close={vi.fn()} changed={vi.fn()} /></WindowCloseScope>);
+  expect(screen.getByRole('button', { name: '关闭窗口' })).toBeTruthy();
+});
+
+it.each(['关闭弹窗', '取消', 'Escape'])('隐藏窗口代理后 %s 只关闭预览，提交期间仍禁止关闭', async action => {
+  let release!: () => void;
+  const close = vi.fn(), submit = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+  render(<WindowCloseScope><FormDialog windowClose={false} close={close} spec={{ title: '导入预览', hasDraft: false, fields: <p>预览内容</p>, onSubmit: submit }} /></WindowCloseScope>);
+  const request = () => action === 'Escape'
+    ? fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }))
+    : fireEvent.click(screen.getByRole('button', { name: action }));
+  await act(async () => { request(); });
+  expect(close).toHaveBeenCalledOnce(); expect(native.close).not.toHaveBeenCalled();
+  close.mockClear();
+  fireEvent.submit(screen.getByRole('dialog').querySelector('form')!);
+  await act(async () => { request(); await native.close(); });
+  expect(close).not.toHaveBeenCalled(); expect(native.destroyed).not.toHaveBeenCalled();
+  await act(async () => release()); expect(close).toHaveBeenCalledOnce();
+});
 
 it('父草稿、子弹窗共用单一原生入口，拒绝后保留；接受只确认一次', async () => {
   render(<WindowCloseScope><Guard dirty /><FormDialog close={vi.fn()} spec={{ title: '名称', fields: <input name="name" aria-label="名称" />, onSubmit: vi.fn() }} /></WindowCloseScope>);

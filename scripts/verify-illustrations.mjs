@@ -275,6 +275,39 @@ try {
               return label.contains(help) && Math.abs((labelBox.top + labelBox.bottom - helpBox.top - helpBox.bottom) / 2) < 2;
             }), '贴边说明应紧邻标签并垂直居中');
           }
+          if (tab === '界面设置') {
+            assert.ok(await settings.locator('.panel-options').evaluate(el => {
+              const labels = [...el.querySelectorAll('label')];
+              return getComputedStyle(el).gridTemplateColumns.split(' ').length === 2 && labels.every(label => {
+                const input = label.querySelector('input'), box = input.getBoundingClientRect(), bounds = label.getBoundingClientRect();
+                const text = document.createRange(); text.selectNodeContents(label.lastChild);
+                const textBox = text.getBoundingClientRect();
+                return Math.abs(box.width - 15) < 1 && Math.abs(box.height - 15) < 1 && textBox.left - box.right >= 5.5 && bounds.right <= el.getBoundingClientRect().right + 1;
+              }) && labels.every((label, index) => Math.abs(label.getBoundingClientRect().left - labels[index % 2].getBoundingClientRect().left) < 1)
+              && labels.every((label, index) => labels.slice(index + 1).every(next => {
+                const a = label.getBoundingClientRect(), b = next.getBoundingClientRect();
+                return Math.abs(a.top - b.top) > 2 || b.left - a.right >= 15.5;
+              }));
+            }), '面板选项应按两列对齐，保留15px复选框、6px文字间距和16px选项间距');
+          }
+          if (tab === '问题诊断') {
+            assert.ok(await settings.locator('.diagnostics-settings').evaluate(el => {
+              const heading = el.querySelector('h2').getBoundingClientRect(), intro = el.querySelector('.settings-hint').getBoundingClientRect();
+              const legend = el.querySelector('legend').getBoundingClientRect(), labels = [...el.querySelectorAll('.diagnostics-options label')].map(label => label.getBoundingClientRect());
+              const available = el.querySelector('.diagnostics-option-grid').getBoundingClientRect();
+              const header = el.querySelector('.diagnostics-heading').getBoundingClientRect();
+              const introFits = heading.width + 12 + intro.width <= header.width + .5;
+              const introPlaced = introFits ? Math.abs((heading.top + heading.bottom - intro.top - intro.bottom) / 2) < 1 && intro.left - heading.right >= 11.5 : intro.top - heading.bottom >= 7.5;
+              return introPlaced && legend.top - header.bottom >= 11.5 && labels[0].top - legend.bottom >= 7.5
+                && labels.every(b => b.top >= legend.bottom + 7.5)
+                && labels.every((b, index) => !index || b.top === labels[index - 1].top || labels[index - 1].right + 16 + b.width > available.right);
+            }), '诊断提示和标题空间足够时同行，提示与选项均只在宽度不足时换行');
+            if (theme === 'default') {
+              const option = settings.getByRole('checkbox', { name: '窗口与显示' }), before = await option.isChecked();
+              await option.focus(); await option.press('Space'); assert.equal(await option.isChecked(), !before);
+              await option.press('Space'); assert.equal(await option.isChecked(), before);
+            }
+          }
           if (tab === '导入数据' || tab === '账号') {
             const toggle = settings.getByRole('button', { name: tab === '导入数据' ? '导入选项' : '同步详情', exact: true });
             assert.ok(await toggle.evaluate(el => {

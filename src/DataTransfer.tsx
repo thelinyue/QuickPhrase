@@ -189,6 +189,6 @@ export function DataTransfer({ mode, library, initialTeamId = '', initialCategor
       : <><div className="setting-block"><div className="transfer-row"><span>格式</span><div className="settings-options"><label><input type="radio" name="exportType" checked={kind === 'backup'} disabled={busy} onChange={() => setKind('backup')} />{packageLabel}（含图片、附件）</label><label><input type="radio" name="exportType" checked={kind === 'excel'} disabled={busy} onChange={() => setKind('excel')} />Excel（仅文字）</label></div></div><p className="settings-hint">{source === 'private' ? '导出当前本机版本，包含待同步修改。' : '仅导出在用话术，不含回收站、成员及权限。'}素材不足时请联网补齐。</p>{source === 'private' && !library.ownerLabel && <p className="settings-hint">独立文件库只保存路径关联，源文件需单独备份。</p>}</div><div className="setting-actions"><Button variant="primary" disabled={busy || !target} onClick={() => void exportData()}>导出</Button>{progress('export')}</div></>}
 
     {!dialog && (message || error) && <p className={error || messageKind === 'error' ? 'validation-error' : `transfer-message transfer-message--${messageKind}`} role={error || messageKind === 'error' ? 'alert' : 'status'}>{error || message}</p>}
-    {dialog && <FormDialog spec={dialog} close={() => setDialog(null)} />}
+    {dialog && <FormDialog spec={dialog} close={() => setDialog(null)} windowClose={false} />}
   </div>;
 }

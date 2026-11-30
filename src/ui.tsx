@@ -196,15 +196,15 @@ export function DialogWindowClose({ busy, blocked = () => busy }: { busy: boolea
 function formValues(dialog: HTMLDialogElement | null) {
   return JSON.stringify([...dialog?.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input,select,textarea') || []].map(input => input instanceof HTMLInputElement && ['checkbox', 'radio'].includes(input.type) ? input.checked : input instanceof HTMLSelectElement && input.multiple ? [...input.selectedOptions].map(option => option.value) : input.value));
 }
-export function FormDialog({ spec, close, windowClose = false }: { spec: DialogSpec; close: () => void; windowClose?: boolean }) {
+export function FormDialog({ spec, close, windowClose }: { spec: DialogSpec; close: () => void; windowClose?: boolean }) {
   const busyRef = useRef(false); const [error, setError] = useState(''); const [busy, setBusy] = useState(false), initial = useRef('');
   const modal = useModalClose({ close, busy: () => busyRef.current, dirty: () => spec.hasDraft !== false && formValues(modal.ref.current) !== initial.current });
   const titleId = useId();
   useEffect(() => { initial.current = formValues(modal.ref.current); }, []);
   // 同步锁覆盖同一事件批次内的重复提交；执行期间 Escape 也不能提前关闭确认窗口。
   async function submit(e: FormEvent<HTMLFormElement>) { e.preventDefault(); if (busyRef.current || modal.isClosing() || spec.submitDisabled) return; busyRef.current = true; setBusy(true); try { await spec.onSubmit(new FormData(e.currentTarget)); close(); } catch (e) { setError(String(e)); } finally { busyRef.current = false; setBusy(false); } }
-  // 模态dialog会让外面的自绘标题栏失去交互；管理窗关闭按钮在顶层原位置接收点击，仍经过草稿确认。
-  return <dialog ref={modal.ref} className={`small-dialog ${spec.className || ''}`} aria-labelledby={titleId} onCancel={modal.onCancel} onKeyDown={modal.onKeyDown}>{(windowClose || modal.windowClose) && <DialogWindowClose busy={busy} blocked={() => busyRef.current || modal.isClosing()} />}<form onSubmit={submit}><DialogHeader title={spec.title} id={titleId} busy={busy} close={() => void modal.requestClose()} /><fieldset className="dialog-fields" disabled={busy}>{spec.fields}{(error || modal.error) && <p className="validation-error" role="alert">{error || modal.error}</p>}</fieldset><div className="dialog-actions"><Button onClick={() => void modal.requestClose()} disabled={busy}>取消</Button><Button type="submit" variant="primary" danger={spec.danger} disabled={spec.submitDisabled} busy={busy}>{busy ? '提交中…' : spec.submit || '确定'}</Button></div></form></dialog>;
+  // 默认代理被原生模态阻断的宿主 ×；预览可显式关闭代理，仅保留返回页面的关闭入口。
+  return <dialog ref={modal.ref} className={`small-dialog ${spec.className || ''}`} aria-labelledby={titleId} onCancel={modal.onCancel} onKeyDown={modal.onKeyDown}>{(windowClose ?? modal.windowClose) && <DialogWindowClose busy={busy} blocked={() => busyRef.current || modal.isClosing()} />}<form onSubmit={submit}><DialogHeader title={spec.title} id={titleId} busy={busy} close={() => void modal.requestClose()} /><fieldset className="dialog-fields" disabled={busy}>{spec.fields}{(error || modal.error) && <p className="validation-error" role="alert">{error || modal.error}</p>}</fieldset><div className="dialog-actions"><Button onClick={() => void modal.requestClose()} disabled={busy}>取消</Button><Button type="submit" variant="primary" danger={spec.danger} disabled={spec.submitDisabled} busy={busy}>{busy ? '提交中…' : spec.submit || '确定'}</Button></div></form></dialog>;
 }
 export function CategoryPicker({ categories, rootId, groupId = null }: { categories: Category[]; rootId: string; groupId?: string | null }) {
   const [root, setRoot] = useState(rootId);
