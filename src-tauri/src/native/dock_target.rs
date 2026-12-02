@@ -132,6 +132,11 @@ unsafe fn candidate(window: HWND) -> Option<Target> {
         })
 }
 
+/// 显式呼出允许即时核验，但键盘钩子只能使用后台已核验的快照。
+pub(crate) unsafe fn accepts_search_window(window: HWND) -> bool {
+    candidate(window).is_some()
+}
+
 /// 键盘撤回仅放行已识别的企业微信输入宿主；不把全局快捷键扩展到未知自绘控件。
 pub(super) unsafe fn supports_keyboard_replacement(window: HWND) -> bool {
     candidate(window).is_some()

@@ -6,17 +6,27 @@ import path from 'node:path';
 import net from 'node:net';
 import { chromium } from 'playwright';
 
-// 必须先通过关闭自定义快捷键的微软拼音组字对照；普通文本输入不能算作 IME 验收。
+// 必须先通过关闭自定义快捷键的真实组字对照；普通文本输入不能算作 IME 验收。
 // 所有输入均为隔离宿主内的固定测试内容，不读取真实聊天窗口或组字正文。
 const repo = process.cwd(), evidence = path.join(repo, '.build', `ime-${Date.now()}`);
 const keyboard = process.argv.includes('--keyboard');
+const weType = process.env.SHANYU_TEST_INPUT_METHOD === 'wetype';
 const filter = process.argv.find(arg => arg.startsWith('--filter='))?.slice(9);
 const events = path.join(evidence, 'events.json'), controls = path.join(evidence, 'control.json');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms)), run = promisify(execFile);
 const ps = args => run('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', ...args], { windowsHide: true, encoding: 'utf8' });
 const native = async args => JSON.parse((await ps(['-File', path.join(repo, 'tests/native-driver.ps1'), ...args])).stdout);
-const until = async (work, accept = Boolean) => { for (let i = 0; i < 100; i++) { const value = await work().catch(() => null); if (value != null && accept(value)) return value; await delay(80); } throw Error('等待微软拼音验收结果超时'); };
-const receipt = () => fs.readFile(events, 'utf8').then(JSON.parse);
+const until = async (work, accept = Boolean) => { for (let i = 0; i < 100; i++) { const value = await work().catch(() => null); if (value != null && accept(value)) return value; await delay(80); } throw Error('等待输入法验收结果超时'); };
+// 宿主仍在记录后续 IME 通知时可能正好截断重写回执；只重读文件，不重试产品操作。
+const receipt = async () => {
+  for (let attempt = 0; ; attempt++) {
+    try { return JSON.parse(await fs.readFile(events, 'utf8')); }
+    catch (error) {
+      if (attempt >= 20 || !(error instanceof SyntaxError || error.code === 'ENOENT')) throw error;
+      await delay(10);
+    }
+  }
+};
 const control = async (command, fields = {}) => {
   const temporary = controls + '.tmp'; await fs.writeFile(temporary, JSON.stringify({ command, ...fields, nonce: Date.now() }));
   for (let i = 0; ; i++) { try { await fs.rename(temporary, controls); break; } catch (error) { if (i > 50 || !['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) throw error; await delay(10); } }
@@ -36,16 +46,199 @@ try {
   await fs.mkdir(evidence, { recursive: true });
   const fixture = path.join(evidence, 'ShanyuDockHost.exe');
   await ps(['-File', path.join(repo, 'tests/build-dock-host.ps1'), '-OutputPath', fixture]);
-  host = spawn(fixture, [events, controls, 'WeWorkWindow', keyboard ? 'ime-keyboard' : 'ime'], { windowsHide: true, stdio: 'inherit' }); info = await until(receipt);
+  host = spawn(fixture, [events, controls, 'WeWorkWindow', `ime${keyboard ? '-keyboard' : ''}${weType ? '-wetype' : ''}`], { windowsHide: true, stdio: 'inherit' }); info = await until(receipt);
   const socket = net.createServer(); await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve)); const port = socket.address().port; await new Promise(resolve => socket.close(resolve));
-  app = spawn(path.join(repo, 'src-tauri/target/debug/QuickPhrase.exe'), ['--autostart'], { cwd: repo, windowsHide: true, stdio: 'ignore', env: { ...process.env, SHANYU_TEST_DATA_DIR: path.join(evidence, 'data'), WEBVIEW2_USER_DATA_FOLDER: path.join(evidence, 'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } });
+  app = spawn(process.env.SHANYU_TEST_APP || path.join(repo, 'src-tauri/target/debug/QuickPhrase.exe'), ['--autostart'], { cwd: repo, windowsHide: true, stdio: 'ignore', env: { ...process.env, SHANYU_TEST_DATA_DIR: path.join(evidence, 'data'), WEBVIEW2_USER_DATA_FOLDER: path.join(evidence, 'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } });
   browser = await until(() => chromium.connectOverCDP(`http://127.0.0.1:${port}`));
   page = await until(async () => browser.contexts()[0].pages().find(p => !new URL(p.url()).hash)); await page.locator('.main-window').waitFor();
   clientVersion = await invoke('plugin:app|version'); assert.equal(clientVersion, JSON.parse(await fs.readFile(path.join(repo, 'package.json'), 'utf8')).version);
-  await until(async () => { await settings({ dock: false, dockCommon: false, edgeAutoHide: false, sequenceHotkeys: false, customHotkeys: false, globalPhraseHotkeys: false, searchHotkey: '8', windowHotkey: '9', commonHotkey: '0' }); return true; });
+  await until(async () => { await settings({ dock: false, dockCommon: false, edgeAutoHide: false, sequenceHotkeys: false, customHotkeys: false, globalPhraseHotkeys: false, searchHotkey: '8', quickSearchHotkey: '', windowHotkey: '9', commonHotkey: '0' }); return true; });
   const rootId = await invoke('save_category', { category: { id: '', name: '输入法验收', kind: 'phrase', parentId: null, position: 0, background: '' } });
   await invoke('save_phrase', { phrase: { id: '', title: '测试话术', rootId, groupId: null, shortcut: 'Y+C', color: '', background: '', position: 0, segments: [{ blocks: [{ kind: 'text', text: '测试话术' }] }] } });
   await invoke('save_phrase', { phrase: { id: '', title: '数字触发话术', rootId, groupId: null, shortcut: '1+1', color: '', background: '', position: 1, segments: [{ blocks: [{ kind: 'text', text: '数字触发话术' }] }] } });
+  await check('快捷搜索纯文字耗时', async () => {
+    await control('buffer-events', { enabled: process.env.SHANYU_TEST_SYNC_EVENTS !== '1' });
+    await prepare(false); await key(78);
+    assert.ok((await status('耗时测试真实组字对照')).compositionBytes > 0);
+    await key(27); await settings({ quickSearchHotkey: 'Slash' });
+    const original = await native(['-Handle', String(info.hwnd)]);
+    await native(['-Action', 'move', '-Handle', String(info.hwnd), '-X', String(original.workArea.left + 100), '-Y', String(original.workArea.top + 380), '-Width', '600', '-Height', '450']);
+    await control('selection-caret-end', { enabled: keyboard });
+    const timings = [];
+    for (let round = 0; round < 30; round++) {
+      await control('reset', { draft: '耗时验收：/保留/' }); await focus(); await control('ime-native');
+      await key(191);
+      const quick = await until(async () => browser.contexts()[0].pages().find(p => p.url().includes('#quick-search')));
+      await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill('测试话术');
+      await quick.getByRole('option').waitFor();
+      await quick.evaluate(() => {
+        window.__sendEnterAt = 0;
+        document.addEventListener('keydown', event => { if (event.key === 'Enter') window.__sendEnterAt ||= Date.now(); }, { capture: true, once: true });
+      });
+      await native(['-Action', 'key', '-Key', '13']);
+      const value = await until(receipt, value => value.events.some(e => e.kind === 'send'));
+      const entered = await quick.evaluate(() => window.__sendEnterAt);
+      assert.ok(entered > 0);
+      const sent = value.events.filter(e => e.kind === 'send'), pasted = value.events.filter(e => e.kind === 'paste-text');
+      assert.equal(sent.length, 1); assert.equal(pasted.length, 1);
+      assert.equal(sent[0].value.text, '耗时验收：/保留/测试话术');
+      const focusAt = value.events.find(e => e.kind === 'input-focus' && e.at >= entered)?.at;
+      const clearedAt = value.events.find(e => e.kind === 'trigger-backspace' && e.at >= entered)?.at;
+      const restoredAt = value.events.find(e => e.kind === 'ime-message' && e.at >= pasted[0].at && e.value.state.open && (e.value.state.conversion & 1))?.at;
+      assert.ok(focusAt && clearedAt && restoredAt, '必须记录实际目标恢复、清理与输入法恢复');
+      timings.push({ round: round + 1, focus: focusAt - entered, cleared: clearedAt - entered, pasted: pasted[0].at - entered, imeRestored: restoredAt - entered, sent: sent[0].at - entered, recordingMs: value.recordingMs });
+      if (round === 0) await fs.writeFile(path.join(evidence, 'send-event-sample.json'), JSON.stringify(value, null, 2));
+      await fs.writeFile(path.join(evidence, 'send-timings.json'), JSON.stringify({ timings }, null, 2));
+      await until(async () => !quick.url().includes('#quick-search'));
+      console.log(`耗时采样 ${round + 1}/30：${timings.at(-1).sent}ms`);
+    }
+    const summarize = key => { const sorted = timings.map(t => t[key]).sort((a, b) => a - b); return { median: (sorted[14] + sorted[15]) / 2, p95: sorted[28], min: sorted[0], max: sorted[29] }; };
+    await fs.writeFile(path.join(evidence, 'send-timings.json'), JSON.stringify({ timings, summary: Object.fromEntries(['focus', 'cleared', 'pasted', 'imeRestored', 'sent'].map(key => [key, summarize(key)])) }, null, 2));
+    await settings({ searchHotkey: '8', quickSearchHotkey: '' });
+    await control('buffer-events', { enabled: false });
+  });
+  await check('快捷搜索粘贴等待与保守恢复', async () => {
+    await prepare(false); await key(78);
+    assert.ok((await status('等待专项真实组字对照')).compositionBytes > 0);
+    await key(27); await settings({ quickSearchHotkey: 'Slash' });
+    const original = await native(['-Handle', String(info.hwnd)]);
+    await native(['-Action', 'move', '-Handle', String(info.hwnd), '-X', String(original.workArea.left + 100), '-Y', String(original.workArea.top + 380), '-Width', '600', '-Height', '450']);
+    await invoke('save_phrase', { phrase: { id: '', title: '多行验收', rootId, groupId: null, shortcut: '', color: '', background: '', position: 2, segments: [{ blocks: [{ kind: 'text', text: '第一行\r\n第二行' }] }] } });
+    const waits = [];
+    for (const mode of ['normal', 'multiline', 'delayed', 'slow-copy', 'unchanged', 'unavailable']) {
+      await control('reset', { draft: '等待验收：/原稿/' }); await focus(); await control('ime-native');
+      await key(191);
+      const quick = await until(async () => browser.contexts()[0].pages().find(p => p.url().includes('#quick-search')));
+      await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill(mode === 'multiline' ? '多行验收' : '测试话术');
+      await quick.getByRole('option').waitFor();
+      if (mode === 'delayed') await control('paste-delay', { milliseconds: 180 });
+      if (mode === 'slow-copy') await control('trigger-copy', { mode: 'slow-valid' });
+      if (['unchanged', 'unavailable'].includes(mode)) await control('paste-caret', { mode });
+      await native(['-Action', 'key', '-Key', '13', '-Repeats', mode === 'normal' ? '30' : '3', '-HoldMilliseconds', mode === 'normal' ? '200' : '80']);
+      const value = await until(receipt, value => value.events.some(e => e.kind === 'send'));
+      const sent = value.events.filter(e => e.kind === 'send'), pasted = value.events.filter(e => e.kind === 'paste-text');
+      assert.equal(sent.length, 1); assert.equal(pasted.length, 1);
+      assert.equal(sent[0].value.text, '等待验收：/原稿/' + (mode === 'multiline' ? '第一行\r\n第二行' : '测试话术'));
+      const restored = value.events.find(e => e.kind === 'ime-message' && e.at >= pasted[0].at && e.value.state.open && (e.value.state.conversion & 1));
+      assert.ok(restored, '粘贴后恢复中文模式');
+      if (['unchanged', 'unavailable'].includes(mode)) assert.ok(restored.at - pasted[0].at >= 450, '缺少可靠光标变化时保留原有等待');
+      waits.push({ mode, pasteToRestore: restored.at - pasted[0].at, pasteToSend: sent[0].at - pasted[0].at });
+      await until(async () => !quick.url().includes('#quick-search'));
+    }
+    await fs.writeFile(path.join(evidence, 'paste-waits.json'), JSON.stringify(waits, null, 2));
+    await settings({ searchHotkey: '8', quickSearchHotkey: '' });
+  });
+  await check('中文输入法快捷搜索斜杠清理与回车发送', async () => {
+    await prepare(false); await key(78);
+    assert.ok((await status('输入法真实组字对照')).compositionBytes > 0, '所选输入法必须实际产生中文组字');
+    await key(27); await settings({ quickSearchHotkey: 'Slash' });
+    const original = await native(['-Handle', String(info.hwnd)]);
+    await native(['-Action', 'move', '-Handle', String(info.hwnd), '-X', String(original.workArea.left + 100), '-Y', String(original.workArea.top + 380), '-Width', '600', '-Height', '450']);
+    try {
+      if (keyboard) await control('selection-caret-end', { enabled: true });
+      await control('reset', { draft: '路径：/保留/' }); await focus(); await control('ime-native');
+      await key(191);
+      const quick = await until(async () => browser.contexts()[0].pages().find(p => p.url().includes('#quick-search')));
+      await quick.getByRole('textbox', { name: '搜索话术', exact: true }).waitFor();
+      assert.equal((await receipt()).draft, '路径：/保留//');
+      await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill('测试话术');
+      await quick.getByRole('option').waitFor();
+      await native(['-Action', 'key', '-Key', '13']);
+      await until(receipt, value => value.events.some(e => e.kind === 'send'));
+      const value = await receipt();
+      assert.equal(value.events.find(e => e.kind === 'send').value.text, '路径：/保留/测试话术');
+      assert.equal(value.events.filter(e => e.kind === 'send').length, 1);
+      assert.equal(value.events.filter(e => e.kind === 'paste-text').length, 1);
+      if (keyboard) assert.ok(value.events.some(e => e.kind === 'selection-caret-end'), '覆盖反向选区仍报告右端系统光标');
+      await until(() => status('快捷搜索后恢复输入法'), state => state?.open && (state.conversion & 1) === 1);
+      await until(async () => !quick.url().includes('#quick-search'));
+      for (const repeated of keyboard ? [false, true] : []) {
+        await control('selection-caret-end', { enabled: repeated });
+        await control('reset', { draft: '连续斜杠：/原稿/' }); await focus(); await control('ime-native');
+        await key(191, repeated ? ['-Repeats', '3', '-HoldMilliseconds', '60'] : []);
+        await until(async () => quick.url().includes('#quick-search'));
+        const draft = (await receipt()).draft;
+        assert.ok(draft.startsWith('连续斜杠：/原稿/'));
+        if (repeated) assert.ok(draft.length > '连续斜杠：/原稿//'.length, '确实透传了重复斜杠');
+        await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill('测试话术');
+        await quick.getByRole('option').waitFor();
+        await native(['-Action', 'key', '-Key', '13']);
+        const value = await until(receipt, value => value.events.some(e => e.kind === 'send'));
+        assert.equal(value.events.find(e => e.kind === 'send').value.text, '连续斜杠：/原稿/测试话术');
+        assert.equal(value.events.filter(e => e.kind === 'send').length, 1);
+        assert.equal(value.events.filter(e => e.kind === 'paste-text').length, 1);
+        await until(async () => !quick.url().includes('#quick-search'));
+      }
+      const latencies = [];
+      samples.push({ label: '预加载连续呼出到可输入的延迟', milliseconds: latencies });
+      for (let round = 0; round < 3; round++) {
+        await control('reset', { draft: '回退：/原稿/' }); await focus(); await control('ime-native');
+        const clipboard = (await native([])).clipboardSequence;
+        await quick.evaluate(() => {
+          window.__quickReadyAt = 0;
+          const ready = () => { if (document.hasFocus() && document.activeElement?.getAttribute('aria-label') === '搜索话术') window.__quickReadyAt ||= Date.now(); };
+          document.addEventListener('focusin', ready); window.addEventListener('focus', ready);
+        });
+        await key(191);
+        const current = await until(async () => browser.contexts()[0].pages().find(p => p.url().includes('#quick-search')));
+        assert.equal(current, quick, '连续呼出复用同一 WebView');
+        await until(() => quick.evaluate(() => window.__quickReadyAt));
+        latencies.push(await quick.evaluate(() => window.__quickReadyAt) - Date.parse((await receipt()).lastTextChangedAt));
+        if (!round) {
+          const input = quick.getByRole('textbox', { name: '搜索话术', exact: true });
+          await input.fill('关键词'); await native(['-Action', 'key', '-Key', '8']);
+          assert.equal(await input.inputValue(), '关键'); assert.equal((await receipt()).draft, '回退：/原稿//');
+          await input.fill('');
+        }
+        await native(['-Action', 'key', '-Key', '8', '-Repeats', '5', '-HoldMilliseconds', '300']);
+        await until(receipt, value => value.draft === '回退：/原稿/');
+        await until(async () => !quick.url().includes('#quick-search'));
+        assert.equal((await native([])).clipboardSequence, clipboard, '空搜索回退不读写剪贴板');
+        assert.equal((await receipt()).events.filter(e => e.kind === 'send' || e.kind === 'paste-text').length, 0);
+      }
+      for (const mode of keyboard ? ['mismatch', 'blur', 'unavailable', 'ignored-backspace'] : []) {
+        await control('reset', { draft: '核验失败：/保留/' }); await focus(); await control('ime-native');
+        await key(191); await until(async () => quick.url().includes('#quick-search'));
+        const sessionId = new URLSearchParams(quick.url().split('?')[1]).get('sessionId');
+        await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill('测试话术');
+        await quick.getByRole('option').waitFor();
+        if (mode === 'ignored-backspace') await control('ignore-backspace');
+        else await control('trigger-copy', { mode });
+        const report = await quick.evaluate(async sessionId => {
+          const hits = await window.__TAURI_INTERNALS__.invoke('search_scoped_content', { query: '测试话术', scope: 'phrases' });
+          return window.__TAURI_INTERNALS__.invoke('deliver_quick_search', { sessionId, id: hits[0].privateKey, query: '测试话术' });
+        }, sessionId);
+        assert.notEqual(report.status, 'submitted');
+        const value = await receipt();
+        assert.equal(value.draft, '核验失败：/保留//');
+        assert.equal(value.events.filter(e => ['send', 'paste-text', 'trigger-backspace'].includes(e.kind)).length, 0);
+        assert.equal(value.events.filter(e => e.kind === (mode === 'ignored-backspace' ? 'trigger-backspace-ignored' : 'trigger-copy-test')).length, 1);
+        if (mode === 'mismatch') assert.equal((await native(['-ClipboardExpected', 'x'])).clipboardMatches, true, '失败不得覆盖新复制的内容');
+        await until(async () => !quick.url().includes('#quick-search'));
+      }
+      for (const mode of keyboard ? ['start', 'end'] : []) {
+        await control('reset', { draft: '位置不符：/保留/' }); await focus(); await control('ime-native');
+        await key(191); await until(async () => quick.url().includes('#quick-search'));
+        const sessionId = new URLSearchParams(quick.url().split('?')[1]).get('sessionId');
+        await control('collapsed-caret-fault', { mode });
+        const report = await quick.evaluate(async sessionId => {
+          const hits = await window.__TAURI_INTERNALS__.invoke('search_scoped_content', { query: '测试话术', scope: 'phrases' });
+          return window.__TAURI_INTERNALS__.invoke('deliver_quick_search', { sessionId, id: hits[0].privateKey, query: '测试话术' });
+        }, sessionId);
+        assert.notEqual(report.status, 'submitted');
+        const value = await receipt();
+        assert.equal(value.draft, '位置不符：/保留//');
+        assert.ok(value.events.some(e => e.kind === 'collapsed-caret-fault'));
+        assert.equal(value.events.filter(e => ['send', 'paste-text', 'trigger-backspace'].includes(e.kind)).length, 0);
+        await control('collapsed-caret-fault', { mode: null });
+        await until(async () => !quick.url().includes('#quick-search'));
+      }
+    } finally {
+      const quick = browser.contexts()[0].pages().find(p => p.url().includes('#quick-search'));
+      if (quick) await quick.evaluate(() => window.__TAURI_INTERNALS__.invoke('close_quick_search', { sessionId: new URLSearchParams(location.hash.split('?')[1]).get('sessionId') })).catch(() => {});
+      await settings({ searchHotkey: '8', quickSearchHotkey: '' });
+    }
+  });
   await check('关闭自定义快捷键：微软拼音单按 Y 产生真实组字消息', async () => {
     await prepare(false); await key(89); const state = await status('关闭快捷键单按Y');
     await native(['-Handle', String(info.hwnd), '-Screenshot', path.join(evidence, 'ime-disabled-y.png')]);
@@ -132,7 +325,7 @@ try {
     else { assert.equal(report.status, 'submitted', JSON.stringify(report)); assert.equal((await receipt()).draft, '已有草稿：数字触发话术'); }
     assert.equal((await receipt()).events.filter(e => e.kind === 'paste-text').length, keyboard ? 0 : 1);
   });
-  await fs.writeFile(path.join(evidence, 'report.json'), JSON.stringify({ checks, keyboard, clientVersion, limits: ['真实微软拼音组件与固定测试宿主，输入为标记 SendInput；实体键盘和真实企业微信单独记录'] }, null, 2));
+  await fs.writeFile(path.join(evidence, 'report.json'), JSON.stringify({ checks, keyboard, inputMethod: weType ? 'WeType' : 'MicrosoftPinyin', clientVersion, limits: ['真实输入法组件与固定测试宿主，输入为标记 SendInput；实体键盘和真实企业微信单独记录'] }, null, 2));
 } catch (error) {
   await status('失败状态').catch(() => {});
   await fs.writeFile(path.join(evidence, 'failure.json'), JSON.stringify({ checks, error: String(error) }, null, 2)); throw error;

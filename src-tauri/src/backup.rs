@@ -598,6 +598,18 @@ pub fn copy_material(source: &Path, target: &Path, check: &impl Fn() -> Result<(
 }
 /// 个人备份按素材逐个落临时文件，整个库不受旧ZIP总计128MB限制；每项仍限制128MB。
 /// 只接收固定清单中的UUID路径，临时目录由PendingImport持有，取消预览会自动清理。
+/// 新增的主窗口默认键不能覆盖导入包中已有的话术绑定。
+fn clear_import_search_conflict(library: &mut Library) {
+    if let Ok(key) = shanyu_team_model::search_shortcut::parse(&library.settings.search_hotkey) {
+        if library.phrases.iter().any(|phrase| {
+            crate::native::parse_shortcut(&phrase.shortcut)
+                .is_ok_and(|s| s.key == key.key && s.modifiers == key.modifiers)
+        }) {
+            library.settings.search_hotkey.clear();
+        }
+    }
+}
+
 fn preview_private(path: &Path) -> Result<Option<PendingImport>> {
     use shanyu_team_model::private as wire;
     let mut zip = match ZipArchive::new(fs::File::open(path).map_err(io_error)?) {
@@ -644,6 +656,10 @@ fn preview_private(path: &Path) -> Result<Option<PendingImport>> {
         data_dir: String::new(),
     };
     let mut recycled = vec![];
+    let has_quick_search = snapshot
+        .records
+        .iter()
+        .any(|r| r.kind == wire::Kind::Setting && r.id == "quickSearchHotkey" && r.value.is_some());
     let mut records = HashSet::new();
     let mut images = 0;
     for record in snapshot.records {
@@ -723,6 +739,16 @@ fn preview_private(path: &Path) -> Result<Option<PendingImport>> {
                 library.settings = serde_json::from_value(settings)
                     .map_err(|_| "个人备份设置无效。".to_owned())?;
             }
+        }
+    }
+    if !has_quick_search {
+        let mut value = serde_json::to_value(&library.settings).map_err(io_error)?;
+        let added_main = shanyu_team_model::search_shortcut::parse(&library.settings.search_hotkey)
+            .is_ok_and(|key| key.contextual());
+        value.as_object_mut().unwrap().remove("quickSearchHotkey");
+        library.settings = migrate_search_settings(value)?;
+        if added_main {
+            clear_import_search_conflict(&mut library);
         }
     }
     library.settings.validate()?;
@@ -876,8 +902,22 @@ fn read_backup(path: &Path) -> Result<BackupContents> {
         let entry = zip
             .by_name("library.json")
             .map_err(|_| "备份包缺少library.json。")?;
-        serde_json::from_reader(entry.take(MAX_IMPORT_BYTES))
-            .map_err(|_| "备份内容无效。".to_owned())?
+        let value: serde_json::Value = serde_json::from_reader(entry.take(MAX_IMPORT_BYTES))
+            .map_err(|_| "备份内容无效。".to_owned())?;
+        let settings = &value["library"]["settings"];
+        let added_main = settings.get("quickSearchHotkey").is_none()
+            && settings
+                .get("searchHotkey")
+                .and_then(|v| v.as_str())
+                .is_some_and(|v| {
+                    shanyu_team_model::search_shortcut::parse(v).is_ok_and(|key| key.contextual())
+                });
+        let mut backup: Backup =
+            serde_json::from_value(value).map_err(|_| "备份内容无效。".to_owned())?;
+        if added_main {
+            clear_import_search_conflict(&mut backup.library);
+        }
+        backup
     };
     if backup.format != "shanyu-backup" || backup.version != 1 {
         return Err("此备份格式或版本不受支持。".into());
@@ -1805,7 +1845,6 @@ mod tests {
             title_color: "#0000ff".into(),
             phrase_double_click: "send".into(),
             common_single_click: "insert".into(),
-            dock_search: true,
             dock_common_rows: 3,
             ..Settings::default()
         };
@@ -1844,7 +1883,10 @@ mod tests {
         assert_eq!(restored.settings().unwrap().title_color, "#0000ff");
         assert_eq!(restored.settings().unwrap().phrase_double_click, "send");
         assert_eq!(restored.settings().unwrap().common_single_click, "insert");
-        assert!(restored.settings().unwrap().dock_search);
+        assert!(serde_json::to_value(restored.settings().unwrap())
+            .unwrap()
+            .get("dockSearch")
+            .is_none());
         assert_eq!(restored.settings().unwrap().dock_common_rows, 3);
         assert_eq!(restored.common_phrases().unwrap()[0].text, "谢谢您的反馈");
         let p = &restored.library().unwrap().phrases[0];

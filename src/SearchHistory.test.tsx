@@ -1,7 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MainWindow } from './App';
-import { CommonDockWindow } from './CommonPhrases';
 import { useSearchHistory, SearchHistoryBar } from './SearchHistory';
 import { call, useTeams, useTeamView } from './api';
 import type { DeliveryReport, Library, Phrase, SearchHit } from './types';
@@ -22,7 +21,7 @@ const hits: SearchHit[] = ['结果一', '结果二'].map(id => ({ id, kind: 'phr
 const library: Library = {
   libraryId: 'A', categories: [{ id: 'root', name: '常用', kind: 'phrase', parentId: null, position: 0, background: '' }],
   phrases: [phrase('普通话术')], files: [], commonPhrases: [], dataDir: '',
-  settings: { showSearch: true, dockSearch: true, showCommon: false, dockCommon: false, showPreview: true, showTitle: true, showNumbers: true, expand: true, categoryHeight: 31 } as Library['settings'],
+  settings: { showSearch: true, showCommon: false, dockCommon: false, showPreview: true, showTitle: true, showNumbers: true, expand: true, categoryHeight: 31 } as Library['settings'],
 };
 let stored: Map<string, string[]>;
 const notify = (name: string, payload: unknown) => events.get(name)?.forEach(fn => fn({ payload }));
@@ -53,12 +52,12 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); events.clear(); menus.length = 0; });
 
 function view(dock = false, value = library) {
-  const result = render(dock ? <CommonDockWindow library={value} /> : <MainWindow library={value} refresh={vi.fn(async () => {})} />);
+  const result = render(<MainWindow library={value} refresh={vi.fn(async () => {})} />);
   fireEvent.focus(input(dock));
   return result;
 }
-function input(dock: boolean) { return screen.getByRole('textbox', { name: dock ? '底部搜索话术、文件' : '搜索话术、文件' }); }
-function results(dock: boolean) { return dock ? screen.getByRole('listbox', { name: '底部搜索结果' }) : screen.getByRole('region', { name: '搜索结果' }); }
+function input(_dock: boolean) { return screen.getByRole('textbox', { name: '搜索话术、文件' }); }
+function results(_dock: boolean) { return screen.getByRole('region', { name: '搜索结果' }); }
 
 it('主窗口初始与后台更新不显示历史，进入搜索才展开，离开或失焦收起且可再次点击', async () => {
   render(<MainWindow library={library} refresh={vi.fn(async () => {})} />);
@@ -88,20 +87,8 @@ it('主窗口初始与后台更新不显示历史，进入搜索才展开，离�
   act(() => screen.getByRole('button', { name: '主菜单' }).focus());
   expect(screen.queryByRole('region', { name: '搜索记录' })).toBeNull();
 });
-describe('底部搜索面板', () => {
-  it('失焦关闭浮层但保留短语和关键词，返回原输入框及Esc后重点击均可展开', async () => {
-    render(<CommonDockWindow library={{ ...library, commonPhrases: [{ id: 'C', text: '您好', position: 0 }], settings: { ...library.settings, dockCommon: true } }} />);
-    expect(screen.queryByRole('region', { name: '搜索记录' })).toBeNull();
-    fireEvent.focus(input(true)); await screen.findByRole('region', { name: '搜索记录' });
-    await search(true); fireEvent.blur(window);
-    expect(screen.queryByRole('listbox', { name: '底部搜索结果' })).toBeNull();
-    expect(input(true)).toHaveProperty('value', 'UPS'); expect(screen.getByRole('option', { name: '您好' })).toBeTruthy();
-    act(() => input(true).focus()); fireEvent.focus(window);
-    expect(screen.getByRole('listbox', { name: '底部搜索结果' })).toBeTruthy();
-    fireEvent.keyDown(input(true), { key: 'Escape' }); expect(screen.queryByRole('region', { name: '搜索记录' })).toBeNull();
-    fireEvent.pointerDown(input(true)); expect(screen.getByRole('region', { name: '搜索记录' })).toBeTruthy();
-  });
-  it.each([false, true])('混合结果按类型分组，编号和跨组键盘投递一致：底部=%s', async dock => {
+describe('主窗口混合搜索结果', () => {
+  it.each([false])('混合结果按类型分组，编号和跨组键盘投递一致', async dock => {
     const base = vi.mocked(call).getMockImplementation()!;
     const file: SearchHit = { id: 'file1', kind: 'file', phrase: null, file: { id: 'file1', categoryId: 'files', name: 'UPS说明.txt', path: 'C:\\UPS说明.txt', position: 0, missing: false } };
     vi.mocked(call).mockImplementation(async (name, args) => name === 'search_scoped_content' ? [file, ...hits] : base(name, args));
@@ -119,61 +106,14 @@ describe('底部搜索面板', () => {
     expect(deliveries()[0][1]).toMatchObject({ id: 'file1', kind: 'file', mode: 'insert' });
     expect(searches()).toHaveLength(1);
   });
-  it.each([false, true])('仅文件或无结果时不显示空分组：底部=%s', async dock => {
+  it.each([false])('仅文件或无结果时不显示空分组', async dock => {
     const base = vi.mocked(call).getMockImplementation()!;
     vi.mocked(call).mockImplementation(async (name, args) => name === 'search_scoped_content' ? args?.query === 'none' ? [] : [{ id: 'f', kind: 'file', phrase: null, file: { id: 'f', name: 'UPS.pdf', categoryId: 'files', path: 'C:\\UPS.pdf', position: 0, missing: false } }] : base(name, args));
     view(dock); fireEvent.change(input(dock), { target: { value: 'UPS' } });
-    await within(await screen.findByRole(dock ? 'listbox' : 'region', { name: dock ? '底部搜索结果' : '搜索结果' })).findByRole('option');
+    await within(await screen.findByRole('region', { name: '搜索结果' })).findByRole('option');
     expect(within(results(dock)).getAllByRole('group').map(group => group.getAttribute('aria-label'))).toEqual(['文件']);
     fireEvent.change(input(dock), { target: { value: 'none' } }); await screen.findByText('没有找到匹配的内容');
     expect(within(results(dock)).queryAllByRole('group')).toHaveLength(0);
-  });
-  it('收起保留关键词和分组、不保存设置；展开重新查询并聚焦，短语保持独立', async () => {
-    view(true, { ...library, commonPhrases: [{ id: 'common', text: '您好', position: 0 }], settings: { ...library.settings, dockCommon: true } });
-    await search(true);
-    fireEvent.compositionStart(input(true));
-    fireEvent.click(screen.getByRole('button', { name: '收起底部搜索' }));
-    expect(screen.queryByRole('textbox')).toBeNull(); expect(screen.queryByRole('region', { name: '搜索记录' })).toBeNull();
-    expect(screen.getByRole('option', { name: '您好' })).toBeTruthy();
-    expect(vi.mocked(call).mock.calls.some(([name]) => name === 'save_settings')).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: '展开底部搜索' }));
-    expect(input(true)).toHaveProperty('value', 'UPS');
-    expect(screen.queryByRole('tablist')).toBeNull();
-    await waitFor(() => expect(searches()).toHaveLength(2));
-    await waitFor(() => expect(document.activeElement).toBe(input(true)));
-    fireEvent.keyDown(input(true), { key: 'Escape' });
-    expect(input(true)).toHaveProperty('value', ''); expect(screen.queryByRole('tablist')).toBeNull();
-    expect(screen.queryByRole('region', { name: '搜索记录' })).toBeNull();
-  });
-  it('搜索结果替换历史，关闭后恢复历史并可选择其他关键词，不触发投递', async () => {
-    view(true); await search(true);
-    expect(screen.queryByRole('region', { name: '搜索记录' })).toBeNull();
-    expect(screen.getByRole('region', { name: '搜索结果' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '关闭底部搜索结果' }));
-    expect(input(true)).toHaveProperty('value', ''); expect(document.activeElement).toBe(input(true));
-    expect(screen.queryByRole('region', { name: '搜索结果' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'SSH' }));
-    await waitFor(() => expect(searches().at(-1)?.[1]).toMatchObject({ query: 'SSH' }));
-    expect(input(true)).toHaveProperty('value', 'SSH');
-    await waitFor(() => expect(within(results(true)).getAllByRole('option')).toHaveLength(2));
-    expect(screen.queryByRole('region', { name: '搜索记录' })).toBeNull();
-    expect(deliveries()).toHaveLength(0); expect(recorded()).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button', { name: '关闭底部搜索结果' }));
-    fireEvent.click(screen.getByRole('button', { name: '清空搜索记录' }));
-    await waitFor(() => expect(screen.queryByRole('region', { name: '搜索记录' })).toBeNull());
-    expect(input(true)).toHaveProperty('value', '');
-  });
-  it('输入法确认不投递，发送中的重复Enter只提交一次', async () => {
-    view(true); await search(true);
-    fireEvent.compositionStart(input(true)); fireEvent.keyDown(input(true), { key: 'Enter', isComposing: true });
-    expect(deliveries()).toHaveLength(0);
-    fireEvent.compositionEnd(input(true)); await waitFor(() => expect(searches()).toHaveLength(2));
-    const base = vi.mocked(call).getMockImplementation()!;
-    let finish!: (value: DeliveryReport) => void;
-    vi.mocked(call).mockImplementation(async (name, args) => name === 'deliver_content' ? new Promise(resolve => { finish = resolve; }) : base(name, args));
-    fireEvent.keyDown(input(true), { key: 'Enter' }); fireEvent.keyUp(input(true), { key: 'Enter' }); fireEvent.keyDown(input(true), { key: 'Enter' });
-    await waitFor(() => expect(deliveries()).toHaveLength(1));
-    await act(async () => finish({ status: 'submitted', completedSegments: 1, completedBlocks: 1 } as DeliveryReport));
   });
 });
 async function search(dock: boolean, query = 'UPS') {
@@ -181,7 +121,7 @@ async function search(dock: boolean, query = 'UPS') {
   await waitFor(() => expect(within(results(dock)).getAllByRole('option')).toHaveLength(2));
 }
 
-describe.each([false, true])('搜索记录入口，底部=%s', dock => {
+describe.each([false])('主窗口搜索记录入口', dock => {
   it('点击历史切换到结果，保持焦点、首条选中，清空后同词也刷新', async () => {
     view(dock); const button = await screen.findByRole('button', { name: 'UPS' });
     fireEvent.click(button);
@@ -191,7 +131,7 @@ describe.each([false, true])('搜索记录入口，底部=%s', dock => {
     expect(searches().at(-1)?.[1]).toEqual({ query: 'UPS', scope: 'all' });
     fireEvent.keyDown(input(dock), { key: 'ArrowDown' }); expect(within(results(dock)).getAllByRole('option')[1].getAttribute('aria-selected')).toBe('true');
     const count = searches().length;
-    fireEvent.click(screen.getByRole('button', { name: dock ? '清空底部搜索' : '清空搜索' }));
+    fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
     fireEvent.click(screen.getByRole('button', { name: 'UPS' }));
     expect(deliveries()).toHaveLength(0); expect(recorded()).toHaveLength(0);
     await waitFor(() => expect(searches()).toHaveLength(count + 1));
@@ -229,16 +169,16 @@ describe.each([false, true])('搜索记录入口，底部=%s', dock => {
 
   it('清空记录不清空搜索，清空搜索不删除记录，隐藏搜索不占记录空间', async () => {
     const rendered = view(dock); await search(dock);
-    fireEvent.click(screen.getByRole('button', { name: dock ? '清空底部搜索' : '清空搜索' }));
+    fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
     expect(input(dock)).toHaveProperty('value', ''); expect(screen.getByRole('region', { name: '搜索记录' })).toBeTruthy();
     await search(dock); await act(async () => { await call('clear_search_history', { libraryId: 'A' }); });
     await waitFor(() => expect(screen.queryByRole('region', { name: '搜索记录' })).toBeNull());
     expect(input(dock)).toHaveProperty('value', 'UPS'); expect(within(results(dock)).getAllByRole('option')).toHaveLength(2);
     stored.set('A', ['UPS']); await act(async () => notify('search-history-changed', 'A'));
-    fireEvent.click(screen.getByRole('button', { name: dock ? '清空底部搜索' : '清空搜索' }));
+    fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
     expect(await screen.findByRole('region', { name: '搜索记录' })).toBeTruthy();
-    const next = { ...library, settings: { ...library.settings, showSearch: false, dockSearch: false } };
-    rendered.rerender(dock ? <CommonDockWindow library={next} /> : <MainWindow library={next} refresh={vi.fn(async () => {})} />);
+    const next = { ...library, settings: { ...library.settings, showSearch: false } };
+    rendered.rerender(<MainWindow library={next} refresh={vi.fn(async () => {})} />);
     expect(screen.queryByRole('region', { name: '搜索记录' })).toBeNull();
   });
 
@@ -258,22 +198,6 @@ describe.each([false, true])('搜索记录入口，底部=%s', dock => {
     expect((await screen.findByRole('alert')).textContent).toContain('已提交操作，但搜索记录保存失败');
     expect(deliveries()).toHaveLength(1);
   });
-});
-
-it('主窗口和底部记录通过通知共用，清空两处更新', async () => {
-  const main = render(<MainWindow library={library} refresh={vi.fn(async () => {})} />);
-  const dock = render(<CommonDockWindow library={library} />);
-  fireEvent.focus(input(false));
-  fireEvent.focus(input(true));
-  await waitFor(() => expect(screen.getAllByRole('region', { name: '搜索记录' })).toHaveLength(2));
-  await search(false, '两窗口'); fireEvent.keyDown(input(false), { key: 'Enter' });
-  await waitFor(() => expect(recorded()).toHaveLength(1));
-  fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
-  await waitFor(() => expect(within(main.container).getByRole('button', { name: '两窗口' })).toBeTruthy());
-  await waitFor(() => expect(within(dock.container).getByRole('button', { name: '两窗口' })).toBeTruthy());
-  fireEvent.click(within(dock.container).getByRole('button', { name: '清空搜索记录' }));
-  await waitFor(() => expect(screen.queryAllByRole('region', { name: '搜索记录' })).toHaveLength(1));
-  expect(within(main.container).getByRole('button', { name: '清空搜索记录' })).toHaveProperty('disabled', true);
 });
 
 it('主窗口切换到本地文件后，历史仍搜索全部来源', async () => {

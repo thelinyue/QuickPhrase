@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 const operations: Record<string, string> = {
-  get_library: 'get_library', search_content: 'search_content', get_member_view: 'get_member_view',
+  get_library: 'get_library', search_content: 'search_content', search_scoped_content: 'search_content', get_member_view: 'get_member_view',
   get_team_view: 'get_team_view', patch_settings: 'save_settings', save_settings: 'save_settings', save_phrase: 'save_phrase',
 };
 let expires = 0;

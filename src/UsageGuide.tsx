@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { call, closeWindow, openWindow } from './api';
 import { Button, Feedback, Titlebar } from './ui';
+import { searchShortcutLabel } from './SearchShortcutInput';
 import type { Settings } from './types';
 
 const topics = ['快速开始', '搜索与快捷键', '窗口吸附', '本地文件与云文件', '账号与共享话术', '数据管理'] as const;
@@ -10,7 +11,7 @@ type Topic = typeof topics[number];
 /** 本地帮助只解释实际操作，不创建示例内容或试发消息；保持打开时可以切回目标应用练习。 */
 export function UsageGuideWindow({ settings }: { settings?: Settings }) {
   const [topic, setTopic] = useState<Topic>('快速开始'), [message, setMessage] = useState('');
-  const hotkey = (key: 'searchHotkey' | 'windowHotkey' | 'commonHotkey', fallback: string) => `Alt+${settings?.[key] || fallback}`;
+  const hotkey = (key: 'searchHotkey' | 'quickSearchHotkey' | 'windowHotkey' | 'commonHotkey', fallback: string) => searchShortcutLabel(settings?.[key] ?? fallback) || '未设置';
   useEffect(() => {
     let disposed = false;
     // 实际可见并完成首帧后才记为已展示，窗口创建失败不会吞掉下次入门提示。
@@ -28,7 +29,8 @@ export function UsageGuideWindow({ settings }: { settings?: Settings }) {
     <div className="guide-note"><strong>插入与发送</strong><p>“添加到输入区”只粘贴内容；“直接发送”还会提交发送按键。当前话术双击设置为{settings?.phraseDoubleClick === 'send' ? '直接发送' : '添加到输入区'}，可在“常用设置”调整。</p><p>没有可用目标或操作被中断时会停止，不自动重复发送。系统操作完成不代表目标应用最终发送成功。</p></div>
   </> : topic === '搜索与快捷键' ? <>
     <h2>更快找到常用内容</h2><p>按 <kbd>{hotkey('searchHotkey', 'Q')}</kbd> 打开并聚焦搜索，输入标题或正文关键词；上下键选择结果，Enter 添加到输入区，Esc 退出搜索。</p>
-    <p><kbd>{hotkey('windowHotkey', 'W')}</kbd> 显示／隐藏侧栏，<kbd>{hotkey('commonHotkey', 'E')}</kbd> 定位到常用短语。快捷键可在“快捷键”设置页修改。</p>
+    <p><kbd>{hotkey('windowHotkey', 'W')}</kbd> 显示／隐藏侧栏，<kbd>{hotkey('commonHotkey', 'E')}</kbd> 定位到常用短语。快捷键可在“快捷键”设置页修改，保存后立即生效；设置保持打开时，切到目标窗口即可使用。</p>
+    <p>在支持的输入区按 <kbd>{hotkey('quickSearchHotkey', 'Slash')}</kbd> 打开快捷搜索，上下选择话术，Enter 提交发送，Esc 取消。标点先进入草稿，发送时只移除本次触发字符；发送会包含原有草稿。</p>
     <h3>常用短语</h3><p>点击“＋”添加不超过16字的单行短语，右键修改、删除或排序。单击添加到输入区，双击不重复插入；Enter 直接发送。</p>
     <h3>话术快捷键</h3><p>可在话术右键菜单设置专用快捷键，也可在设置中开启序号快捷键。同键候选用上下键选择，空格插入，Enter 直接发送，Esc 取消。目标变化时取消候选。</p>
     <Button onClick={() => void openWindow('settings', '', '', '快捷键').catch(e => setMessage(String(e)))}>打开快捷键设置</Button>
@@ -36,7 +38,7 @@ export function UsageGuideWindow({ settings }: { settings?: Settings }) {
     <h2>显示、隐藏与跟随</h2><p>从桌面或开始菜单手动打开闪语会显示窗口；重复打开会唤起已有窗口。开机自启驻留后台，不主动抢焦点。</p>
     <p>右上角磁铁开关控制企业微信吸附，图钉控制置顶。吸附方向在“吸附设置”中调整；目标最小化或切换到其他程序时，跟随面板会隐藏，返回目标后恢复。</p>
     <p>没有企业微信目标时可独立使用。手动隐藏后，通过托盘、显示快捷键或重新打开闪语恢复。最小化到托盘的行为可在设置中调整。</p>
-    <p>底部眼睛按钮显示／隐藏常用短语和搜索框；底部吸附短语与搜索可以在“界面设置”中分别设置。</p>
+    <p>底部眼睛按钮显示／隐藏常用短语和搜索框；底部吸附常用短语可以在“界面设置”中开关。</p>
   </> : topic === '本地文件与云文件' ? <>
     <h2>管理和使用文件</h2><h3>统一文件列表</h3><p>切到“文件”，先创建分类，再新增关联文件，选择“关联本地文件”或“关联云文件”。Ctrl 单击多选，Shift 选择连续项，Ctrl+A 选择当前分类。</p><p>移除关联、移动分类和改显示名都保留磁盘源文件；失效文件可右键重新关联。</p>
     <h3>云文件</h3><p>登录并完成初始改密后，从主菜单打开“云文件”。有上传权限时，可多选本机文件，或将文件拖到云文件列表、上传管理正文区，直接加入上传任务。</p><p>单文件需为1字节至128MB，文件夹不上传。无效文件单独提示，其他文件继续；在上传管理查看进度、停止任务或核对中断结果。关闭管理窗口后任务继续，退出客户端会停止。</p><p>下载完成后不会自动投递。服务管理员分别授予上传、删除、恢复权限；云文件删除移入回收站。</p>

@@ -1,4 +1,4 @@
-﻿param([ValidateSet('focus','inspect','move','minimize','restore','key','menu')][string]$Action = 'inspect', [long]$Handle = 0, [int]$X = 0, [int]$Y = 0, [int]$Width = 0, [int]$Height = 0, [int]$Key = 0, [switch]$Ctrl, [switch]$Alt, [switch]$Shift, [int]$Repeats = 1, [int]$HoldMilliseconds = 0, [string]$Keys, [switch]$Overlap, [string]$ClipboardExpected, [string]$ClipboardImageSnapshot, [string]$ClipboardFileExpected, [int]$ProcessId = 0, [string]$Title, [string]$WindowClass, [string]$Screenshot, [int]$MenuIndex = -1)
+﻿param([ValidateSet('focus','inspect','move','minimize','restore','key','menu','pointer')][string]$Action = 'inspect', [long]$Handle = 0, [int]$X = 0, [int]$Y = 0, [int]$Width = 0, [int]$Height = 0, [int]$Key = 0, [switch]$Ctrl, [switch]$Alt, [switch]$Shift, [int]$Repeats = 1, [int]$HoldMilliseconds = 0, [string]$Keys, [switch]$Overlap, [string]$ClipboardExpected, [string]$ClipboardImageSnapshot, [string]$ClipboardFileExpected, [int]$ProcessId = 0, [string]$Title, [string]$WindowClass, [string]$Screenshot, [int]$MenuIndex = -1)
 $ErrorActionPreference = 'Stop'
 # 仅用于本机验收：原生鼠标和按键确保焦点流程经过真实 Windows 输入队列。
 Add-Type -TypeDefinition @'
@@ -98,6 +98,7 @@ if ($Action -eq 'focus') {
   Start-Sleep -Milliseconds 80
   if (-not $wasTopmost) { [ShanyuQaWindows]::SetWindowPos($nativeHandle,[IntPtr](-2),0,0,0,0,19) | Out-Null }
 }
+if ($Action -eq 'pointer') { [ShanyuQaWindows]::SetCursorPos($X,$Y) | Out-Null }
 if ($Action -eq 'move') { [ShanyuQaWindows]::MoveWindow($nativeHandle,$X,$Y,$Width,$Height,$true) | Out-Null }
 if ($Action -eq 'minimize') { [ShanyuQaWindows]::ShowWindow($nativeHandle,6) | Out-Null }
 if ($Action -eq 'restore') { [ShanyuQaWindows]::ShowWindow($nativeHandle,9) | Out-Null }
@@ -160,6 +161,8 @@ if ($Action -eq 'key') { $result.keyStartedAt = $keyStartedAt }
 $clientRect = New-Object ShanyuQaWindows+Rect
 [ShanyuQaWindows]::GetClientRect($nativeHandle,[ref]$clientRect) | Out-Null
 $result.clientRect = $clientRect
+$clientOrigin = New-Object ShanyuQaWindows+Point
+if ([ShanyuQaWindows]::ClientToScreen($nativeHandle,[ref]$clientOrigin)) { $result.clientOrigin = $clientOrigin }
 $result.monitors = @([ShanyuQaWindows]::Monitors())
 $result.desktop = [ShanyuQaWindows]::DesktopName([ShanyuQaWindows]::GetThreadDesktop([ShanyuQaWindows]::GetCurrentThreadId()))
 $result.enterDown = [ShanyuQaWindows]::GetAsyncKeyState(13) -lt 0

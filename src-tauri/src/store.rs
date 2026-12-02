@@ -121,6 +121,51 @@ impl Store {
             settings.dock = false;
             store.save_settings(&settings)?;
         }
+        // 迁移只在持有写事务时读取和固化，避免重开账号库覆盖并发保存的设置。
+        let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let raw: Option<String> = tx
+            .query_row("SELECT content FROM settings WHERE id=1", [], |r| r.get(0))
+            .optional()
+            .map_err(db_error)?;
+        if let Some(raw) = raw {
+            let old: serde_json::Value = serde_json::from_str(&raw).map_err(db_error)?;
+            if old.get("quickSearchHotkey").is_none() || old.get("dockSearch").is_some() {
+                let next = serde_json::to_value(store.settings()?).map_err(db_error)?;
+                // 只迁移与旧本机值一致的同步草稿，不能覆盖尚未确认的远端偏好。
+                for key in ["searchHotkey", "quickSearchHotkey"] {
+                    if old[key] == next[key] {
+                        continue;
+                    }
+                    let desired: Option<String> = tx
+                        .query_row(
+                            "SELECT value FROM sync_desired_settings WHERE id=?1",
+                            [key],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(db_error)?;
+                    if desired.as_ref().is_some_and(|text| {
+                        serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| v != old[key])
+                    }) {
+                        continue;
+                    }
+                    tx.execute("INSERT INTO sync_desired_settings VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET value=excluded.value", params![key, next[key].to_string()]).map_err(db_error)?;
+                    crate::private_local::bump(
+                        &tx,
+                        shanyu_team_model::private::Kind::Setting,
+                        key,
+                        true,
+                    )?;
+                }
+                tx.execute(
+                    "UPDATE settings SET content=?1 WHERE id=1",
+                    [next.to_string()],
+                )
+                .map_err(db_error)?;
+            }
+        }
+        tx.commit().map_err(db_error)?;
         Ok(store)
     }
     pub fn categories(&self) -> Result<Vec<Category>> {
@@ -152,7 +197,38 @@ impl Store {
             .optional()
             .map_err(db_error)?;
         match text {
-            Some(s) => serde_json::from_str(&s).map_err(|e| format!("设置文件无法读取：{e}")),
+            Some(s) => {
+                let value: serde_json::Value =
+                    serde_json::from_str(&s).map_err(|e| format!("设置文件无法读取：{e}"))?;
+                let added_main = value.get("quickSearchHotkey").is_none()
+                    && value
+                        .get("searchHotkey")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|v| {
+                            shanyu_team_model::search_shortcut::parse(v)
+                                .is_ok_and(|s| s.contextual())
+                        });
+                let mut settings = migrate_search_settings(value)?;
+                if added_main && !settings.search_hotkey.is_empty() {
+                    let key = shanyu_team_model::search_shortcut::parse(&settings.search_hotkey)?;
+                    let mut stmt = self
+                        .conn
+                        .prepare("SELECT shortcut FROM phrases WHERE shortcut<>''")
+                        .map_err(db_error)?;
+                    let keys = stmt
+                        .query_map([], |r| r.get::<_, String>(0))
+                        .map_err(db_error)?;
+                    for binding in keys {
+                        if crate::native::parse_shortcut(&binding.map_err(db_error)?)
+                            .is_ok_and(|s| s.key == key.key && s.modifiers == key.modifiers)
+                        {
+                            settings.search_hotkey.clear();
+                            break;
+                        }
+                    }
+                }
+                Ok(settings)
+            }
             None => Ok(Settings::default()),
         }
     }
@@ -160,6 +236,7 @@ impl Store {
         settings.validate()?;
         let old = self.settings()?;
         if settings.search_hotkey != old.search_hotkey
+            || settings.quick_search_hotkey != old.quick_search_hotkey
             || settings.window_hotkey != old.window_hotkey
             || settings.common_hotkey != old.common_hotkey
             || settings.sequence_hotkeys != old.sequence_hotkeys
@@ -233,7 +310,7 @@ impl Store {
         }
         Ok(result)
     }
-    pub fn library(&self) -> Result<Library> {
+    fn phrases(&self) -> Result<Vec<Phrase>> {
         let mut stmt = self.conn.prepare("SELECT id,root_id,group_id,title,color,background,shortcut,position FROM phrases ORDER BY position,rowid").map_err(db_error)?;
         let mut phrases = stmt
             .query_map([], read_phrase)
@@ -243,6 +320,9 @@ impl Store {
         for p in &mut phrases {
             p.segments = self.segments(&p.id)?;
         }
+        Ok(phrases)
+    }
+    fn files(&self) -> Result<Vec<LinkedFile>> {
         let mut stmt = self
             .conn
             .prepare("SELECT id,category_id,path,name,position,cloud,custom_name FROM files ORDER BY position,rowid")
@@ -279,10 +359,13 @@ impl Store {
             .map_err(db_error)?
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(db_error)?;
+        Ok(files)
+    }
+    pub fn library(&self) -> Result<Library> {
         Ok(Library {
             categories: self.categories()?,
-            phrases,
-            files,
+            phrases: self.phrases()?,
+            files: self.files()?,
             common_phrases: self.common_phrases()?,
             settings: self.settings()?,
             data_dir: self.dir.to_string_lossy().into(),
@@ -359,9 +442,26 @@ impl Store {
         &self,
         query: &crate::search_match::SearchQuery,
     ) -> Result<Vec<SearchHit>> {
-        let library = self.library()?;
+        let mut found = self.search_phrases_matching(query)?;
+        for f in self.files()? {
+            if query.matches(&f.name) {
+                found.push(SearchHit {
+                    kind: "file".into(),
+                    id: f.id.clone(),
+                    phrase: None,
+                    file: Some(f),
+                });
+            }
+        }
+        Ok(found)
+    }
+    /// 话术搜索不读取独立文件库，更不能在持有数据库锁时探测外部关联文件。
+    pub(crate) fn search_phrases_matching(
+        &self,
+        query: &crate::search_match::SearchQuery,
+    ) -> Result<Vec<SearchHit>> {
         let mut found = Vec::new();
-        for p in library.phrases {
+        for p in self.phrases()? {
             let mut content = format!("{} {}", p.title, p.text());
             for s in &p.segments {
                 for b in &s.blocks {
@@ -377,16 +477,6 @@ impl Store {
                     id: p.id.clone(),
                     phrase: Some(p),
                     file: None,
-                });
-            }
-        }
-        for f in library.files {
-            if query.matches(&f.name) {
-                found.push(SearchHit {
-                    kind: "file".into(),
-                    id: f.id.clone(),
-                    phrase: None,
-                    file: Some(f),
                 });
             }
         }
@@ -1485,6 +1575,22 @@ mod tests {
         }
     }
     #[test]
+    fn phrase_search_does_not_read_the_independent_file_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = test_store(dir.path()).unwrap();
+        let id = store.save_phrase(sample(), None).unwrap();
+        // 拒绝访问文件表，直接验证话术查询不会隐式读取文件库或探测外部文件。
+        store
+            .conn
+            .execute_batch("ALTER TABLE files RENAME TO unrelated_files")
+            .unwrap();
+        let query = crate::search_match::SearchQuery::new("欢迎", false);
+        let found = store.search_phrases_matching(&query).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, id);
+        assert!(store.search_matching(&query).is_err());
+    }
+    #[test]
     fn member_category_namespace_is_rejected_before_personal_side_effects() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = test_store(dir.path()).unwrap();
@@ -1961,6 +2067,49 @@ mod tests {
         assert_eq!(reopened.library().unwrap().phrases.len(), 1);
     }
     #[test]
+    fn split_search_migration_preserves_pending_remote_settings_and_runs_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let raw =
+            serde_json::json!({"searchHotkey":"Slash", "windowHotkey":"Q", "dockSearch":true});
+        store.conn.execute("INSERT INTO settings VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET content=excluded.content", [raw.to_string()]).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO sync_desired_settings VALUES('searchHotkey',?1)",
+                [serde_json::json!("Alt+F3").to_string()],
+            )
+            .unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.settings().unwrap().search_hotkey, "");
+        assert_eq!(store.settings().unwrap().quick_search_hotkey, "Slash");
+        let raw: String = store
+            .conn
+            .query_row("SELECT content FROM settings WHERE id=1", [], |r| r.get(0))
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(value.get("dockSearch").is_none());
+        let desired: String = store
+            .conn
+            .query_row(
+                "SELECT value FROM sync_desired_settings WHERE id='searchHotkey'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(desired, serde_json::json!("Alt+F3").to_string());
+        let revision =
+            crate::private_local::revision(&store, "setting", "quickSearchHotkey").unwrap();
+        assert!(revision > 0);
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(
+            crate::private_local::revision(&store, "setting", "quickSearchHotkey").unwrap(),
+            revision
+        );
+    }
+    #[test]
     fn old_library_and_settings_receive_new_panel_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -2004,7 +2153,10 @@ mod tests {
         assert_eq!(library.settings.category_height, 31);
         assert_eq!(library.settings.phrase_double_click, "insert");
         assert_eq!(library.settings.common_single_click, "insert");
-        assert!(!library.settings.dock_search);
+        assert!(serde_json::to_value(&library.settings)
+            .unwrap()
+            .get("dockSearch")
+            .is_none());
         assert!(library.settings.free_resize && library.settings.remember_dock);
         assert_eq!(library.settings.theme, "default");
         assert_eq!(library.settings.common_height, 144);
@@ -2030,7 +2182,6 @@ mod tests {
             common_single_click: "send".into(),
             theme: "green".into(),
             title_color: "#0000ff".into(),
-            dock_search: true,
             file_category_height: 87,
             common_height: 100,
             dock_common_rows: 2,
@@ -2063,7 +2214,7 @@ mod tests {
         let reopened = Store::open(dir.path()).unwrap();
         let saved = reopened.settings().unwrap();
         assert!(!saved.dock);
-        assert!(saved.dock_search);
+
         assert_eq!(saved.phrase_double_click, "send");
         assert_eq!(saved.dock_common_rows, 2);
         assert_eq!(saved.title_color, "#0000ff");

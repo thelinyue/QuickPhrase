@@ -4,7 +4,7 @@ import { confirm } from '@tauri-apps/plugin-dialog';
 
 interface CloseGuard { busy?: () => boolean; dirty?: () => boolean; beforeClose?: () => Promise<boolean> }
 const askDiscard = () => confirm('放弃未保存的修改？', { title: '未保存的修改', kind: 'warning', okLabel: '放弃修改', cancelLabel: '继续编辑' });
-const CloseContext = createContext<{ enabled: boolean; register: (read: () => CloseGuard) => () => void; discard: () => Promise<boolean> } | null>(null);
+const CloseContext = createContext<{ enabled: boolean; busy: () => boolean; register: (read: () => CloseGuard) => () => void; discard: () => Promise<boolean> } | null>(null);
 
 /** 每个独立窗口只装一个原生监听。Tauri 的多个 onCloseRequested 会各自决定 destroy，
  * 不能靠另一个监听的 preventDefault 保护草稿；子表单只登记状态，不负责销毁宿主。 */
@@ -13,6 +13,7 @@ export function WindowCloseScope({ children, enabled = true }: { children: React
   const [error, setError] = useState('');
   const context = useMemo(() => ({
     enabled,
+    busy: () => [...guards.current].some(read => read().busy?.()),
     register(read: () => CloseGuard) { guards.current.add(read); return () => { guards.current.delete(read); }; },
     async discard() {
       if (confirming.current) return false;
@@ -50,6 +51,8 @@ export function useCloseGuard(guard: CloseGuard) {
   const context = useContext(CloseContext), latest = useRef(guard); latest.current = guard;
   useEffect(() => context?.register(() => latest.current), [context]);
 }
+/** 设置栏目离开也尊重子表单已有提交锁，不另装原生关闭监听。 */
+export function useCloseBusy() { return useContext(CloseContext)?.busy ?? (() => false); }
 
 /** 页面弹窗的 ×、取消和原生 cancel 共用请求；未确认前不卸载，也不让 Esc 穿透宿主。 */
 export function useModalClose({ close, busy = () => false, dirty = () => false }: CloseGuard & { close: () => void | Promise<void> }) {

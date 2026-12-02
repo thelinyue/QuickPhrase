@@ -6,6 +6,17 @@ import type { Settings } from './types';
 vi.mock('./api', () => ({ call: vi.fn() }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 const initial = { theme: 'default', showSearch: true, showCommon: true, fontSize: 14 } as Settings;
+it('同字段连续修改合并排队，旧回执不覆盖最新值', async () => {
+  let finish!: (value: SettingsSnapshot) => void;
+  vi.mocked(call).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce({ settings: { ...initial, fontSize: 18 }, revision: 3 });
+  const hook = renderHook(() => useSettingsSave(initial, 'A'));
+  act(() => { void hook.result.current.change({ fontSize: 12 }); });
+  await act(async () => { await Promise.resolve(); });
+  act(() => { void hook.result.current.change({ fontSize: 16 }); void hook.result.current.change({ fontSize: 18 }); });
+  expect(hook.result.current.settings.fontSize).toBe(18);
+  await act(async () => { finish({ libraryId: 'A', settings: { ...initial, fontSize: 12 }, revision: 2 }); await hook.result.current.flush(); });
+  expect(call).toHaveBeenCalledTimes(2); expect(hook.result.current.settings.fontSize).toBe(18); expect(hook.result.current.busy('fontSize')).toBe(false);
+});
 it('不同字段连续修改排队，失败仅回退对应字段且不会整库读取', async () => {
   let reject!: (error: Error) => void;
   vi.mocked(call).mockImplementationOnce(() => new Promise((_, no) => { reject = no; })).mockResolvedValueOnce({ libraryId: 'A', settings: { ...initial, showCommon: false }, revision: 2 });

@@ -88,7 +88,7 @@ try {
   if(!browser)throw Error('无法连接隔离客户端。');context=browser.contexts()[0];context.setDefaultTimeout(6000);page=context.pages().find(p=>!new URL(p.url()).hash);
   await page.locator('.main-window').waitFor();assert.equal((await invoke('get_library')).dataDir,path.join(root,'data'));
   const clientVersion=await invoke('plugin:app|version');assert.equal(clientVersion,JSON.parse(await fs.readFile(path.join(repo,'package.json'),'utf8')).version);
-  await poll(async()=>{try{await settings({dock:false,searchHotkey:'8',windowHotkey:'9',commonHotkey:'0',sequenceHotkeys:false,globalPhraseHotkeys:true,showCommon:true});return true;}catch(error){if(String(error).includes('服务尚未启动'))return false;throw error;}},'Windows监听服务');await showMain();
+  await poll(async()=>{try{await settings({dock:false,searchHotkey:'8',quickSearchHotkey:'',windowHotkey:'9',commonHotkey:'0',sequenceHotkeys:false,globalPhraseHotkeys:true,showCommon:true});return true;}catch(error){if(String(error).includes('服务尚未启动'))return false;throw error;}},'Windows监听服务');await showMain();
   main=(await native(['-ProcessId',String(app.pid),'-Title','闪语'])).handle;
   candidates=context.pages().find(p=>p.url().includes('#shortcut-candidates'));await candidates.locator('.shortcut-candidates-window').waitFor();
   dockPage=context.pages().find(p=>p.url().includes('#common-dock'));
@@ -106,6 +106,324 @@ try {
   const library=await invoke('get_library');
   const references=new Map([...ids,solo].map(id=>[id,`private:${library.libraryId}:phrase:${id}:${library.privateRevisions[`phrase:${id}`]}`]));
   const targetContext={hwnd:hostInfo.hwnd,focus:hostInfo.focus,pid:hostInfo.pid};
+
+  await test('快捷搜索：后台通知保持窗口和选择稳定',async()=>{
+    await settings({quickSearchHotkey:'Slash',customHotkeys:false,sequenceHotkeys:false});
+    await prepare('稳定性草稿：');await key(191);
+    await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'稳定性浮窗呼出');
+    const quick=context.pages().find(p=>p.url().includes('#quick-search'));
+    const input=quick.getByRole('textbox',{name:'搜索话术',exact:true});await input.fill('正文');
+    await poll(async()=>await quick.getByRole('option').count()===13,'稳定性搜索结果');
+    await delay(200);
+    for(let i=0;i<10;i++)await input.press('ArrowDown');
+    const before=await quick.evaluate(()=>({height:innerHeight,selected:document.querySelector('[data-quick-search-results] [aria-selected="true"]').getAttribute('data-row'),scroll:document.querySelector('.quick-search-results').scrollTop}));
+    await quick.evaluate(()=>{
+      const original=window.fetch;
+      const state=window.__stability={original,searches:0,resizes:0,loading:0};
+      // Tauri 的 invoke 是只读属性；观察实际 IPC fetch，不能让失效的计数器假通过。
+      window.fetch=function(request,...args){const url=typeof request==='string'?request:request.url;if(url===window.__TAURI_INTERNALS__.convertFileSrc('search_scoped_content','ipc'))state.searches++;if(url===window.__TAURI_INTERNALS__.convertFileSrc('resize_quick_search','ipc'))state.resizes++;return original.call(this,request,...args);};
+      state.observer=new MutationObserver(()=>{if(document.querySelector('.quick-search-content')?.textContent.includes('正在搜索…'))state.loading++;});
+      state.observer.observe(document.querySelector('.quick-search-content'),{subtree:true,childList:true,characterData:true});
+    });
+    let added;
+    try {
+      const status=await invoke('get_team_status');
+      for(let i=0;i<30;i++) {
+        await invoke('plugin:event|emit',{event:'teams-changed',payload:{...status,teamSyncTimes:{irrelevant:i}}},quick);
+        await delay(20);
+      }
+      const repeated=await quick.evaluate(()=>({height:innerHeight,selected:document.querySelector('[data-quick-search-results] [aria-selected="true"]').getAttribute('data-row'),scroll:document.querySelector('.quick-search-results').scrollTop,searches:window.__stability.searches,resizes:window.__stability.resizes,loading:window.__stability.loading}));
+      assert.deepEqual(repeated,{...before,searches:0,resizes:0,loading:0});
+      added=await savePhrase('正文后台刷新','');
+      await poll(async()=>await quick.getByRole('option').count()===14,'真实内容更新刷新');
+      await delay(150);
+      const refreshed=await quick.evaluate(()=>({height:innerHeight,selected:document.querySelector('[data-quick-search-results] [aria-selected="true"]').getAttribute('data-row'),scroll:document.querySelector('.quick-search-results').scrollTop,searches:window.__stability.searches,resizes:window.__stability.resizes,loading:window.__stability.loading}));
+      assert.equal(refreshed.selected,before.selected);assert.equal(refreshed.height,before.height);assert.equal(refreshed.scroll,before.scroll);
+      assert.equal(refreshed.searches,1);assert.equal(refreshed.resizes,0);assert.equal(refreshed.loading,0);
+      receipts.push({name:'后台30次状态通知及真实话术更新',before,repeated,refreshed});
+      await quick.screenshot({path:path.join(evidence,'quick-search-stable-refresh.png')});
+      await quick.evaluate(()=>{window.__sizeChanges=[];window.addEventListener('resize',()=>window.__sizeChanges.push({width:innerWidth,height:innerHeight}));});
+      for(const query of ['正','正文','正文单候选','不存在的关键词','正文1','正文']) {
+        await input.fill(query);
+        await poll(async()=>await quick.getByRole('listbox',{name:'搜索结果'}).getAttribute('aria-busy')==='false','改词完成');
+        assert.equal(await quick.evaluate(()=>innerHeight),before.height,'改词、等待和无结果保持展开高度');
+      }
+      const sizes=await quick.evaluate(()=>({resizes:window.__stability.resizes,changes:window.__sizeChanges,height:innerHeight}));
+      assert.equal(sizes.resizes,0);assert.deepEqual(sizes.changes,[]);
+      receipts.push({name:'连续改词和无结果不调整窗口',...sizes});
+    } finally {
+      await quick.evaluate(()=>{const s=window.__stability;s?.observer.disconnect();if(s)window.fetch=s.original;}).catch(()=>{});
+      await key(27);await poll(async()=>!quick.url().includes('#quick-search'),'稳定性会话关闭');
+      if(added)await invoke('delete_item',{id:added,kind:'phrase'});
+    }
+    assert.equal((await receipt()).draft,'稳定性草稿：/');
+    assert.equal((await receipt()).events.filter(e=>e.kind==='send').length,0);
+  });
+
+  await test('快捷搜索：全文预览不抢焦点且发送取消无残留',async()=>{
+    const text='第一行保留换行\n'+Array.from({length:45},(_,i)=>`第${i+1}行：快捷搜索完整正文，鼠标移入预览可以滚动。`).join('\n');
+    const image=await invoke('import_images',{paths:[path.join(repo,'public/shanyu.png')]});
+    const long=await invoke('save_phrase',{phrase:{id:'',title:'悬停预览长文',rootId:phraseRoot,groupId:null,shortcut:'',color:'',background:'',position:0,segments:[{blocks:[{kind:'text',text},...image,{kind:'file',path:'C:/仅作预览.txt',name:'预览附件.txt'}]},{blocks:[{kind:'text',text:'第二段完整正文末尾'}]}]},afterId:null});
+    const short=await savePhrase('悬停预览短文','');
+    const original=await native(['-Handle',String(hostInfo.hwnd)]);
+    let quick;
+    try {
+      await native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(original.workArea.left+80),'-Y',String(original.workArea.top+450),'-Width',String(original.rect.right-original.rect.left),'-Height',String(original.rect.bottom-original.rect.top)]);
+      await settings({quickSearchHotkey:'Slash',customHotkeys:false,sequenceHotkeys:false});await prepare('预览草稿：');await key(191);
+      await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'预览浮窗呼出');
+      quick=context.pages().find(p=>p.url().includes('#quick-search'));
+      const input=quick.getByRole('textbox',{name:'搜索话术',exact:true});await input.fill('悬停预览');
+      await poll(async()=>await quick.getByRole('option').count()===2,'预览搜索结果');await delay(200);
+      const preview=context.pages().find(p=>p.url().includes('#phrase-preview'));
+      const popup=await native(['-ProcessId',String(app.pid),'-Title','搜索话术']);
+      const previewWindow=await native(['-ProcessId',String(app.pid),'-Title','话术预览 · 闪语']);
+      const inspectPreview=()=>native(['-Handle',String(previewWindow.handle)]);
+      const hover=async(locator,view=quick,handle=popup.handle)=>{
+        const box=await locator.boundingBox(),state=await native(['-Handle',String(handle)]),scale=state.dpi/96;
+        const x=box.x+Math.min(box.width-8,110),y=box.y+Math.min(box.height/2,24);
+        await native(['-Action','pointer','-Handle',String(handle),'-X',String(Math.round(state.clientOrigin.x+x*scale)),'-Y',String(Math.round(state.clientOrigin.y+y*scale))]);
+        await view.mouse.move(x,y);
+      };
+      await hover(quick.locator(`[data-row="${long}"]`));
+      await poll(async()=>(await inspectPreview()).visible,'完整正文预览');
+      assert.equal(await preview.locator('.phrase-preview-segment').first().locator('div > span').first().textContent(),text);
+      assert.equal(await preview.getByText('预览附件.txt',{exact:true}).count(),1);
+      assert.equal(await preview.getByText('第二段完整正文末尾',{exact:true}).count(),1);
+      await preview.waitForFunction(()=>[...document.images].every(img=>img.naturalWidth>0));
+      const state=await inspectPreview();assert.equal(state.foreground,popup.handle);assert.equal(state.noActivate,true);
+      assert.equal(await quick.evaluate(()=>document.activeElement?.getAttribute('aria-label')),'搜索话术');
+      const selected=await quick.locator('[aria-selected="true"]').getAttribute('data-row');
+      await preview.screenshot({path:path.join(evidence,'quick-search-full-preview.png')});
+      await hover(preview.locator('.phrase-preview-body'),preview,previewWindow.handle);await preview.mouse.wheel(0,3000);await delay(350);
+      assert.equal((await inspectPreview()).visible,true);assert.ok(await preview.locator('.phrase-preview-body').evaluate(el=>el.scrollTop>0));
+      assert.equal(await quick.locator('[aria-selected="true"]').getAttribute('data-row'),selected);
+      await hover(quick.locator(`[data-row="${short}"]`));
+      await poll(async()=>await preview.locator('header').textContent()==='悬停预览短文'&&(await inspectPreview()).visible,'短文预览');
+      assert.equal(await preview.locator('.phrase-preview-body').evaluate(el=>el.scrollHeight>el.clientHeight),false);
+      await input.press('ArrowDown');await poll(async()=>!(await inspectPreview()).visible,'键盘选择隐藏预览');
+      await hover(quick.locator(`[data-row="${long}"]`));await poll(async()=>(await inspectPreview()).visible,'再次显示长文');
+      await input.fill('悬停预览短文');await quick.getByRole('option').waitFor();
+      // 鼠标停在原行位置时，新结果移入该位置会产生新的 mouseenter；只允许新正文，不能残留旧长文。
+      await poll(async()=>{const payload=await invoke('get_phrase_preview',{},preview);return !payload||payload.phrase.id===short;},'改词撤销旧正文预览');
+      await hover(quick.locator(`[data-row="${short}"]`));await poll(async()=>(await inspectPreview()).visible,'发送前短文预览');
+      await key(13);await poll(async()=>!quick.url().includes('#quick-search'),'Enter提交关闭');await submitted('',1);
+      assert.equal((await inspectPreview()).visible,false);assert.equal((await receipt()).events.filter(e=>e.kind==='send').length,1);
+      await assert.rejects(invoke('show_phrase_preview',{id:short,anchor:{left:0,top:0,right:100,bottom:30}},quick),/会话已失效/);
+      receipts.push({name:'快捷搜索完整正文预览',foreground:state.foreground,quick:popup.handle,noActivate:state.noActivate,fullText:true,scrollable:true,sendCount:1});
+    } finally {
+      if(quick?.url().includes('#quick-search')){await key(27);await poll(async()=>!quick.url().includes('#quick-search'),'预览场景关闭');}
+      for(const id of [long,short])await invoke('delete_item',{id,kind:'phrase',recycle:false});
+      await native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(original.rect.left),'-Y',String(original.rect.top),'-Width',String(original.rect.right-original.rect.left),'-Height',String(original.rect.bottom-original.rect.top)]);
+      await settings({quickSearchHotkey:'',customHotkeys:true});
+    }
+  });
+
+  await test('快捷搜索：标点进入草稿但发送移除本次触发，浮窗输入标点及搜索历史',async()=>{
+    // 本组从无历史开始，再核验成功提交后的单行历史；不能继承上一组的测试发送记录。
+    await invoke('clear_search_history',{libraryId:library.libraryId});
+    const original=await native(['-Handle',String(hostInfo.hwnd)]);
+    const draft='原草稿：/路径/';
+    const move=async(y)=>native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(original.workArea.left+80),'-Y',String(y),'-Width',String(original.rect.right-original.rect.left),'-Height',String(original.rect.bottom-original.rect.top)]);
+    try {
+      await settings({quickSearchHotkey:'Slash',customHotkeys:false,sequenceHotkeys:false});
+      await move(original.workArea.top+300);await prepare(draft);
+      const target=await native(['-Handle',String(hostInfo.hwnd)]);await key(191,[],['-Repeats','6','-HoldMilliseconds','400']);
+      await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'快捷搜索呼出');
+      const quick=context.pages().find(p=>p.url().includes('#quick-search'));await quick.getByRole('textbox',{name:'搜索话术',exact:true}).waitFor();
+      const sessionId=new URLSearchParams(quick.url().split('?')[1]).get('sessionId');
+      const session=await invoke('get_quick_search_session',{sessionId},quick);
+      assert.equal(session.libraryId,library.libraryId);assert.equal((await receipt()).draft,`${draft}//////`);
+      await poll(async()=>quick.evaluate(()=>innerHeight===48),'初始仅输入框');assert.equal(await quick.getByRole('listbox',{name:'搜索结果'}).isVisible(),false);await quick.screenshot({path:path.join(evidence,'quick-search-collapsed.png')});
+      const popup=await native(['-ProcessId',String(app.pid),'-Title','搜索话术']);
+      assert.ok(popup.rect.bottom<=target.focusRect.top,'浮窗位于输入控件上方');
+      await move(original.workArea.top+320);
+      await poll(async()=>(await native(['-Handle',String(popup.handle)])).rect.bottom===popup.rect.bottom+20,'浮窗跟随目标移动');
+      await key(191);await poll(async()=>(await quick.getByRole('textbox',{name:'搜索话术',exact:true}).inputValue())==='/','浮窗内正常输入斜杠');
+      for(const theme of ['default','green','blue','black','pink','lavender','orange']) {
+        await settings({theme});await poll(async()=>await quick.evaluate(()=>document.documentElement.dataset.theme)===theme,'浮窗主题');
+        assert.equal(await quick.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+        await quick.screenshot({path:path.join(evidence,`quick-search-${theme}.png`)});
+      }
+      const sizingIds=[];
+      try {
+        await move(original.workArea.top+450);
+        for(let i=0;i<18;i++)sizingIds.push(await savePhrase(`自适应尺寸${i}`,''));
+        await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('自适应尺寸');
+        await poll(async()=>await quick.getByRole('option').count()===18,'多结果用于高度上限验证');
+        await poll(async()=>quick.evaluate(()=>{const list=document.querySelector('.quick-search-results');return innerHeight===420&&list.scrollHeight>list.clientHeight;}),'高度达到420DIP上限后仅列表滚动');
+        receipts.push({name:'快捷搜索多结果高度',...await quick.evaluate(()=>({height:innerHeight,listHeight:document.querySelector('.quick-search-results').clientHeight,contentHeight:document.querySelector('.quick-search-content').getBoundingClientRect().height}))});
+        await quick.screenshot({path:path.join(evidence,'quick-search-maximum.png')});
+      } finally {for(const id of sizingIds)await invoke('delete_item',{id,kind:'phrase',recycle:false});}
+      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('单候选');await quick.getByRole('option').waitFor();
+      await poll(async()=>quick.evaluate(()=>innerHeight===420),'单条结果保持展开高度，不随改词伸缩');
+      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('');
+      await poll(async()=>quick.evaluate(()=>innerHeight===48),'清空收回输入框');
+      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('自适应');
+      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('');
+      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('单候选');await quick.getByRole('option').waitFor();
+      await quick.emulateMedia({reducedMotion:'reduce'});await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('');await poll(async()=>quick.evaluate(()=>innerHeight===48),'减少动态效果收起');
+      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('单候选');await quick.getByRole('option').waitFor();await quick.emulateMedia({reducedMotion:'no-preference'});
+      receipts.push({name:'快捷搜索单结果高度',...await quick.evaluate(()=>({height:innerHeight,contentHeight:document.querySelector('.quick-search-content').getBoundingClientRect().height}))});
+      await quick.screenshot({path:path.join(evidence,'quick-search-results.png')});
+      await assert.rejects(invoke('deliver_quick_search',{sessionId:'old',id:references.get(solo),query:'单候选'},quick),/会话已失效/);
+      await assert.rejects(invoke('deliver_quick_search',{sessionId,id:solo,query:'单候选'},quick),/结果身份无效/);
+      await assert.rejects(invoke('deliver_quick_search',{sessionId,id:references.get(solo).replace(/:\d+$/,':999999999'),query:'单候选'},quick),/内容已更新/);
+      await captureScales(quick,'quick-search-minimum',220,48);
+      await key(13,[],['-HoldMilliseconds','350']);
+      await poll(async()=>!quick.url().includes('#quick-search'),'发送后关闭浮窗');await submitted('',1);
+      assert.equal((await receipt()).events.filter(e=>e.kind==='send').length,1);
+      assert.ok((await receipt()).events.some(e=>e.kind==='send'&&JSON.stringify(e).includes(`${draft}正文单候选`)));
+      assert.equal((await invoke('get_search_history',{libraryId:library.libraryId}))[0],'单候选');
+      for(const query of ['第二条历史搜索词','第三条历史搜索词','第四条历史搜索词','第五条历史搜索词']) await invoke('record_search_history',{libraryId:library.libraryId,query});
+      await key(191);await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'发送后再次按斜杠呼出');
+      const reopened=context.pages().find(p=>p.url().includes('#quick-search'));await reopened.getByRole('textbox',{name:'搜索话术',exact:true}).waitFor();
+      assert.equal(await reopened.getByRole('textbox',{name:'搜索话术',exact:true}).inputValue(),'');
+      const historyRow=reopened.getByRole('listbox',{name:'历史搜索'});await historyRow.getByRole('option').first().waitFor();
+      await poll(async()=>reopened.evaluate(()=>{const row=document.querySelector('.quick-search-history'),header=document.querySelector('header');return row.getBoundingClientRect().height<=32&&Math.abs(innerHeight-Math.ceil(row.getBoundingClientRect().height+header.getBoundingClientRect().height+2))<=1;}),'历史只占一行');
+      assert.equal(await historyRow.evaluate(el=>new Set([...el.children].map(item=>Math.round(item.getBoundingClientRect().top))).size),1);
+      await key(38);await poll(async()=>historyRow.getByRole('option',{name:'单候选',exact:true}).getAttribute('aria-selected').then(v=>v==='true'),'向上选择最后历史');
+      await key(39);await key(40);await key(37);await key(38);
+      await poll(async()=>historyRow.evaluate(el=>el.scrollLeft>0),'方向选择横向滚动到可见位置');
+      await reopened.screenshot({path:path.join(evidence,'quick-search-history-row.png')});
+      await key(13);await reopened.getByRole('listbox',{name:'搜索结果'}).getByRole('option').waitFor();
+      assert.equal((await receipt()).events.filter(e=>e.kind==='send').length,1,'历史Enter仅搜索，不重复发送');
+
+      await key(27);await poll(async()=>!reopened.url().includes('#quick-search'),'再次呼出后Esc关闭');
+      assert.equal((await receipt()).draft,'/','取消搜索保留本次输入的斜杠');
+      receipts.push({name:'快捷搜索输入区定位',popup,target});
+    } finally {await settings({searchHotkey:'8',quickSearchHotkey:'',customHotkeys:true,theme:'default'});await move(original.rect.top);}
+  });
+
+  await test('快捷搜索：定位失败保留符号，Esc恢复焦点，外部失焦取消与F键导航',async()=>{
+    const original=await native(['-Handle',String(hostInfo.hwnd)]);
+    const move=async(y)=>native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(original.workArea.left+80),'-Y',String(y),'-Width',String(original.rect.right-original.rect.left),'-Height',String(original.rect.bottom-original.rect.top)]);
+    try {
+      await settings({quickSearchHotkey:'Slash',customHotkeys:false});await prepare('草稿：');await move(original.workArea.top);await delay(250);await key(191);
+      await poll(async()=>(await receipt()).draft==='草稿：/','空间不足时符号正常输入');
+      assert.equal(context.pages().some(p=>p.url().includes('#quick-search')),false);
+      await move(original.workArea.top+300);await prepare('无位置：');await control('full-input');await delay(200);await key(191);
+      await poll(async()=>(await receipt()).draft==='无位置：/','没有有效控件或光标时正常输入');
+      assert.equal(context.pages().some(p=>p.url().includes('#quick-search')),false);await control('restore-input');
+      await move(original.workArea.top+300);await prepare('草稿：');await key(191);
+      await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'再次呼出');
+      let quick=context.pages().find(p=>p.url().includes('#quick-search'));await quick.getByRole('textbox',{name:'搜索话术',exact:true}).waitFor();
+      await key(27);await poll(async()=>!quick.url().includes('#quick-search'),'Esc关闭');
+      assert.equal((await native(['-Handle',String(hostInfo.hwnd)])).foreground,hostInfo.hwnd);assert.equal((await receipt()).draft,'草稿：/');
+      await key(191);await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'失焦用例呼出');
+      quick=context.pages().find(p=>p.url().includes('#quick-search'));await quick.getByRole('textbox',{name:'搜索话术',exact:true}).waitFor();
+      await focusHost();await poll(async()=>!quick.url().includes('#quick-search'),'外部失焦关闭');assert.equal((await receipt()).draft,'草稿：//');
+      await settings({quickSearchHotkey:'F2'});await prepare('草稿：');await key(113);
+      await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'F2在企微呼出');
+      quick=context.pages().find(p=>p.url().includes('#quick-search'));await quick.getByRole('textbox',{name:'搜索话术',exact:true}).waitFor();await key(27);await poll(async()=>!quick.url().includes('#quick-search'),'关闭F2浮窗');
+      await control('reserve-hotkey',{modifiers:6,key:114});assert.equal((await receipt()).events.find(e=>e.kind==='hotkey-reserved').value,true);
+      await assert.rejects(settings({searchHotkey:'Ctrl+Shift+F3'}),/被占用/);
+      assert.equal((await invoke('get_library')).settings.searchHotkey,'8');await control('release-hotkey');
+      await settings({searchHotkey:'F2',quickSearchHotkey:'Slash'});await showMain();await key(113);await poll(async()=>page.evaluate(()=>document.activeElement?.getAttribute('aria-label')==='搜索话术、文件'),'F2在闪语定位主窗搜索');
+      const ordinaryEvents=path.join(root,'ordinary-search-events.json'),ordinaryControls=path.join(root,'ordinary-search-controls.json');
+      const ordinary=spawn(path.join(root,'ShanyuDockHost.exe'),[ordinaryEvents,ordinaryControls,'OtherAppWindow'],{windowsHide:true,stdio:'ignore'});
+      try {
+        const other=await read(ordinaryEvents);await settings({quickSearchHotkey:'Slash'});
+        await native(['-Action','focus','-Handle',String(other.hwnd)]);await control('reset',{draft:'其他应用：'},ordinaryControls);await control('focus',{},ordinaryControls);await delay(300);await key(191);
+        await poll(async()=>(await read(ordinaryEvents)).draft==='其他应用：/','其他应用正常输入斜杠');await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'标准输入框快捷搜索');await key(27);await poll(async()=>!context.pages().some(p=>p.url().includes('#quick-search')),'关闭通用快捷搜索');
+        for(const command of ['input-readonly','input-password']) {
+          await control(command,{enabled:true},ordinaryControls);await control('focus',{},ordinaryControls);await delay(250);await key(191);await delay(150);
+          assert.equal(context.pages().some(p=>p.url().includes('#quick-search')),false,command+'不可呼出');
+          await control(command,{enabled:false},ordinaryControls);
+        }
+        await settings({searchHotkey:'Ctrl+Shift+F2'});await key(113,['-Ctrl','-Shift']);
+        await poll(async()=>page.evaluate(()=>document.activeElement?.getAttribute('aria-label')==='搜索话术、文件'),'组合键在其他应用保留主窗搜索');
+        assert.equal(context.pages().some(p=>p.url().includes('#quick-search')),false);
+      } finally {await control('close',{},ordinaryControls);}
+    } finally {await settings({searchHotkey:'8',quickSearchHotkey:'',customHotkeys:true});await move(original.rect.top);}
+  });
+
+  await test('快捷搜索：设置页真实录入已注册F键、斜杠和Shift标点',async()=>{
+    try {
+      await settings({searchHotkey:'8',quickSearchHotkey:'F2'});await showMain();await page.getByRole('button',{name:'设置',exact:true}).click();
+      await poll(async()=>context.pages().some(p=>p.url().includes('#settings')),'快捷键设置页');
+      settingsPage=context.pages().find(p=>p.url().includes('#settings'));
+      await settingsPage.getByRole('button',{name:'常用设置',exact:true}).click();
+      const interval=settingsPage.getByRole('spinbutton',{name:'自定义分段间隔',exact:true});await interval.fill('321');
+      await poll(async()=>(await invoke('get_library')).settings.interval===321,'停输后自动保存且无需失焦');
+      assert.equal(await interval.evaluate(el=>el===document.activeElement),true,'自动保存不抢走输入焦点');
+      await interval.fill('-1');await settingsPage.getByRole('button',{name:'快捷键',exact:true}).click();
+      await settingsPage.getByText('自定义分段间隔应为0—10000的整数。',{exact:true}).waitFor();
+      assert.equal(await interval.isVisible(),true,'无效输入阻止栏目切换');
+      assert.equal((await invoke('get_library')).settings.interval,321,'无效值不写入');
+      await interval.fill('100');await settingsPage.getByRole('button',{name:'快捷键',exact:true}).click();
+      await poll(async()=>(await invoke('get_library')).settings.interval===100,'切换前立即提交有效草稿');
+      const input=settingsPage.getByRole('textbox',{name:'快捷搜索快捷键',exact:true});await input.focus();await delay(200);
+      await key(113);await poll(async()=>(await input.inputValue())==='F2','已注册F2仍能录入');
+      for(const [vk,mods,value] of [[191,[],'Slash'],[191,['-Shift'],'Shift+Slash'],[187,['-Shift'],'Shift+Equal']]) {
+        await poll(async()=>input.isEnabled(),'上一按键保存完毕后允许继续录入');
+        await input.focus();await key(vk,mods);await poll(async()=>(await invoke('get_library')).settings.quickSearchHotkey===value,`保存${value}`);
+      }
+      // 设置不关闭，切到隔离目标即可使用新绑定；录入期间不能误打开浮窗。
+      assert.equal(context.pages().some(p=>p.url().includes('#quick-search')),false,'设置页录入不执行快捷搜索');
+      await settings({quickSearchHotkey:'F3'});await prepare('设置保持打开：');
+      await key(113);await delay(200);assert.equal(context.pages().some(p=>p.url().includes('#quick-search')),false,'旧绑定不再呼出');
+      await key(114);await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'设置保持打开时新绑定立即呼出');
+      await key(27);await poll(async()=>!context.pages().some(p=>p.url().includes('#quick-search')),'取消后保留设置页');
+      assert.equal(settingsPage.isClosed(),false);
+      const settingHandle=(await native(['-ProcessId',String(app.pid),'-Title','设置 · 闪语'])).handle;
+      // 默认聚焦动作会点击左侧首个栏目；此处点标题栏，只恢复前台而不改变当前页。
+      await native(['-Action','focus','-Handle',String(settingHandle),'-X','200','-Y','20']);
+      await settingsPage.getByRole('textbox',{name:'快捷搜索快捷键',exact:true}).waitFor();
+      for(const theme of ['default','green','blue','black','pink','lavender','orange']) {
+        await settings({theme});await poll(async()=>await settingsPage.evaluate(()=>document.documentElement.dataset.theme)===theme,'设置页主题');
+        const geometry=await settingsPage.evaluate(()=>{const page=document.querySelector('.settings-content');const fields=[...document.querySelectorAll('.search-shortcut-input')].map(el=>({width:el.getBoundingClientRect().width,height:el.getBoundingClientRect().height}));return {overflow:page.scrollWidth>page.clientWidth+1,fields};});
+        assert.equal(geometry.overflow,false);assert.equal(geometry.fields[0].width,geometry.fields[1].width);assert.equal(geometry.fields[0].height,32);
+        await settingsPage.screenshot({path:path.join(evidence,`quick-search-key-settings-${theme}.png`)});
+      }
+      await settings({theme:'default'});
+      await settingsPage.screenshot({path:path.join(evidence,'quick-search-key-settings.png')});
+      const settingsWindow=await native(['-ProcessId',String(app.pid),'-Title','设置 · 闪语']);
+      await native(['-Action','move','-Handle',String(settingsWindow.handle),'-X',String(settingsWindow.rect.left),'-Y',String(settingsWindow.rect.top),'-Width',String(Math.round(480*settingsWindow.dpi/96)),'-Height',String(Math.round(480*settingsWindow.dpi/96))]);
+      await poll(async()=>settingsPage.evaluate(()=>innerWidth<=480),'紧凑设置窗口');
+      assert.equal(await settingsPage.evaluate(()=>{const el=document.querySelector('.settings-content');return el.scrollWidth>el.clientWidth+1;}),false);
+      const heading=await settingsPage.locator('.sequence-heading').evaluate(el=>{const labels=[...el.querySelectorAll('label')].map(label=>label.getBoundingClientRect());const title=el.querySelector('strong').getBoundingClientRect();return {title:title.y+title.height/2,centers:labels.map(r=>r.y+r.height/2)};});
+      assert.equal(heading.centers.length,2);assert.ok(heading.centers.every(y=>Math.abs(y-heading.title)<2),'最小窗口下序号开关保持同行');
+      await settingsPage.screenshot({path:path.join(evidence,'quick-search-key-settings-compact.png')});
+
+      await settingsPage.getByRole('button',{name:'关闭窗口',exact:true}).click();await poll(async()=>settingsPage.isClosed(),'录入后关闭设置');
+    } finally {if(settingsPage&&!settingsPage.isClosed())await settingsPage.getByRole('button',{name:'关闭窗口',exact:true}).click();await settings({searchHotkey:'8',quickSearchHotkey:''});}
+  });
+
+  await test('快捷搜索：重复IPC及剪贴板等待中关闭或改变输入焦点均不发送',async()=>{
+    const original=await native(['-Handle',String(hostInfo.hwnd)]);
+    try {
+      await settings({quickSearchHotkey:'Slash',customHotkeys:false});
+      await native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(original.workArea.left+80),'-Y',String(original.workArea.top+300),'-Width',String(original.rect.right-original.rect.left),'-Height',String(original.rect.bottom-original.rect.top)]);
+      for(const action of ['close','focus','pointer']) {
+        await prepare('等待草稿：');await key(191);await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'等待场景呼出');
+        const quick=context.pages().find(p=>p.url().includes('#quick-search'));await quick.getByRole('textbox',{name:'搜索话术',exact:true}).waitFor();
+        const sessionId=new URLSearchParams(quick.url().split('?')[1]).get('sessionId');
+        const args={sessionId,id:references.get(solo),query:'等待用例'};
+        assert.equal((await receipt()).draft,'等待草稿：/','开始发送前触发符号仍在原草稿');
+        await page.evaluate(async()=>{window.__quickWaiting=false;await window.__TAURI_INTERNALS__.invoke('plugin:event|listen',{event:'delivery-progress',target:{kind:'Any'},handler:window.__TAURI_INTERNALS__.transformCallback(event=>{window.__quickWaiting=event.payload.waiting;})});});
+        // 后续从 IPC 测试重复提交，先让浮窗实际接收系统输入，具有与真实 Enter 一样的前台权限。
+        await key(16);
+        await control('hold',{milliseconds:3000});
+        const first=invoke('deliver_quick_search',args,quick).then(report=>({report}),error=>({error:String(error)}));
+        await poll(async()=>page.evaluate(()=>window.__quickWaiting===true),'实际进入剪贴板等待');
+        await assert.rejects(invoke('deliver_quick_search',args,quick),/正在发送|失焦/);
+        if(action==='close')await invoke('close_quick_search',{sessionId},quick).catch(error=>{if(!String(error).includes('closed'))throw error;});
+        else if(action==='pointer')await native(['-Action','focus','-Handle',String(hostInfo.hwnd),'-X','200','-Y','10']);
+        else await control('blur');
+        const result=await first;assert.notEqual(result.report?.status,'submitted');
+        await poll(async()=>(await receipt()).events.some(e=>e.kind==='clipboard-released'),'等待剪贴板释放');
+        assert.equal((await receipt()).events.filter(e=>e.kind==='paste-text'||e.kind==='send').length,0);
+        assert.equal((await receipt()).draft,'等待草稿：/');await poll(async()=>!quick.url().includes('#quick-search'),'中断会话失效');
+      }
+      await prepare('路径：/保留/');await key(191);await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'范围变化场景呼出');
+      const quick=context.pages().find(p=>p.url().includes('#quick-search'));await quick.getByRole('textbox',{name:'搜索话术',exact:true}).waitFor();
+      const sessionId=new URLSearchParams(quick.url().split('?')[1]).get('sessionId');
+      await control('select',{start:0});
+      const changed=await invoke('deliver_quick_search',{sessionId,id:references.get(solo),query:'光标变化'},quick).catch(error=>({status:'closed',error:String(error)}));
+      assert.notEqual(changed.status,'submitted');assert.equal((await receipt()).draft,'路径：/保留//');
+      assert.equal((await receipt()).events.filter(e=>e.kind==='paste-text'||e.kind==='send'||e.kind==='trigger-clear').length,0);
+    } finally {await settings({searchHotkey:'8',quickSearchHotkey:'',customHotkeys:true});await native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(original.rect.left),'-Y',String(original.rect.top),'-Width',String(original.rect.right-original.rect.left),'-Height',String(original.rect.bottom-original.rect.top)]);}
+  });
 
   if(keyboard) await test('企业微信键盘撤回保留草稿且按实际次数清理，中断不重试',async()=>{
     await settings({customHotkeys:true,sequenceHotkeys:false,globalPhraseHotkeys:true});
@@ -316,7 +634,8 @@ try {
     try {
       await prepare();await opened(()=>key(0,['-Shift'],['-Keys','81,87']));await key(32);await submitted('已有草稿：正文大写触发');await record('Shift大写触发范围替换');
       await prepare();await opened(()=>key(0,[],['-Keys','80,80']));
-      await assert.rejects(invoke('submit_shortcut_candidate',{index:0,mode:'insert'}),/素材未缓存/);
+      // 缺失素材现在先进入统一缓存准备；隔离库未登录，必须在任何草稿清理前拒绝。
+      await assert.rejects(invoke('submit_shortcut_candidate',{index:0,mode:'insert'}),/请先在设置中登录共享话术服务/);
       await submitted('已有草稿：pp');assert.equal((await receipt()).events.filter(e=>e.kind==='trigger-clear').length,0);await record('首块素材失败不清理');
     } finally {for(const id of [shifted,missing])await invoke('delete_item',{id,kind:'phrase',recycle:false});}
 
@@ -386,7 +705,7 @@ try {
     await settings({customHotkeys:true,sequenceHotkeys:false});
   });
   await test('Alt搜索／侧栏与常用短语导航经过真实监听，短语Enter直接发送',async()=>{
-    await prepare();await key(56,['-Alt']);await poll(async()=>page.getByRole('textbox',{name:'搜索话术、文件'}).evaluate(e=>e===document.activeElement),'Alt搜索聚焦');
+    await prepare();await showMain();await key(56,['-Alt']);await poll(async()=>page.getByRole('textbox',{name:'搜索话术、文件'}).evaluate(e=>e===document.activeElement),'Alt搜索聚焦');
     await key(27);await poll(async()=>page.locator('.content-list').evaluate(e=>e===document.activeElement),'Esc退出搜索');
     await key(57,['-Alt']);await poll(async()=>!(await native(['-Handle',String(main)])).visible,'Alt隐藏侧栏');
     await key(57,['-Alt']);await poll(async()=>page.locator('.content-list').evaluate(e=>e===document.activeElement),'Alt显示侧栏聚焦列表');
@@ -402,7 +721,7 @@ try {
     await key(13,[],['-Repeats','5']);await submitted('',1);assert.equal((await receipt()).events.find(e=>e.kind==='send').value.text,'主栏短语：谢谢');await record('主窗口短语Enter直接发送');
   });
   await test('点击常用短语后立即回车只发送一次且不误报中断',async()=>{
-    await settings({dock:false,dockCommon:true,dockSearch:false});
+    await settings({dock:false,dockCommon:true});
     const commonId=await invoke('save_common_phrase',{phrase:{id:'',text:'好的',position:0}});
     for(const [label,window] of [['底栏',dockPage],['主窗口',page]]) {
       await prepare(`${label}草稿：`);
@@ -588,6 +907,8 @@ try {
 } catch(error) {
   const diagnosis={windows:{main,candidates:candidateHandle},foreground:hostInfo?await native(['-Handle',String(hostInfo.hwnd)]).catch(()=>null):null,log:await fs.readFile(path.join(root,'data','shanyu.log'),'utf8').catch(()=>''),receipt:hostInfo?await receipt().catch(()=>null):null};
   diagnosis.uiKeys={main:page?await page.evaluate(()=>window.__shortcutQaKeys).catch(()=>null):null,dock:dockPage?await dockPage.evaluate(()=>({keys:window.__shortcutQaKeys,active:document.activeElement?.outerHTML})).catch(()=>null):null};
+  const quick=context?.pages().find(p=>p.url().includes('#quick-search'));
+  if(quick){diagnosis.quick=await quick.evaluate(()=>({height:innerHeight,html:document.body.innerHTML})).catch(()=>null);await quick.screenshot({path:path.join(evidence,'quick-search-failure.png')}).catch(()=>{});}
   await fs.writeFile(path.join(evidence,'native-report.json'),JSON.stringify({root,results,receipts,error:String(error),diagnosis},null,2));
   if(page)await page.screenshot({path:path.join(evidence,'failure.png')}).catch(()=>{});console.error(error);process.exitCode=1;
 } finally {

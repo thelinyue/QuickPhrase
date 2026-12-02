@@ -3,9 +3,9 @@ import { IconButton, FileIcon, Highlight, Icon, phraseTitleColor, useEnterSubmit
 import { usePhraseHover } from './PhrasePreview';
 import { labelOf, textOf, type Phrase, type LinkedFile, type Settings } from './types';
 
-interface Props { phrase?: Phrase; file?: LinkedFile; index: number; selected: boolean; busy: boolean; settings: Settings; query?: string; onSelect: (e: MouseEvent) => void; onDeliver: (mode: 'insert' | 'send', triggerKey?: number) => void; onContext: (e: MouseEvent) => void }
+interface Props { searchSendOnly?: boolean; phrase?: Phrase; file?: LinkedFile; index: number; selected: boolean; busy: boolean; settings: Settings; query?: string; onSelect: (e: MouseEvent) => void; onDeliver: (mode: 'insert' | 'send', triggerKey?: number) => void; onContext: (e: MouseEvent) => void }
 /** 行内容和发送按钮分开处理。发送始终使用该行身份，固定按钮列保证显隐时文字不移动。 */
-export function PhraseRow({ phrase, file, index, selected, busy, settings, query, onSelect, onDeliver, onContext }: Props) {
+export function PhraseRow({ searchSendOnly = false, phrase, file, index, selected, busy, settings, query, onSelect, onDeliver, onContext }: Props) {
   const hover = usePhraseHover(phrase, busy);
   const enterSubmit = useEnterSubmit();
   const label = file?.name || (phrase ? labelOf(phrase) : '');
@@ -19,8 +19,8 @@ export function PhraseRow({ phrase, file, index, selected, busy, settings, query
   // 旧版以橙色写入默认色；保留原记录，渲染时让旧默认色和新空值共同跟随全局设置。
   return <div className={`content-row${file ? ' file-row' : ''}${selected ? ' selected' : ''}`} role="option" aria-selected={selected} tabIndex={0} data-row={file?.id || phrase?.id} {...hover}
     onClick={onSelect} onContextMenu={onContext}
-    onDoubleClick={e => { if (!(e.target as HTMLElement).closest('.row-send') && !busy && !(file && (e.ctrlKey || e.shiftKey || e.metaKey))) onDeliver(file ? 'insert' : settings.phraseDoubleClick || 'insert'); }}
-    onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && !(e.target as HTMLElement).closest('.row-send')) { e.preventDefault(); if (!busy && enterSubmit()) onDeliver('insert', 13); } }}>
+    onDoubleClick={e => { if (!searchSendOnly && !(e.target as HTMLElement).closest('.row-send') && !busy && !(file && (e.ctrlKey || e.shiftKey || e.metaKey))) onDeliver(file ? 'insert' : settings.phraseDoubleClick || 'insert'); }}
+    onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && !(e.target as HTMLElement).closest('.row-send')) { e.preventDefault(); if (!busy && enterSubmit()) onDeliver(searchSendOnly ? 'send' : 'insert', 13); } }}>
     <IconButton type="button" className="row-send" title="直接发送" aria-label={`直接发送 ${label}`} disabled={busy}
       onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); if (!busy && !e.nativeEvent.isComposing && enterSubmit()) onDeliver('send', 13); } }}
       onClick={e => { e.stopPropagation(); if (!busy && e.detail < 2) onDeliver('send'); }} onDoubleClick={e => e.stopPropagation()}>

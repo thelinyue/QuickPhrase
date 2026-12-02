@@ -17,16 +17,17 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); });
 async function mount(status = initial) { vi.mocked(call).mockResolvedValue(status); render(<UpdateSettings />); await screen.findByRole('combobox', { name: '下载线路' }); }
 function publish(patch: Partial<UpdateStatus>) { act(() => updates.forEach(update => update({ payload: { ...initial, revision: 2, ...patch } }))); }
 
-it('四种线路可选，自定义和自动检查选择只在保存并检查时提交', async () => {
+it('四种线路可选，自定义地址完整后自动保存，保存不触发检查或下载', async () => {
   await mount();
+  vi.mocked(call).mockImplementation(async (name, args) => name === 'save_update_config' ? { ...initial, config: args?.config, revision: 2 } : initial);
   expect(screen.getAllByRole('option')).toHaveLength(4);
   fireEvent.change(screen.getByLabelText('下载线路'), { target: { value: 'custom' } });
   fireEvent.change(screen.getByLabelText('代理地址'), { target: { value: 'https://example.com/proxy/' } });
   fireEvent.click(screen.getByRole('checkbox'));
-  expect(call).not.toHaveBeenCalledWith('save_update_config', expect.anything());
-  fireEvent.click(screen.getByRole('button', { name: '保存并检查' }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith('save_update_config', { config: { automatic: false, route: 'custom', customProxy: 'https://example.com/proxy/' } }));
+  expect(call).not.toHaveBeenCalledWith('check_update'); expect(call).not.toHaveBeenCalledWith('download_update');
+  fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
   await waitFor(() => expect(call).toHaveBeenCalledWith('check_update'));
-  expect(call).toHaveBeenCalledWith('save_update_config', { config: { automatic: false, route: 'custom', customProxy: 'https://example.com/proxy/' } });
   expect(vi.mocked(call).mock.calls.findIndex(([c]) => c === 'save_update_config')).toBeLessThan(vi.mocked(call).mock.calls.findIndex(([c]) => c === 'check_update'));
 });
 
@@ -34,10 +35,19 @@ it('检查失败显示错误，允许切换线路，重复点击不重复提交'
   await mount(); let fail!: (reason: Error) => void;
   vi.mocked(call).mockImplementation(async command => command === 'check_update' ? new Promise((_resolve, reject) => { fail = reject; }) : initial);
   const button = screen.getByRole('button', { name: '检查更新' }); fireEvent.click(button); fireEvent.click(button);
-  expect(vi.mocked(call).mock.calls.filter(([c]) => c === 'check_update')).toHaveLength(1);
+  await waitFor(() => expect(vi.mocked(call).mock.calls.filter(([c]) => c === 'check_update')).toHaveLength(1));
   await act(async () => fail(new Error('网络连接失败')));
   expect(screen.getByRole('alert').textContent).toContain('网络连接失败');
   expect((screen.getByLabelText('下载线路') as HTMLSelectElement).closest('fieldset')?.disabled).toBe(false);
+});
+it('自定义线路缺地址不提交，恢复默认立即保存且不触发检查', async () => {
+  await mount();
+  vi.mocked(call).mockImplementation(async (_name, args) => ({ ...initial, config: args?.config ?? initial.config, revision: 2 }));
+  fireEvent.change(screen.getByLabelText('下载线路'), { target: { value: 'custom' } });
+  await screen.findByText('请填写自定义代理地址。'); expect(call).not.toHaveBeenCalledWith('save_update_config', expect.anything());
+  fireEvent.click(screen.getByRole('button', { name: '恢复默认线路' }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith('save_update_config', { config: { ...initial.config, route: 'default', customProxy: '' } }));
+  expect(call).not.toHaveBeenCalledWith('check_update'); expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('下载中禁止改线路，可取消，迟到的状态不覆盖新进度', async () => {

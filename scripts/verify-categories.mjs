@@ -594,7 +594,7 @@ try {
     await choose(settings, '显示主窗口搜索功能'); await page.locator('#search-bar').waitFor({ state: 'detached' });
     await choose(settings, '显示主窗口常用短语'); await page.locator('.common-phrases').waitFor({ state: 'detached' });
     await choose(settings, '显示底部吸附常用短语'); await dock.locator('.common-phrases').waitFor({ state: 'detached' });
-    await choose(settings, '显示底部吸附搜索栏'); await dock.getByRole('textbox', { name: '底部搜索话术、文件', exact: true }).waitFor();
+    assert.equal(await settings.getByLabel('显示底部吸附搜索栏').count(), 0); assert.equal(await dock.getByRole('textbox').count(), 0);
     const order = settings.getByRole('group', { name: '类目显示位置排序', exact: true });
     assert.equal(await order.locator('select').count(), 2);
     const saves = await settings.evaluate(() => window.__categoryQA.commands.filter(c => c === 'save_settings').length);
@@ -640,36 +640,16 @@ try {
     await settings.locator('.settings-content').evaluate(el => { el.scrollTop = 0; }); await settings.screenshot({ path: path.join(evidence, 'settings-interface-aligned.png') });
     const geometry = await settings.locator('.settings-content').evaluate(el => ({ width: el.clientWidth, scroll: el.scrollWidth })); assert.ok(geometry.scroll <= geometry.width + 1);
   });
-  await check('底部搜索使用真实搜索服务，匹配方式、高亮、Enter插入、发送按钮、右键及Esc正确路由', async () => {
-    await click(settings.getByRole('button', { name: '常用设置', exact: true }));
-    await choose(settings, '模糊匹配'); const input = dock.getByRole('textbox', { name: '底部搜索话术、文件', exact: true });
-    await input.fill('悬停 色验证'); await dock.locator('.dock-search-results [data-row]').first().waitFor(); assert.ok(await dock.locator('.dock-search-results mark').count());
-    await input.press('Enter'); await dock.waitForFunction(() => window.__categoryQA.deliveries.length === 3); assert.equal(await dock.evaluate(() => window.__categoryQA.deliveries[2].mode), 'insert'); assert.equal(await input.inputValue(), '悬停 色验证');
-    await choose(settings, '精确匹配'); await dock.getByText('没有找到匹配的话术', { exact: true }).waitFor();
-    await input.fill('悬停色验证'); await dock.locator('.dock-search-results [data-row]').first().waitFor();
-    const hit = dock.locator('.dock-search-results [data-row]').first(); const id = await hit.getAttribute('data-row');
-    const library = await invoke('get_library'); const contentId = `private:${library.libraryId}:phrase:${id}:${library.privateRevisions[`phrase:${id}`]}`;
-    const hitBox = await hit.boundingBox(); await dock.mouse.move(hitBox.x + 10, hitBox.y + hitBox.height / 2);
-    await click(hit.getByRole('button', { name: /^直接发送/ })); await dock.waitForFunction(() => window.__categoryQA.deliveries.length === 4); assert.equal(await dock.evaluate(() => window.__categoryQA.deliveries[3].id), contentId); assert.equal(await dock.evaluate(() => window.__categoryQA.deliveries[3].mode), 'send');
-    await hit.evaluate(el => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 12 })));
-    await dock.waitForFunction(() => window.__categoryQA.menu?.ready);
-    await dock.evaluate(() => { const item = window.__categoryQA.menu.items.find(i => i.text === '直接发送'); window.__TAURI_INTERNALS__.runCallback(Number(item.handler.split(':')[1]), { index: 0, message: 'qa-send-route' }); });
-    await dock.waitForFunction(() => window.__categoryQA.deliveries.length === 5);
-    await dock.locator('.common-dock-content').screenshot({ path: path.join(evidence, 'bottom-search-results.png') });
-    await input.press('Escape'); await dock.locator('.dock-search-results').waitFor({ state: 'detached' }); assert.equal(await input.inputValue(), '');
-    await choose(settings, '退出搜索结果界面'); await input.fill('悬停色验证'); await dock.locator('.dock-search-results [data-row]').first().waitFor();
-    await input.press('Enter'); await dock.locator('.dock-search-results').waitFor({ state: 'detached' }); assert.equal(await input.inputValue(), '');
-  });
   await check('新增设置完整备份可预览和恢复，隐藏客户端与正式数据保持隔离', async () => {
     const output = path.join(evidence, '设置备份.zip'); await transfer('export_data', { path: output, kind: 'backup', categoryId: null });
     const before = (await invoke('get_library')).settings; const preview = await transfer('preview_import', { path: output, restoreSettings: true });
-    await invoke('save_settings', { settings: { ...before, theme: 'orange', fontSize: 12, dockSearch: false, filesFirst: false, teamsFirst: !before.teamsFirst } });
+    await invoke('save_settings', { settings: { ...before, theme: 'orange', fontSize: 12, filesFirst: false, teamsFirst: !before.teamsFirst } });
     await assert.rejects(transfer('confirm_import', { previewId: preview.id }), /已更新/);
     await transfer('refresh_import_preview', { previewId: preview.id });
     await transfer('confirm_import', { previewId: preview.id });
     // 个人内容仅恢复便携设置；设备设置必须经独立预览和确认，避免跨账号覆盖本机布局。
     const after = (await invoke('get_library')).settings;
-    assert.deepEqual(after, { ...before, dockSearch: false, teamsFirst: !before.teamsFirst });
+    assert.deepEqual(after, { ...before, teamsFirst: !before.teamsFirst });
     const devicePreview = await transfer('preview_import', { path: output, restoreSettings: true }, true);
     await transfer('confirm_import', { previewId: devicePreview.id }, true);
     assert.deepEqual((await invoke('get_library')).settings, before);

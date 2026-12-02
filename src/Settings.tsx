@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getVersion } from '@tauri-apps/api/app';
 import { open } from '@tauri-apps/plugin-dialog';
 import { call } from './api';
-import { Button, CategoryColorPicker, Feedback, FormDialog, HelpPopover, phraseTitleColor, Titlebar, type DialogSpec } from './ui';
+import { Button, CategoryColorPicker, Feedback, FormDialog, HelpPopover, Icon, IconButton, phraseTitleColor, Titlebar, type DialogSpec } from './ui';
 import { categoryLabel, type Library, type Settings } from './types';
 import { McpSettings } from './McpSettings';
 import { TeamSettings } from './TeamSettings';
@@ -11,8 +11,10 @@ import { DataTransfer } from './DataTransfer';
 import { UpdateSettings } from './Updater';
 import { Diagnostics } from './Diagnostics';
 import { useSettingsSave } from './useSettingsSave';
-import { useCloseGuard } from './close';
+import { useCloseBusy, useCloseGuard } from './close';
 import { useNotices } from './notices';
+import { SearchShortcutInput } from './SearchShortcutInput';
+import { SettingInput, SettingsSaveScope, useSettingsCommit, useSettingsPreparation } from './settingsAutosave';
 
 /** 序号只录入一次组合键。草稿显示到保存回执，失败保留草稿并显示错误，实际生效值仍由保存回执决定。 */
 function SequenceBinding({ index, value, disabled, save, error }: { index: number; value: string; disabled: boolean; save: (value: string) => Promise<boolean>; error: (message: string) => void }) {
@@ -26,7 +28,7 @@ function SequenceBinding({ index, value, disabled, save, error }: { index: numbe
     const mods = [[e.ctrlKey, 'Ctrl'], [e.altKey, 'Alt'], [e.shiftKey, 'Shift'], [e.metaKey, 'Win']].filter(([active]) => active).map(([, name]) => name);
     if (!mods.length || !/^[A-Z0-9]$|^F(?:[1-9]|1[0-9]|2[0-4])$/.test(key)) { error('序号快捷键请录入单个组合键，例如 Ctrl+1。'); return; }
     void record([...mods, key].join('+'));
-  }} /><Button variant="ghost" type="button" aria-label={`关闭序号${index + 1}快捷键`} disabled={disabled || !value} onClick={() => void record('')}>清除</Button></div>;
+  }} /><IconButton size="compact" aria-label={`清除序号${index + 1}快捷键`} title="清除快捷键" disabled={disabled || !(draft ?? value)} onClick={() => void record('')}><Icon name="close" /></IconButton></div>;
 }
 
 const tabs = ['常用设置', '界面设置', '吸附设置', '账号', 'AI 连接', '导入数据', '导出数据', '快捷键', '缓存管理', '问题诊断', '关于'];
@@ -37,41 +39,43 @@ function Row({ label, children, hint }: { label: ReactNode; children: ReactNode;
   useLayoutEffect(() => { setMessage([...new Set(Array.from(ref.current?.querySelectorAll<HTMLElement>('[data-setting]') || []).map(el => errors[el.dataset.setting!]).filter(Boolean))].join(' ')); }, [errors]);
   return <div ref={ref} className="settings-row" title={hint}><span className="settings-label">{label}</span><div className="settings-options">{children}</div>{hint && <p className="settings-hint">{hint}</p>}{message && <p role="alert" className="validation-error">{message}</p>}</div>;
 }
-/** 输入过程不随后台快照重建；未提交文字保留，结束编辑后接受实际生效值。 */
-function SettingInput({ value, save, label, ...props }: { value: string; save: (value: string) => Promise<boolean>; label: string } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'onBlur'>) {
-  const [draft, setDraft] = useState(value); const focused = useRef(false); const failed = useRef(false);
-  useEffect(() => { if (!focused.current && !failed.current) setDraft(value); }, [value]);
-  return <input {...props} aria-label={label} value={draft} onChange={e => setDraft(e.target.value)} onFocus={e => { focused.current = true; props.onFocus?.(e); }} onBlur={() => { focused.current = false; if (draft !== value) void save(draft).then(ok => { failed.current = !ok; }); }} />;
-}
-
 /** 位置示意只读取现有设置，用布局表达侧栏与底部面板的关系，不操作真实聊天窗口。 */
 function DockIllustration({ settings }: { settings: Settings }) {
   const side = settings.dockSide === 'left' ? '左侧' : '右侧';
-  const bottom = [settings.dockSearch && '搜索', settings.dockCommon && '常用短语'].filter(Boolean).join('与');
-  return <figure className="dock-illustration"><figcaption>位置示意<HelpPopover name="位置示意说明"><p>底部搜索与常用短语可在“界面设置”中开关。</p></HelpPopover></figcaption>
+  const bottom = [settings.dockCommon && '常用短语'].filter(Boolean).join('与');
+  return <figure className="dock-illustration"><figcaption>位置示意<HelpPopover name="位置示意说明"><p>底部常用短语可在“界面设置”中开关。</p></HelpPopover></figcaption>
     <div className="dock-preview" data-side={settings.dockSide} role="img" aria-label={`闪语位于聊天窗口${side}${bottom ? `，底部显示${bottom}` : '，底部面板已关闭'}`}>
       <div className="dock-preview-sidebar" aria-hidden="true"><strong>闪语</strong><i /><i /><i /><i /></div>
       <div className="dock-preview-chat" aria-hidden="true"><strong>聊天窗口</strong><div className="dock-preview-messages"><i /><i /></div><span>输入区</span></div>
-      {bottom && <div className="dock-preview-bottom" aria-hidden="true">{settings.dockCommon && <div className="dock-preview-common">常用短语</div>}{settings.dockSearch && <div className="dock-preview-search">搜索</div>}</div>}
+      {bottom && <div className="dock-preview-bottom" aria-hidden="true">{settings.dockCommon && <div className="dock-preview-common">常用短语</div>}</div>}
     </div>
   </figure>;
 }
 
 /** 设置只展示本地可用功能；保存完成后通知各窗口，原生窗口行为也使用同一份设置。
  * 点击行为的新字段使用旧规则作为默认值，升级或恢复旧备份不会自动启用直接发送。 */
-export function SettingsWindow({ library, initialTab, initialCategoryId = '', initialTeamId = '' }: { library: Library; initialTab: string; initialCategoryId?: string; initialTeamId?: string }) {
+type SettingsWindowProps = { library: Library; initialTab: string; initialCategoryId?: string; initialTeamId?: string };
+export function SettingsWindow(props: SettingsWindowProps) {
+  return <SettingsSaveScope><SettingsContent {...props} /></SettingsSaveScope>;
+}
+function SettingsContent({ library, initialTab, initialCategoryId = '', initialTeamId = '' }: SettingsWindowProps) {
   const [tab, setTab] = useState(tabs.includes(accountTab(initialTab)) ? accountTab(initialTab) : tabs[0]); const [saving, setSaving] = useState(false);
   const notices = useNotices(); const setMessage = notices.error;
-  const { settings, change, errors, busy, pending, isSaving, flush } = useSettingsSave(library.settings, library.libraryId, library.settingsRevision);
-  // 自动保存不当作可丢弃草稿；统一关闭入口先等待现有串行保存，失败留窗。
-  useCloseGuard({ busy: () => savingRef.current || choosingDirectoryRef.current, beforeClose: async () => {
-    // Alt+F4 不一定触发字段失焦，先交给已有 onBlur 提交最后一次输入，再 flush 同一队列。
-    const focused = document.activeElement as HTMLElement | null; if (focused?.matches('input[data-setting]')) focused.blur();
-    if (!isSaving()) return true;
-    notices.progress('正在保存设置，完成后关闭…');
+  const { settings, change, errors, busy, pending, flush } = useSettingsSave(library.settings, library.libraryId, library.settingsRevision);
+  const prepare = useSettingsPreparation(), navigating = useRef(false);
+  const closeBusy = useCloseBusy();
+  useSettingsCommit(async () => {
     if (await flush()) return true;
     setMessage('部分设置未保存，请检查提示后重试。'); return false;
-  } });
+  }, true);
+  useCloseGuard({ busy: () => savingRef.current || choosingDirectoryRef.current || navigating.current });
+  async function navigate(next: string, after?: () => void) {
+    if (navigating.current || closeBusy() || document.querySelector('dialog[open]')) return;
+    navigating.current = true;
+    try { if (await prepare()) { setTab(next); after?.(); } }
+    finally { navigating.current = false; }
+  }
+  const navigateRef = useRef(navigate); navigateRef.current = navigate;
   const [appVersion, setAppVersion] = useState('');
   const [dataDirectory, setDataDirectory] = useState<{ path: string; message: string } | null>(null);
   const [choosingDirectory, setChoosingDirectory] = useState(false);
@@ -119,9 +123,10 @@ export function SettingsWindow({ library, initialTab, initialCategoryId = '', in
   useEffect(() => {
     let disposed = false; let unlisten: (() => void) | undefined;
     void listen<{ tab: string; categoryId: string; teamId?: string }>('settings-navigation', e => {
-      if (tabs.includes(accountTab(e.payload.tab))) setTab(accountTab(e.payload.tab));
-      if (e.payload.categoryId) setColorCategory(e.payload.categoryId);
-      if (['导入数据', '导出数据'].includes(e.payload.tab)) { setTransferTeam(e.payload.teamId || ''); setTransferCategory(e.payload.categoryId || ''); }
+      if (tabs.includes(accountTab(e.payload.tab))) void navigateRef.current(accountTab(e.payload.tab), () => {
+        if (e.payload.categoryId) setColorCategory(e.payload.categoryId);
+        if (['导入数据', '导出数据'].includes(e.payload.tab)) { setTransferTeam(e.payload.teamId || ''); setTransferCategory(e.payload.categoryId || ''); }
+      });
     }).then(fn => disposed ? fn() : unlisten = fn).catch(e => setMessage(String(e)));
     return () => { disposed = true; unlisten?.(); };
   }, []);
@@ -130,7 +135,7 @@ export function SettingsWindow({ library, initialTab, initialCategoryId = '', in
   async function categoryColor(background: string) { if (savingRef.current || !category) return; savingRef.current = true; setSaving(true); try { await call('save_category', { category: { ...category, background } }); } catch (e) { setMessage(String(e)); } finally { savingRef.current = false; setSaving(false); } }
   const checkbox = (key: keyof Settings, text: string, label = text) => <label><input type="checkbox" aria-label={label} data-setting={key} checked={Boolean(settings[key])} disabled={busy(key)} onChange={e => void change({ [key]: e.target.checked })} />{text}</label>;
   const radio = (key: keyof Settings, value: string | number | boolean, text: ReactNode, disabled = false) => <label><input type="radio" name={key} value={String(value)} data-setting={key} checked={settings[key] === value} disabled={busy(key) || disabled} onChange={() => void change({ [key]: value })} />{text}</label>;
-  const number = (key: keyof Settings, label: string, min: number, max: number) => <SettingInput data-setting={key} label={label} type="number" min={min} max={max} value={String(settings[key])} disabled={busy(key)} save={async text => { const value = Number(text); if (!text || !Number.isInteger(value) || value < min || value > max) { setMessage(`${label}应为${min}—${max}的整数。`); return false; } return change({ [key]: value }); }} />;
+  const number = (key: keyof Settings, label: string, min: number, max: number) => <SettingInput data-setting={key} label={label} type="number" min={min} max={max} value={String(settings[key])} validate={text => !text || !Number.isInteger(Number(text)) || Number(text) < min || Number(text) > max ? `${label}应为${min}—${max}的整数。` : ''} save={text => change({ [key]: Number(text) })} />;
   async function clear(kind: string) { try { await call('clear_cache', { kind }); setCache(await call<number>('cache_info')); notices.success('缓存已清理'); } catch (e) { setMessage(String(e)); } }
   /** 确认窗口固定本次内容主键；其他窗口新增或删除后由后端拒绝旧列表，避免误删未确认内容。 */
   function deleteLocal(kind: 'phrase' | 'common') {
@@ -166,7 +171,7 @@ export function SettingsWindow({ library, initialTab, initialCategoryId = '', in
     </section>
   </div>;
   else if (tab === '界面设置') content = <div className="interface-settings">
-    <section className="settings-section"><h2 className="settings-section-title">面板与显示</h2><div className="panel-settings"><div className="panel-options">{checkbox('showSearch', '显示主窗口搜索功能')}{checkbox('showCommon', '显示主窗口常用短语')}{checkbox('dockSearch', '显示底部吸附搜索栏')}{checkbox('dockCommon', '显示底部吸附常用短语')}{checkbox('freeResize', '支持窗口自由拉宽拉窄')}{checkbox('showNumbers', '显示话术序号')}{checkbox('rememberDock', '记住主窗口吸附状态')}{checkbox('pinned', '主窗口置顶')}</div></div></section>
+    <section className="settings-section"><h2 className="settings-section-title">面板与显示</h2><div className="panel-settings"><div className="panel-options">{checkbox('showSearch', '显示主窗口搜索功能')}{checkbox('showCommon', '显示主窗口常用短语')}{checkbox('dockCommon', '显示底部吸附常用短语')}{checkbox('freeResize', '支持窗口自由拉宽拉窄')}{checkbox('showNumbers', '显示话术序号')}{checkbox('rememberDock', '记住主窗口吸附状态')}{checkbox('pinned', '主窗口置顶')}</div></div></section>
     <section className="settings-section"><h2 className="settings-section-title">主题与文字</h2>
     <Row label="主题风格"><select aria-label="主题风格" data-setting="theme" value={settings.theme} disabled={busy('theme')} onChange={e => void change({ theme: e.target.value as Settings['theme'] })}>{([['default', '雾蓝灰（默认）'], ['green', '清新绿'], ['blue', '竹月蓝'], ['black', '鸦青黑'], ['pink', '少女粉'], ['lavender', '长春花蓝'], ['orange', '活力橙']] as const).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Row>
     <Row label="话术字体大小"><select aria-label="话术字体大小" data-setting="fontSize" value={settings.fontSize} disabled={busy('fontSize')} onChange={e => void change({ fontSize: Number(e.target.value) })}>{[...new Set([10, 12, 14, 16, 18, settings.fontSize])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}</option>)}</select></Row>
@@ -188,15 +193,14 @@ export function SettingsWindow({ library, initialTab, initialCategoryId = '', in
   else if (tab === '吸附设置') content = <><Row label="跟随位置">{radio('dockSide', 'left', '聊天窗口左侧')}{radio('dockSide', 'right', '聊天窗口右侧')}</Row><Row label="吸附软件">{checkbox('dock', '企业微信')}</Row><DockIllustration settings={settings} /></>;
   else if (tab === '导入数据' || tab === '导出数据') content = <DataTransfer key={`${tab}:${transferTeam}:${transferCategory}`} mode={tab === '导入数据' ? 'import' : 'export'} library={library} initialTeamId={transferTeam} initialCategoryId={transferCategory} />;
   else if (tab === '快捷键') content = <div className="hotkey-settings">
-    <div className="settings-section-heading"><p className="settings-hint">关闭设置窗口后生效。</p><HelpPopover name="键盘操作说明"><p>搜索结果用上下键选择，Enter 添加到输入区，Esc 退出。</p><p>侧栏用左右键选择分类，上下键选择内容，Enter 添加到输入区。</p><p>常用短语用方向键选择，Enter 直接发送。</p></HelpPopover></div>
-    {([['定位到搜索', 'searchHotkey'], ['显示／隐藏侧栏', 'windowHotkey'], ['定位到常用短语', 'commonHotkey']] as const).map(([label, key]) => <div className="hotkey-row" key={key}><div className="hotkey-main"><span>{label}</span><strong>Alt</strong><span>＋</span><SettingInput data-setting={key} type="text" maxLength={1} value={settings[key]} label={`${label}快捷键`} onFocus={e => e.target.select()} disabled={busy(key)} save={value => change({ [key]: value.toUpperCase() })} />{errors[key] && <small role="alert" className="validation-error">{errors[key]}</small>}</div></div>)}
-    <div className="sequence-settings"><div className="hotkey-section-title"><strong>序号话术快捷键</strong><div>{checkbox('sequenceHotkeys', '开启', '开启序号快捷键')}</div></div>
-      <div className="sequence-send-option"><label><input type="checkbox" checked={!!settings.sequenceDirectSend} disabled={busy('sequenceDirectSend')} onChange={e => void change({ sequenceDirectSend: e.target.checked })} />直接发送</label><span className="settings-hint">未勾选时仅添加到输入区。</span></div>
+    <div className="settings-section-heading"><p className="settings-hint">修改后自动保存并生效。</p><HelpPopover name="键盘操作说明"><p>搜索结果用上下键选择，Enter 添加到输入区，Esc 退出。</p><p>侧栏用左右键选择分类，上下键选择内容，Enter 添加到输入区。</p><p>常用短语用方向键选择，Enter 直接发送。</p></HelpPopover></div>
+    {([['主窗口搜索', 'searchHotkey'], ['快捷搜索', 'quickSearchHotkey']] as const).map(([label, key]) => <Row key={key} label={<>{label}<HelpPopover name={`${label}说明`}><p>{key === 'searchHotkey' ? '显示主窗口并聚焦搜索，支持 F 键及组合键。' : '在当前输入位置上方打开，选择话术后按 Enter 提交发送。支持 F 键、标点单键及组合键。'}</p><p>点击录入框直接按键，Esc 退出录入；清除表示停用。</p></HelpPopover></>}><SearchShortcutInput label={label} setting={key} contextual={key === 'quickSearchHotkey'} value={settings[key] ?? (key === 'quickSearchHotkey' ? 'Slash' : 'Q')} disabled={busy(key)} save={value => change({ [key]: value })} /></Row>)}
+    {([['显示／隐藏侧栏', 'windowHotkey'], ['定位到常用短语', 'commonHotkey']] as const).map(([label, key]) => <Row key={key} label={label}><div className="alt-shortcut-control"><strong>Alt</strong><span>＋</span><SettingInput data-setting={key} type="text" maxLength={1} value={settings[key]} label={`${label}快捷键`} onFocus={e => e.target.select()} validate={value => /^[a-z0-9]$/i.test(value) ? '' : '请输入一个字母或数字。'} save={value => change({ [key]: value.toUpperCase() })} /></div></Row>)}
+    <div className="sequence-settings"><div className="hotkey-section-title sequence-heading"><strong>序号话术快捷键</strong><div>{checkbox('sequenceHotkeys', '开启', '开启序号快捷键')}{checkbox('sequenceDirectSend', '直接发送')}<HelpPopover name="序号发送说明"><p>未勾选“直接发送”时，仅添加到输入区；勾选后将按发送按键提交输入区全部内容（含草稿）。</p></HelpPopover></div></div>
       <div className="sequence-bindings">{(settings.sequenceBindings || Array.from({ length: 10 }, (_, i) => `Ctrl+${(i + 1) % 10}`)).map((binding, index) => <SequenceBinding key={index} index={index} value={binding} disabled={busy('sequenceBindings')} error={setMessage} save={value => { const bindings = [...settings.sequenceBindings]; bindings[index] = value; return change({ sequenceBindings: bindings }); }} />)}</div>
     </div>
     <div className="custom-hotkey-settings"><div className="hotkey-section-title"><strong>自定义话术快捷键</strong>{checkbox('customHotkeys', '开启', '开启自定义快捷键')}</div>
-      <div className="hotkey-section-title"><strong>生效范围</strong><div>{checkbox('globalPhraseHotkeys', '全局生效')}<span className="settings-hint">适用于序号和自定义快捷键。</span></div></div>
-      <p className="settings-hint">默认仅在闪语或目标窗口生效；勾选“全局生效”后可用于其他窗口。</p>
+      <div className="hotkey-section-title"><strong>生效范围</strong><div>{checkbox('globalPhraseHotkeys', '全局生效')}<HelpPopover name="快捷键生效范围说明"><p>适用于序号和自定义话术快捷键。默认仅在闪语或目标窗口生效，开启后可用于其他窗口。设置窗口内编辑时暂停，切到目标窗口即可使用。</p></HelpPopover></div></div>
     </div>
 
   </div>;
@@ -208,5 +212,5 @@ export function SettingsWindow({ library, initialTab, initialCategoryId = '', in
   if (tab === '账号') content = <TeamSettings />;
   if (tab === 'AI 连接') content = <McpSettings library={library} />;
   if (tab === '问题诊断') content = <Diagnostics />;
-  return <FieldErrors.Provider value={errors}><section className="client-window settings-window"><Titlebar title="设置" minimize /><div className="settings-layout"><aside className="settings-sidebar"><nav>{tabs.map(t => <Button variant="ghost" key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>{t}</Button>)}</nav><div className="settings-brand"><span>闪语</span>{appVersion && <small>{appVersion}</small>}</div></aside><div key={`${tab}:${library.libraryId || ''}`} className="settings-content">{content}{[...new Set(Object.entries(errors).filter(([key]) => ['sequenceBindings', 'sequenceDirectSend', 'sequenceHotkeys', 'customHotkeys', 'globalPhraseHotkeys'].includes(key)).map(([, error]) => error))].map(error => <p key={error} role="alert" className="validation-error">{error}</p>)}</div></div>{dialog && <FormDialog spec={dialog} close={() => setDialog(null)} />}<Feedback message={notices.current?.message || ''} kind={notices.current?.kind} title={notices.current?.title} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} /></section></FieldErrors.Provider>;
+  return <FieldErrors.Provider value={errors}><section className="client-window settings-window"><Titlebar title="设置" minimize /><div className="settings-layout"><aside className="settings-sidebar"><nav>{tabs.map(t => <Button variant="ghost" key={t} className={tab === t ? 'active' : ''} onClick={() => { if (tab !== t) void navigate(t); }}>{t}</Button>)}</nav><div className="settings-brand"><span>闪语</span>{appVersion && <small>{appVersion}</small>}</div></aside><div key={`${tab}:${library.libraryId || ''}`} className="settings-content">{content}{[...new Set(Object.entries(errors).filter(([key]) => ['sequenceBindings', 'sequenceDirectSend', 'sequenceHotkeys', 'customHotkeys', 'globalPhraseHotkeys'].includes(key)).map(([, error]) => error))].map(error => <p key={error} role="alert" className="validation-error">{error}</p>)}</div></div>{dialog && <FormDialog spec={dialog} close={() => setDialog(null)} />}<Feedback message={notices.current?.message || ''} kind={notices.current?.kind} title={notices.current?.title} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} /></section></FieldErrors.Provider>;
 }

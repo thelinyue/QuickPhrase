@@ -233,7 +233,9 @@ try {
     const scope = settings.getByText('生效范围', { exact: true }), global = settings.getByRole('checkbox', { name: '全局生效', exact: true });
     await within(scope); await within(global);
     const heading = await scope.boundingBox(), checkbox = await global.boundingBox(); assert.ok(checkbox.x > heading.x + heading.width);
-    await within(settings.getByText('默认仅在闪语或目标窗口生效；勾选“全局生效”后可用于其他窗口。', { exact: true }));
+    await click(settings.getByRole('button', { name: '快捷键生效范围说明', exact: true }));
+    await within(settings.getByRole('region', { name: '快捷键生效范围说明', exact: true }));
+    await settings.getByRole('button', { name: '快捷键生效范围说明', exact: true }).press('Escape');
     await screenshot(settings, 'shortcut-settings');
     await click(settings.getByRole('button', { name: '吸附设置', exact: true }));
   });
@@ -244,12 +246,13 @@ try {
       assert.equal(boxes[0] < boxes[1], side === 'left'); await screenshot(settings, 'dock-' + side);
     }
   });
-  await check('底部搜索与常用短语四种开关组合同步到位置示意', async () => {
-    for (const [dockSearch, dockCommon] of [[true, false], [false, true], [true, true], [false, false]]) {
-      await patchSettings({ dockSearch, dockCommon }); await settings.waitForFunction(({ dockSearch, dockCommon }) => !!document.querySelector('.dock-preview-search') === dockSearch && !!document.querySelector('.dock-preview-common') === dockCommon, { dockSearch, dockCommon });
-      assert.equal(await settings.locator('.dock-preview-bottom').count(), dockSearch || dockCommon ? 1 : 0);
+  await check('仅底部常用短语开关同步到位置示意', async () => {
+    for (const dockCommon of [true, false]) {
+      await patchSettings({ dockCommon }); await settings.waitForFunction(value => !!document.querySelector('.dock-preview-common') === value, dockCommon);
+      assert.equal(await settings.locator('.dock-preview-bottom').count(), dockCommon ? 1 : 0);
+      assert.equal(await settings.locator('.dock-preview-search').count(), 0);
     }
-    await patchSettings({ dockSearch: true, dockCommon: true }); await settings.locator('.dock-preview-common').waitFor(); await screenshot(settings, 'dock-bottom');
+    await patchSettings({ dockCommon: true }); await settings.locator('.dock-preview-common').waitFor(); await screenshot(settings, 'dock-bottom');
   });
   await check('关于页保留72像素品牌图标，版本与数据目录入口保留', async () => {
     await click(settings.getByRole('button', { name: '关于', exact: true })); await screenshot(settings, 'about');
@@ -274,6 +277,16 @@ try {
               const labelBox = label.getBoundingClientRect(), helpBox = help.getBoundingClientRect();
               return label.contains(help) && Math.abs((labelBox.top + labelBox.bottom - helpBox.top - helpBox.bottom) / 2) < 2;
             }), '贴边说明应紧邻标签并垂直居中');
+          }
+          if (tab === '快捷键') {
+            const geometry = await settings.evaluate(() => {
+              const fields = [...document.querySelectorAll('.search-shortcut-input')].map(el => el.getBoundingClientRect());
+              const row = document.querySelector('.sequence-heading'), title = row.querySelector('strong').getBoundingClientRect();
+              return { widths: fields.map(r => r.width), heights: fields.map(r => r.height), sameRow: [...row.querySelectorAll('label')].every(label => { const box = label.getBoundingClientRect(); return Math.abs(box.top + box.height/2 - title.top - title.height/2) < 2; }) };
+            });
+            assert.equal(geometry.widths[0], geometry.widths[1]); assert.ok(geometry.widths.every(width => width <= 220)); assert.deepEqual(geometry.heights, [32, 32]); assert.equal(geometry.sameRow, true, '两个序号开关与标题同排');
+            const clear = await settings.locator('.search-shortcut-control .ui-icon-button, .sequence-binding .ui-icon-button').evaluateAll(buttons => buttons.map(el => ({ width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height, icon: !!el.querySelector('svg'), title: el.title, text: el.textContent })));
+            assert.equal(clear.length, 12); assert.ok(clear.every(button => button.width === 28 && button.height === 28 && button.icon && button.title === '清除快捷键' && !button.text), '12个快捷键清除入口使用同尺寸图标与提示');
           }
           if (tab === '界面设置') {
             assert.ok(await settings.locator('.panel-options').evaluate(el => {
@@ -348,6 +361,7 @@ try {
     await settings.evaluate(() => window.__illustrationQA.settingsFixture = false);
     await settings.setViewportSize({ width: 594, height: 620 }); await patchSettings({ theme: 'default' });
   });
+  if (!process.argv.includes('--settings-only')) {
   await click(page.getByRole('button', { name: '主菜单', exact: true })); await click(page.getByRole('menuitem', { name: '回收站', exact: true }));
   const recycle = await view('recycle-bin', '.recycle-window');
   await check('未搜索的空回收站显示120像素插画，搜索无结果只显示提示', async () => {
@@ -915,7 +929,9 @@ try {
     await invoke('restore_recycled', { ids: [emptyRecord.id], withoutShortcuts: false, libraryId: before.libraryId });
     assert.ok((await invoke('get_library')).categories.some(c => c.id === empty));
   });
-  const report = { date: new Date().toISOString(), scope: 'illustrations-and-theme', checks: results.length, results, limits: ['真实WebView2与SQLite使用隔离数据，窗口保持隐藏；较小尺寸通过CDP视口验证', '七种主题逐一检查六处界面并保存截图；预览与候选种入显示快照，未重验实体快捷键、真实发送、系统DPI、多显示器和安装流程'] };
+  }
+  const settingsOnly = process.argv.includes('--settings-only');
+  const report = { date: new Date().toISOString(), scope: settingsOnly ? 'settings-and-shared-controls' : 'illustrations-and-theme', checks: results.length, results, limits: ['真实WebView2与SQLite使用隔离数据，窗口保持隐藏；较小尺寸通过CDP视口验证', settingsOnly ? '设置全部11栏目检查七主题及两种视口，账号和长路径使用显示夹具；原生快捷键另由隔离桌面专项记录，不代替实体键盘、真实应用、系统DPI、多显示器或安装验收' : '七种主题逐一检查六处界面并保存截图；预览与候选种入显示快照，未重验实体快捷键、真实发送、系统DPI、多显示器和安装流程'] };
   await fs.writeFile(path.join(evidence, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify({ evidence, checks: results.length }, null, 2));
 } catch (error) {
   for (const target of views) if (!target.isClosed()) await target.screenshot({ path: path.join(evidence, 'failure-' + (target.url().split('#')[1]?.split('?')[0] || 'main') + '.png') }).catch(() => {});

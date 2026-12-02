@@ -17,6 +17,7 @@ mod native;
 mod private_commands;
 mod private_local;
 mod private_sync;
+mod quick_search;
 mod recycle;
 mod search_history;
 mod search_history_confirm;
@@ -455,11 +456,14 @@ fn show_phrase_preview(
     id: String,
     anchor: native::PreviewAnchor,
 ) -> Result<()> {
-    if !["main", "common-dock"].contains(&window.label()) {
+    if !["main", "common-dock", "quick-search"].contains(&window.label()) {
         return Err("当前窗口不能打开话术预览。".into());
     }
     #[cfg(windows)]
     {
+        if window.label() == "quick-search" {
+            quick_search::check_preview_source(&state, &window)?;
+        }
         let phrase = if id.starts_with("member:") {
             state.teams.member_phrase(&id, false)?
         } else if shanyu_team_model::ContentRef::from_key(&id).is_some() {
@@ -1036,6 +1040,12 @@ async fn deliver_content_checked(
     let cancelled = state.delivery.cancelled.clone();
     // 在网络等待前固定剪贴板序号与候选输入，不能把等待期间的新复制当成投递前的初始状态。
     let mut driver = native::WindowsDriver::new(owner, target.clone(), cancelled.clone());
+    if origin == quick_search::LABEL {
+        driver.restrict_preparation_to(
+            quick_search::delivery_source(&state, &target)
+                .ok_or("搜索会话已关闭，本次投递已停止。")?,
+        );
+    }
     driver.set_trigger_input(replacement);
     let _ = app.emit("delivery-busy", true);
     let prepared = delivery::await_preparation(
@@ -1100,6 +1110,9 @@ async fn deliver_content_checked(
             }
             if state.native.target.lock().unwrap().as_ref() != Some(&target) {
                 return Err("目标上下文已变化，请重新聚焦输入区后返回闪语。".into());
+            }
+            if origin == quick_search::LABEL && !quick_search::delivery_active(&state, &target) {
+                return Err("搜索会话已关闭，本次投递已停止。".into());
             }
             driver.check_preparation()
         },
@@ -1707,6 +1720,7 @@ pub fn run() {
             .visible(false)
             .general_autofill_enabled(false)
             .build()?;
+            quick_search::prepare_window(app.handle()).map_err(std::io::Error::other)?;
             // 恢复小条预先创建，首次最小化直接显示；页面独立于话术库与输入监测。
             tauri::WebviewWindowBuilder::new(
                 app,
@@ -1856,6 +1870,7 @@ pub fn run() {
                 }
             }
             search_history_confirm::window_event(window, event);
+            quick_search::window_event(window, event);
             if let Some(state) = window.try_state::<AppState>() {
                 if window.label() == "file-editor" || window.label().starts_with("company-picker-")
                 {
@@ -1928,6 +1943,10 @@ pub fn run() {
                 return handler(invoke);
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+                quick_search::get_quick_search_session,
+                quick_search::resize_quick_search,
+                quick_search::close_quick_search,
+                quick_search::deliver_quick_search,
                 search_history_confirm::open_search_history_confirm,
                 search_history_confirm::close_search_history_confirm,
                 common_menu::open_common_menu,

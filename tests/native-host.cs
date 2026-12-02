@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 // 这是通用剪贴板验收宿主，不含产品窗口选择器或任何聊天软件的发送适配。
 public static class ShanyuTestHost {
-    [STAThread] public static void Main(string[] args) { var mode=args.Length>3?args[3]:"";customInput=mode.Contains("keyboard");Run(args[0],args[1],args.Length>2?args[2]:"WeWorkWindow",mode.Contains("ime")); }
+    [STAThread] public static void Main(string[] args) { var mode=args.Length>3?args[3]:"";customInput=mode.Contains("keyboard");weType=mode.Contains("wetype");Run(args[0],args[1],args.Length>2?args[2]:"WeWorkWindow",mode.Contains("ime")); }
     [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr window);
     [DllImport("user32.dll")] static extern bool CloseClipboard();
     [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
@@ -23,8 +23,12 @@ public static class ShanyuTestHost {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
     [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window,int id,uint modifiers,uint key);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window,int id);
     [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
     [DllImport("user32.dll")] static extern bool DestroyCaret();
+    [DllImport("user32.dll")] static extern bool SetCaretPos(int x,int y);
+    [DllImport("user32.dll")] static extern bool GetCaretPos(out Point point);
     [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
     [DllImport("user32.dll")] static extern bool GetKeyboardState(byte[] state);
     [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] state);
@@ -35,24 +39,25 @@ public static class ShanyuTestHost {
     [DllImport("imm32.dll")] static extern bool ImmGetConversionStatus(IntPtr context,out uint conversion,out uint sentence);
     [DllImport("imm32.dll")] static extern bool ImmSetConversionStatus(IntPtr context,uint conversion,uint sentence);
     [DllImport("imm32.dll",CharSet=CharSet.Unicode)] static extern int ImmGetCompositionStringW(IntPtr context,uint index,IntPtr buffer,uint length);
-    // 仅在隔离宿主进程选择微软拼音，不修改用户默认输入法或其他进程的输入语言。
+    // 仅在隔离宿主进程选择指定输入法，不修改用户默认输入法或其他进程的输入语言。
     [ComImport,Guid("71c6e74c-0f28-11d8-a82a-00065b84435c"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface InputProfiles {
         void ActivateProfile(uint type,ushort language,ref Guid clsid,ref Guid profile,IntPtr layout,uint flags);
     }
     static bool imeEnabled;
+    static bool weType;
     static bool customInput;
-    static object ImeState() {
+    static object ImeState(bool includeComposition=true) {
         var context=ImmGetContext(input.Handle);uint conversion=0,sentence=0;
         try {
             ImmGetConversionStatus(context,out conversion,out sentence);
-            return new {enabled=imeEnabled,open=ImmGetOpenStatus(context),conversion=conversion,compositionBytes=ImmGetCompositionStringW(context,8,IntPtr.Zero,0),layout=GetKeyboardLayout(0).ToInt64(),focused=input.Focused};
+            return new {enabled=imeEnabled,open=ImmGetOpenStatus(context),conversion=conversion,compositionBytes=includeComposition?ImmGetCompositionStringW(context,8,IntPtr.Zero,0):0,layout=GetKeyboardLayout(0).ToInt64(),focused=input.Focused};
         } finally {ImmReleaseContext(input.Handle,context);}
     }
-    static void EnableMicrosoftPinyin() {
+    static void EnableInputMethod() {
         var instance=Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("33c53a50-f456-4884-b049-85fd643ecfed")));
         try {
-            var clsid=new Guid("81d4e9c9-1d3b-41bc-9e6c-4b40bf79e35e");var profile=new Guid("fa550b04-5ad7-411f-a5ac-ca038ec515d7");
+            var clsid=new Guid(weType?"86598fb9-66a2-463e-b9c2-aeb906d477ad":"81d4e9c9-1d3b-41bc-9e6c-4b40bf79e35e");var profile=new Guid(weType?"607fdf85-fcc8-4dbd-a365-41296f980c9c":"fa550b04-5ad7-411f-a5ac-ca038ec515d7");
             ((InputProfiles)instance).ActivateProfile(1,0x0804,ref clsid,ref profile,IntPtr.Zero,0x10000004);
             input.ImeMode=ImeMode.On;
             NativeImeMode();
@@ -81,9 +86,29 @@ public static class ShanyuTestHost {
     static string copyOnBackspace;
     static bool ignoreClear;
     static bool enterOnPaste;
-    static void Record(string kind,object value) {events.Add(new Dictionary<string,object>{{"kind",kind},{"value",value}});Flush();}
+    static string triggerCopy;
+    static bool selectionCaretAtEnd;
+    static string collapsedCaretFault;
+    static int pasteDelay;
+    static string pasteCaretMode;
+    static Point pasteCaret;
+    static bool pasteCaretActive;
+    static bool ignoreBackspace;
+    static bool bufferEvents,eventsDirty;
+    static long recordingTicks;
+    static void ApplyPasteCaret() {
+        if(!pasteCaretActive)return;
+        if(pasteCaretMode=="unchanged")SetCaretPos(pasteCaret.X,pasteCaret.Y);
+        if(pasteCaretMode=="unavailable")DestroyCaret();
+    }
+    static void Record(string kind,object value) {
+        var started=System.Diagnostics.Stopwatch.GetTimestamp();
+        events.Add(new Dictionary<string,object>{{"kind",kind},{"value",value},{"at",DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}});
+        if(bufferEvents)eventsDirty=true;else Flush();
+        recordingTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-started;
+    }
     static void Flush() {
-        var data=new Dictionary<string,object>{{"hwnd",form.Handle.ToInt64()},{"focus",input.Handle.ToInt64()},{"alternateFocus",alternate.Handle.ToInt64()},{"alternateDraft",alternate.Text},{"pid",System.Diagnostics.Process.GetCurrentProcess().Id},{"events",events},{"draft",input.Text},{"selectionStart",input.SelectionStart},{"selectionLength",input.SelectionLength},{"lastTextChangedAt",lastTextChangedAt},{"clipboardSequence",GetClipboardSequenceNumber()}};
+        var data=new Dictionary<string,object>{{"hwnd",form.Handle.ToInt64()},{"focus",input.Handle.ToInt64()},{"alternateFocus",alternate.Handle.ToInt64()},{"alternateDraft",alternate.Text},{"pid",System.Diagnostics.Process.GetCurrentProcess().Id},{"events",events},{"draft",input.Text},{"selectionStart",input.SelectionStart},{"selectionLength",input.SelectionLength},{"lastTextChangedAt",lastTextChangedAt},{"clipboardSequence",GetClipboardSequenceNumber()},{"recordingMs",recordingTicks*1000.0/System.Diagnostics.Stopwatch.Frequency}};
         File.WriteAllText(eventsPath,json.Serialize(data),new System.Text.UTF8Encoding(false));
     }
     static void ProtectOriginalClipboard() {
@@ -111,21 +136,34 @@ public static class ShanyuTestHost {
         // 用宿主实际收到文字的时刻核对首键延迟，排除启动 PowerShell 的耗时。
         input.TextChanged+=(sender,args)=>{lastTextChangedAt=DateTime.UtcNow.ToString("o");Flush();};alternate.TextChanged+=(sender,args)=>Flush();
         var timer=new Timer{Interval=40};timer.Tick+=(sender,args)=>{
+            // 耗时专项只在消息处理间隙落盘，避免每个按键同步序列化／写盘干扰发送路径。
+            if(eventsDirty){eventsDirty=false;Flush();}
             if(releaseClipboard!=DateTime.MinValue && DateTime.Now>=releaseClipboard){CloseClipboard();releaseClipboard=DateTime.MinValue;Record("clipboard-released",true);}
             if(!File.Exists(controlPath))return;string text;
             try{text=File.ReadAllText(controlPath);}catch(IOException){return;}
             if(text==lastControl)return;lastControl=text;
             try{
                 var command=json.Deserialize<Dictionary<string,object>>(text);var action=(string)command["command"];
-                if(action=="reset") {events.Clear();copyOnClear=null;copyOnBackspace=null;ignoreClear=false;enterOnPaste=false;input.Text=command.ContainsKey("draft")?(string)command["draft"]:"";ctrlEnter=command.ContainsKey("ctrlEnter")&&(bool)command["ctrlEnter"];input.SelectionStart=input.TextLength;Flush();}
+                if(action=="reset") {events.Clear();recordingTicks=0;copyOnClear=null;copyOnBackspace=null;ignoreClear=false;enterOnPaste=false;triggerCopy=null;pasteDelay=0;pasteCaretMode=null;pasteCaretActive=false;ignoreBackspace=false;input.Text=command.ContainsKey("draft")?(string)command["draft"]:"";ctrlEnter=command.ContainsKey("ctrlEnter")&&(bool)command["ctrlEnter"];input.SelectionStart=input.TextLength;Flush();}
+                if(action=="input-readonly") {input.ReadOnly=(bool)command["enabled"];Record("readonly",input.ReadOnly);}
+                if(action=="input-password") {input.PasswordChar=(bool)command["enabled"]?'*':'\0';Record("password",(bool)command["enabled"]);}
+                if(action=="buffer-events") {bufferEvents=(bool)command["enabled"];}
+                if(action=="ignore-backspace") {ignoreBackspace=true;}
+                if(action=="paste-delay") {pasteDelay=Convert.ToInt32(command["milliseconds"]);}
+                if(action=="paste-caret") {pasteCaretMode=(string)command["mode"];}
+                if(action=="trigger-copy") {triggerCopy=(string)command["mode"];}
+                if(action=="selection-caret-end") {selectionCaretAtEnd=(bool)command["enabled"];}
+                if(action=="collapsed-caret-fault") {collapsedCaretFault=(string)command["mode"];}
                 if(action=="select") {input.Select(Convert.ToInt32(command["start"]),command.ContainsKey("length")?Convert.ToInt32(command["length"]):0);Record("selection-changed",true);}
                 if(action=="copy-on-clear") {copyOnClear=(string)command["text"];}
                 if(action=="copy-on-backspace") {copyOnBackspace=(string)command["text"];}
                 if(action=="ignore-clear") {ignoreClear=true;}
                 if(action=="enter-on-paste") {enterOnPaste=true;}
                 if(action=="focus") {form.WindowState=FormWindowState.Normal;form.Activate();SetForegroundWindow(form.Handle);input.Focus();input.SelectionStart=input.TextLength;Flush();}
+                if(action=="reserve-hotkey") {Record("hotkey-reserved",RegisterHotKey(form.Handle,0x5351,Convert.ToUInt32(command["modifiers"]),Convert.ToUInt32(command["key"])));}
+                if(action=="release-hotkey") {UnregisterHotKey(form.Handle,0x5351);}
                 if(action=="blur") {alternate.Focus();Record("focus-changed",true);}
-                if(action=="ime-on" && imeEnabled) {EnableMicrosoftPinyin();}
+                if(action=="ime-on" && imeEnabled) {EnableInputMethod();}
                 if(action=="ime-native" && imeEnabled) {NativeImeMode();}
                 if(action=="ime-fullwidth" && imeEnabled) {NativeImeMode(true);}
                 if(action=="ime-status" && imeEnabled) {Record("ime-status",ImeState());}
@@ -172,6 +210,7 @@ public static class ShanyuTestHost {
         };
         form.Shown+=(sender,args)=>{input.Focus();input.SelectionStart=input.TextLength;Flush();timer.Start();};
         form.FormClosed+=(sender,args)=>{timer.Stop();if(releaseClipboard!=DateTime.MinValue)CloseClipboard();
+            UnregisterHotKey(form.Handle,0x5351);
             // 只恢复本宿主最后复制的测试内容；用户在此之后复制的内容会保留。
             if(ownClipboard!=0 && GetClipboardSequenceNumber()==ownClipboard && original!=null)Clipboard.SetDataObject(original,true);
         };
@@ -214,7 +253,19 @@ public static class ShanyuTestHost {
         }
         protected override void WndProc(ref Message msg) {
             if(msg.Msg==0x303 && ignoreClear) {Record("trigger-clear-ignored",true);return;}
+            if(msg.Msg==0x102 && msg.WParam.ToInt64()==8 && ignoreBackspace) {Record("trigger-backspace-ignored",true);return;}
+            if(collapsedCaretFault!=null && msg.Msg==0x100 && (ModifierKeys&Keys.Shift)==0 && SelectionLength==0 &&
+                (collapsedCaretFault=="start" && msg.WParam.ToInt64()==37 || collapsedCaretFault=="end" && msg.WParam.ToInt64()==39)) {
+                // 模拟方向键未移动到约定端点；在默认处理前拦截，避免夹具短暂先到达正确位置。
+                Record("collapsed-caret-fault",collapsedCaretFault);return;
+            }
             base.WndProc(ref msg);
+            if(msg.Msg==7 && input!=null && alternate!=null) Record("input-focus",true);
+            // 自绘输入区可在反向选择时仍报告右端系统光标；不能用标准 Edit 的左端行为代替验收。
+            if(selectionCaretAtEnd && (msg.Msg==0x100||msg.Msg==0x101) && SelectionLength>0) {
+                var position=GetPositionFromCharIndex(SelectionStart+SelectionLength);
+                SetCaretPos(position.X,position.Y);Record("selection-caret-end",true);
+            }
             if(msg.Msg==0x303) {
                 Record("trigger-clear",true);
                 if(copyOnClear!=null) {Clipboard.SetText(copyOnClear);copyOnClear=null;ownClipboard=GetClipboardSequenceNumber();Record("new-copy",true);}
@@ -223,17 +274,41 @@ public static class ShanyuTestHost {
                 Record("trigger-backspace",true);
                 if(copyOnBackspace!=null) {Clipboard.SetText(copyOnBackspace);copyOnBackspace=null;ownClipboard=GetClipboardSequenceNumber();Record("new-copy",true);}
             }
-            if(imeEnabled && input!=null && alternate!=null && (msg.Msg==0x10D||msg.Msg==0x10E||msg.Msg==0x10F||msg.Msg==0x282||msg.Msg==0x100||msg.Msg==0x101)) {
+            if(imeEnabled && input!=null && alternate!=null && (msg.Msg==0x10D||msg.Msg==0x10E||msg.Msg==0x10F||msg.Msg==0x282||!bufferEvents&&(msg.Msg==0x100||msg.Msg==0x101))) {
                 // 只记消息种类、键态和组字长度；不读取或记录输入法组字正文。
-                Record("ime-message",new {message=msg.Msg,code=msg.Msg==0x100||msg.Msg==0x101?msg.WParam.ToInt64():0,state=ImeState()});
+                // 耗时专项只在 IME 通知时读取模式，避免每个合成按键都同步查询 TSF 组字。
+                Record("ime-message",new {message=msg.Msg,code=msg.Msg==0x100||msg.Msg==0x101?msg.WParam.ToInt64():0,state=ImeState(!bufferEvents)});
             }
+            ApplyPasteCaret();
         }
         protected override bool ProcessCmdKey(ref Message msg,Keys key) {
+            if(imeEnabled && !bufferEvents && (key&Keys.KeyCode)==Keys.C) Record("copy-command",new {key=(int)key,selection=SelectionLength,sequence=GetClipboardSequenceNumber()});
+            if(key==(Keys.Control|Keys.C) && triggerCopy!=null) {
+                var mode=triggerCopy;triggerCopy=null;
+                if(mode=="slow-valid") {
+                    // 原目标持锁完成一次复制，中间清空与写入分别改变序号；不是第二次复制。
+                    if(!OpenClipboard(Handle))throw new InvalidOperationException("无法准备慢复制夹具。");
+                    try {
+                        EmptyClipboard();System.Threading.Thread.Sleep(60);
+                        var bytes=System.Text.Encoding.Unicode.GetBytes(SelectedText+"\0");
+                        var memory=GlobalAlloc(2,(UIntPtr)bytes.Length);var pointer=GlobalLock(memory);
+                        Marshal.Copy(bytes,0,pointer,bytes.Length);GlobalUnlock(memory);
+                        if(SetClipboardData(13,memory)==IntPtr.Zero){GlobalFree(memory);throw new InvalidOperationException("慢复制夹具写入失败。");}
+                    } finally {CloseClipboard();}
+                    ownClipboard=GetClipboardSequenceNumber();
+                }
+                if(mode=="mismatch") {Clipboard.SetText("x");ownClipboard=GetClipboardSequenceNumber();}
+                if(mode=="blur") {alternate.Focus();}
+                Record("trigger-copy-test",mode);return true;
+            }
             if(key==(Keys.Control|Keys.V)) {
+                if(pasteDelay>0)System.Threading.Thread.Sleep(pasteDelay);
+                if(pasteCaretMode!=null)GetCaretPos(out pasteCaret);
                 if(Clipboard.ContainsFileDropList()) {var paths=Clipboard.GetFileDropList();var values=new string[paths.Count];paths.CopyTo(values,0);Record("paste-files",values);}
                 else if(Clipboard.ContainsImage()) {using(var image=Clipboard.GetImage()){Record("paste-image",new int[]{image.Width,image.Height});}}
                 else if(Clipboard.ContainsText()) {var text=Clipboard.GetText();SelectedText=text;Record("paste-text",text);}
                 else Record("unsupported-format",Clipboard.GetDataObject().GetFormats());
+                if(pasteCaretMode!=null) {pasteCaretActive=true;ApplyPasteCaret();Record("paste-caret",pasteCaretMode);}
                 if(enterOnPaste) {
                     enterOnPaste=false;
                     // 在真实粘贴后40ms模拟用户回车，稳定复现产品原有120ms等待内的误报。

@@ -85,9 +85,7 @@
 .row-copy > .row-shortcut { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); margin: 0; max-width: min(104px, calc(100% - 4px)); }
 .row-shortcut { border-radius: 4px; flex-shrink: 0; max-width: 104px; overflow: hidden; text-overflow: ellipsis; margin: 0 4px 0 3px; background: var(--theme-shortcut); color: #fff; padding: 0 4px; font-size: var(--font-caption); line-height: 18px; }
 .search-panel .row-shortcut { visibility: hidden; }
-.dock-search-results .row-shortcut { visibility: hidden; }
 .search-panel .content-row:hover .row-shortcut { visibility: visible; }
-.dock-search-results .content-row:hover .row-shortcut { visibility: visible; }
 .file-row .row-title { color: var(--theme-text); max-width: none; flex: 1; }
 .row-status { flex-shrink: 0; color: var(--theme-danger); margin-right: 6px; font-size: 10px; }
 .row-source { max-width: 35%; overflow: hidden; text-overflow: ellipsis; }
@@ -114,11 +112,8 @@
 .search-panel { position: absolute; bottom: 10px; width: 100%; max-height: min(420px, calc(100% - 10px)); display: flex; flex-direction: column; background: var(--theme-surface); z-index: 3; padding-bottom: 7px; border-radius: var(--radius-popover); box-shadow: var(--shadow-popover); }
 .search-panel::after { content: ""; width: 0; height: 0; border-left: 8px solid transparent; border-right: 8px solid transparent; border-top: 8px solid white; position: absolute; bottom: -8px; left: calc(50% - 8px); }
 .search-panel > header { height: 34px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; color: var(--theme-muted); padding: 0 8px; font-size: var(--font-small); }
-.dock-result-panel > header { height: 34px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; color: var(--theme-muted); padding: 0 8px; font-size: var(--font-small); }
 .search-panel > header button { display: grid; place-items: center; width: 26px; height: 26px; border: 0; background: transparent; color: var(--theme-muted); padding: 0; font-size: 16px; }
-.dock-result-panel > header button { display: grid; place-items: center; width: 26px; height: 26px; border: 0; background: transparent; color: var(--theme-muted); padding: 0; font-size: 16px; }
 .search-panel > header button:hover:not(:disabled) { background: var(--theme-hover); color: var(--theme-text); }
-.dock-result-panel > header button:hover:not(:disabled) { background: var(--theme-hover); color: var(--theme-text); }
 #search-results { min-height: 0; overflow-y: auto; font-size: var(--phrase-size); }
 /* 分组标题位于同一滚动区域，标题不占选择序号；来源缩短展示，悬停仍保留全称。 */
 .search-group-title { padding: 7px 16px 5px; color: var(--theme-muted); font-size: var(--font-small); line-height: 18px; }
@@ -140,30 +135,11 @@
 .compact .common-phrase-list button { flex-shrink: 0; max-width: min(360px, 100%); height: 24px; padding: 2px 7px; }
 .compact .add-common { order: -1; width: 24px; height: 24px; }
 .common-dock-toggle { order: -3; }
-.common-dock-toggle, .dock-search-bar > .dock-search-toggle { height: 24px; width: 22px; padding: 0; background: transparent; border: 0; color: var(--theme-muted); display: grid; place-items: center; }
+.common-dock-toggle { height: 24px; width: 22px; padding: 0; background: transparent; border: 0; color: var(--theme-muted); display: grid; place-items: center; }
 .common-label { display: flex; align-items: center; gap: 5px; flex-shrink: 0; border: 0; color: var(--theme-muted); background: transparent; padding: 0 3px; height: 24px; order: -2; }
-.common-dock-content { width: 100%; display: grid; grid-template-rows: auto minmax(0, auto) auto; max-height: 420px; }
-/* 搜索覆盖短语而不移除基础布局；浮层更高时向上扩展，输入行固定在基础区域下方。 */
+.common-dock-content { width: 100%; display: grid; grid-template-rows: auto minmax(0, auto); max-height: 420px; }
 .dock-common-slot { grid-area: 2 / 1; align-self: end; min-width: 0; }
-.dock-search-upper { grid-area: 2 / 1; align-self: end; z-index: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; max-height: 390px; background: var(--theme-surface); }
-.dock-search-upper[hidden] { display: none; }
-/* 结果与历史互斥；尖角留在测量区域内，切换面板时输入行屏幕坐标保持不变。 */
-.dock-search-upper:has(.dock-result-panel) { padding-bottom: 10px; background: var(--theme-accent); }
-.dock-result-panel { position: relative; display: flex; flex-direction: column; min-height: 0; background: var(--theme-surface); }
-.dock-result-panel::after { content: ""; position: absolute; bottom: -8px; left: calc(50% - 8px); border-left: 8px solid transparent; border-right: 8px solid transparent; border-top: 8px solid var(--theme-surface); }
-.dock-search-upper .search-history { flex-wrap: wrap; padding: 2px 4px; }
-.dock-search-upper .search-history-label { order: 0; }
-.dock-search-upper .clear-search-history { order: 1; }
-.dock-search-upper .search-history-items { order: 2; flex-basis: 100%; overflow-x: hidden; }
-.dock-search-results { background: var(--theme-surface); min-height: 0; max-height: 228px; overflow-y: auto; font-size: var(--phrase-size); flex-shrink: 1; }
-.dock-search-results .no-results { padding: 8px 14px; }
 .search-history-label { flex-shrink: 0; line-height: 22px; color: var(--theme-muted); }
-/* 与紧凑短语栏共用内边距和单行高度，让两行的显隐图标保持同一条轴线。 */
-.dock-search-bar { grid-area: 3 / 1; height: 28px; gap: 5px; margin: 0; padding: 1px 3px; border-radius: 0; }
-.dock-search-bar > svg { flex-shrink: 0; margin: 0; }
-.dock-search-bar > button { display: grid; place-items: center; flex-shrink: 0; padding: 0; }
-.dock-search-toggle svg { width: 18px; height: 18px; }
-.dock-search-bar > .dock-search-clear { width: 18px; height: 18px; line-height: 1; }
 .common-dock { position: relative; border: 0; box-shadow: none; }
 .dock-notice { grid-area: 1 / 1; min-width: 0; max-height: 150px; overflow: auto; border: 1px solid var(--theme-line); border-left: 3px solid var(--theme-danger); background: var(--theme-surface); color: var(--theme-text); }
 .dock-notice-warning { border-left-color: var(--theme-gold-text); background: var(--theme-gold-soft); }

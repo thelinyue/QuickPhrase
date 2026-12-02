@@ -340,15 +340,42 @@ pub fn apply_private_settings(
     let store = state.store.lock().unwrap();
     local::scope(&store, Some(&library_id))?;
     let mut settings = serde_json::to_value(store.settings()?).map_err(db_error)?;
-    for ((kind, key), value) in local::local_records(&store)? {
+    let records = local::local_records(&store)?;
+    let legacy = !local::base_records(&store)?
+        .contains_key(&(wire::Kind::Setting, "quickSearchHotkey".into()));
+    for ((kind, key), value) in records {
         if kind == wire::Kind::Setting && key != "commonSingleClick" {
             if let Some(v) = value {
                 settings[&key] = v;
             }
         }
     }
-    let settings: Settings = serde_json::from_value(settings).map_err(db_error)?;
+    if legacy
+        && settings
+            .get("searchHotkey")
+            .and_then(|v| v.as_str())
+            .is_some_and(|v| {
+                shanyu_team_model::search_shortcut::parse(v).is_ok_and(|key| key.contextual())
+            })
+    {
+        settings
+            .as_object_mut()
+            .unwrap()
+            .remove("quickSearchHotkey");
+    }
+    let settings = migrate_search_settings(settings)?;
     settings.validate()?;
+    crate::shortcut_conflict(&settings, &store.library()?.phrases)?;
+    crate::shortcut_conflict(
+        &settings,
+        &state
+            .teams
+            .member_view()?
+            .phrases
+            .into_iter()
+            .map(|p| p.phrase)
+            .collect::<Vec<_>>(),
+    )?;
     let runtime = combined_settings(&store, &state.device_store.lock().unwrap())?;
     let mut runtime_value = serde_json::to_value(runtime).map_err(db_error)?;
     let next = serde_json::to_value(&settings).map_err(db_error)?;

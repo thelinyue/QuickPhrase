@@ -1,3 +1,4 @@
+import { QuickSearchHost } from './QuickSearch';
 import { orderSearchResults, SearchResults } from './SearchResults';
 import { cloudRenameDialog } from './cloudRename';
 import { CompanyPickerWindow } from './CompanyPicker';
@@ -41,7 +42,7 @@ const searchInteractionSelector = '#search-bar,.search-history,.search-panel,[da
 export function App() {
   const route = location.hash.slice(1).split('?')[0];
   // 主窗保留 Rust 的托盘隐藏语义；搜索清空确认已有 Rust 级写入／关窗互斥。
-  const guarded = ['editor', 'file-editor', 'settings', 'team-management', 'user-management', 'company-files', 'company-picker', 'common-editor', 'common-sort', 'category-sort', 'file-sort', 'recycle-bin', 'delete-confirm'].includes(route);
+  const guarded = ['quick-search', 'search-preload', 'editor', 'file-editor', 'settings', 'team-management', 'user-management', 'company-files', 'company-picker', 'common-editor', 'common-sort', 'category-sort', 'file-sort', 'recycle-bin', 'delete-confirm'].includes(route);
   return <WindowCloseScope enabled={guarded}><AppContent /></WindowCloseScope>;
 }
 function AppContent() {
@@ -98,6 +99,7 @@ function AppContent() {
   if (route === 'company-picker') return <CompanyPickerWindow />;
   if (!library) return <div className="loading-screen"><strong>闪语</strong><span>{error || '正在读取本地话术…'}</span>{error && <Button onClick={() => void refresh()}>重试</Button>}</div>;
   if (route === 'editor') { const props = { library, id: params.get('id') || '', afterId: params.get('afterId') || '', categoryId: params.get('categoryId') || '', groupId: params.get('groupId') || '' }; return params.get('teamId') ? <TeamEditor {...props} teamId={params.get('teamId')!} /> : <Editor {...props} />; }
+  if (route === 'quick-search' || route === 'search-preload') return <QuickSearchHost library={library} />;
   if (route === 'file-editor') return <FileEditor library={library} id={params.get('id') || ''} categoryId={params.get('categoryId') || ''} />;
   if (route === 'settings') return <SettingsWindow library={library} initialTab={params.get('tab') || ''} initialCategoryId={params.get('categoryId') || ''} initialTeamId={params.get('teamId') || ''} />;
   if (route === 'team-management') return <TeamManagementWindow mode="teams" tab={params.get('tab') || ''} teamId={params.get('teamId') || ''} />;

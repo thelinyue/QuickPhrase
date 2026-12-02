@@ -22,6 +22,7 @@ const controlPath = path.join(root, 'control.json');
 const clipboardMarker = '闪语本机验收剪贴板';
 const dockOnly = process.argv.includes('--dock-only');
 const noticesOnly = process.argv.includes('--notices-only');
+const filter = process.argv.find(arg => arg.startsWith('--filter='))?.slice(9);
 const read = async filename => {
   for (let i = 0; i < 1000; i++) {
     try { return JSON.parse(await fs.readFile(filename, 'utf8')); }
@@ -77,6 +78,7 @@ const prepare = async (draft = '', ctrlEnter = false) => {
   return target;
 };
 const test = async (name, fn) => {
+  if (filter && !name.includes(filter)) return;
   if (dockOnly && !name.startsWith('吸附代表宿主') && !name.startsWith('底部短语')) return;
   if (noticesOnly && !['提示', '剪贴板短暂占用', '剪贴板持续占用', '等待剪贴板期间', '多段投递部分完成'].some(prefix => name.startsWith(prefix))) return;
   try { await fn(); results.push({ name, passed: true }); console.log(`通过：${name}`); }
@@ -134,7 +136,7 @@ try {
   await page.locator('.main-window').waitFor();
   const library = await invoke('get_library');
   assert.equal(library.dataDir, path.join(root, 'data'));
-  const settings = { ...library.settings, dock: false, searchHotkey: '8', windowHotkey: '9', commonHotkey: '0' };
+  const settings = { ...library.settings, dock: false, searchHotkey: '8', quickSearchHotkey: '', windowHotkey: '9', commonHotkey: '0' };
   // 无可吸附目标时主窗口应隐藏，先等待后台服务并关闭吸附，再进入独立窗口验收。
   await poll(async () => {
     try { await invoke('save_settings', { settings }); return true; }
@@ -403,14 +405,14 @@ try {
     await poll(async () => (await read(dockEvents)).pid === dockHost.pid, '提示验收宿主');
     const info = await read(dockEvents);
     const commonHandle = String((await native(['-ProcessId', String(app.pid), '-Title', '常用短语 · 闪语'])).handle);
-    const dockSettings = { ...settings, dock: false, dockCommon: false, dockSearch: true };
+    const dockSettings = { ...settings, dock: false, dockCommon: true };
     await invoke('save_settings', { settings: dockSettings });
     await control('reset', { draft: '底栏提示草稿：' }, dockControls);
     await control('copy', { text: clipboardMarker }, dockControls);
     await native(['-Action', 'focus', '-Handle', String(info.hwnd)]); await control('focus', {}, dockControls);
     await poll(async () => (await native(['-Handle', commonHandle])).visible, '提示底栏显示');
     await poll(async () => (await invoke('get_target', {}, commonDock))?.hwnd === info.hwnd, '提示底栏目标');
-    const input = commonDock.getByRole('textbox', { name: '底部搜索话术、文件' });
+    const input = commonDock.locator('.common-phrases');
     const screenY = async () => {
       const state = await native(['-Handle', commonHandle]); const box = await input.boundingBox();
       return { y: state.rect.top + box.y * await commonDock.evaluate(() => window.devicePixelRatio), state };
@@ -427,17 +429,17 @@ try {
     const report = await task;
     assert.equal(report.status, 'failed', JSON.stringify(report)); assert.match(report.error, /取消/);
     assert.equal((await read(dockEvents)).events.filter(e => e.kind === 'paste-text' || e.kind === 'send').length, 0);
-    assert.ok(Math.abs(before.y - during.y) <= 2, `等待提示不应移动搜索输入框：${before.y} -> ${during.y}`);
+    assert.ok(Math.abs(before.y - during.y) <= 2, `等待提示不应移动常用短语栏：${before.y} -> ${during.y}`);
     assert.equal(during.state.foreground, info.hwnd, '等待提示不抢目标焦点');
     const notice = commonDock.locator('.dock-notice:not(.dock-notice-progress)');
     await notice.getByRole('button', { name: '查看' }).waitFor();
     await notice.getByRole('button', { name: '查看' }).evaluate(button => button.click());
     await notice.locator('.dock-notice-detail').waitFor();
     await delay(250); const expanded = await screenY();
-    assert.ok(Math.abs(before.y - expanded.y) <= 2, `展开提示不应移动搜索输入框：${before.y} -> ${expanded.y}`);
+    assert.ok(Math.abs(before.y - expanded.y) <= 2, `展开提示不应移动常用短语栏：${before.y} -> ${expanded.y}`);
     assert.equal(expanded.state.foreground, info.hwnd, '展开提示不抢目标焦点');
     await commonDock.screenshot({ path: path.join(root, 'delivery-dock-notice.png') });
-    await invoke('save_settings', { settings: { ...dockSettings, dockSearch: false } });
+    await invoke('save_settings', { settings: { ...dockSettings, dockCommon: false } });
     await poll(async () => !(await native(['-Handle', commonHandle])).visible, '隐藏来源底栏');
     await page.locator('.feedback-error').getByText(/取消/).waitFor();
     const mainRect = (await native(['-Handle', mainHandle])).rect;
@@ -501,7 +503,7 @@ try {
     await invoke('save_settings', { settings: dockSettings });
     await poll(async () => (await native(['-Handle', commonHandle])).visible, '无激活重新显示底栏');
     await commonDock.locator('.dock-notice-row').getByText(/取消/).waitFor();
-    await poll(async () => await page.locator('.feedback-error').count() === 0, '回执返回底栏');
+    await poll(async () => await page.locator('.feedback-error').filter({hasText:/取消/}).count() === 0, '回执返回底栏');
     assert.equal((await native(['-Handle', commonHandle])).foreground, info.hwnd, '重新显示底栏不抢焦点');
     await commonDock.getByRole('button', { name: '关闭提示' }).evaluate(button => button.click());
     await poll(async () => (await invoke('pending_delivery_notices')).length === 0, '逐条确认回执');

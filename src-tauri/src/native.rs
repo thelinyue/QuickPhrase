@@ -17,7 +17,7 @@ mod trigger_input;
 pub(crate) use trigger_input::TriggerInput;
 #[cfg(windows)]
 #[path = "native/dock_target.rs"]
-mod dock_target;
+pub(crate) mod dock_target;
 #[cfg(windows)]
 #[path = "native/docking.rs"]
 mod docking;
@@ -126,6 +126,7 @@ pub struct ManagementWindows {
     /// 自定义短语菜单需要与系统菜单一样暂停快捷键和贴边收起。
     pub common_menu: std::sync::atomic::AtomicI64,
     pub search_history_confirm: std::sync::atomic::AtomicI64,
+    pub quick_search: std::sync::atomic::AtomicI64,
     pub settings: std::sync::atomic::AtomicI64,
     pub teams: std::sync::atomic::AtomicI64,
     pub users: std::sync::atomic::AtomicI64,
@@ -137,12 +138,15 @@ impl ManagementWindows {
         !self.file_windows.lock().unwrap().is_empty()
             || self.common_menu.load(Ordering::Acquire) != 0
             || self.search_history_confirm.load(Ordering::Acquire) != 0
+            || self.quick_search.load(Ordering::Acquire) != 0
             || self.teams.load(Ordering::Acquire) != 0
             || self.users.load(Ordering::Acquire) != 0
             || self.company.load(Ordering::Acquire) != 0
     }
     pub(crate) fn is_open(&self) -> bool {
-        self.settings.load(Ordering::Acquire) != 0 || self.blocks_edge_hide()
+        // 设置可长期打开；其输入安全由前台窗口上下文保证，不暂停其他目标上的快捷键。
+        // 其他管理窗口及文件选择仍维持整个操作期间的暂停边界。
+        self.blocks_edge_hide()
     }
 }
 
@@ -155,6 +159,7 @@ pub struct ShortcutBindings {
     member_epoch: Option<u64>,
 }
 pub struct NativeState {
+    pub quick_search: Mutex<crate::quick_search::QuickSearchState>,
     pub common_menu: Mutex<crate::common_menu::MenuState>,
     pub search_history_confirm: Mutex<Option<crate::search_history_confirm::Session>>,
     pub common_menu_handle: std::sync::atomic::AtomicI64,
@@ -213,6 +218,7 @@ impl NativeState {
     }
     pub fn new(settings: Settings, busy: Arc<AtomicBool>, cancelled: Arc<AtomicBool>) -> Self {
         Self {
+            quick_search: Mutex::new(crate::quick_search::QuickSearchState::default()),
             target: Mutex::new(None),
             settings: RwLock::new(settings),
             bindings: RwLock::new(ShortcutBindings::default()),
@@ -674,23 +680,31 @@ mod platform {
             pid: pid(window),
         })
     }
+    pub(super) fn hotkey_modifiers(modifiers: u32) -> HOT_KEY_MODIFIERS {
+        // 内部匹配器沿用 Ctrl=1／Alt=2，Windows 的 MOD_* 位值相反。
+        HOT_KEY_MODIFIERS(((modifiers & 1) << 1) | ((modifiers & 2) >> 1) | (modifiers & (4 | 8)))
+    }
     unsafe fn register(settings: &Settings, keep_available: bool) -> Result<()> {
         let mut failure = None;
-        for (i, key) in [
+        for (i, value) in [
             &settings.search_hotkey,
             &settings.window_hotkey,
             &settings.common_hotkey,
         ]
-        .iter()
+        .into_iter()
         .enumerate()
         {
+            if value.is_empty() {
+                continue;
+            }
+            let key = shanyu_team_model::search_shortcut::parse(value)?;
             if let Err(e) = RegisterHotKey(
                 None,
                 i as i32 + 1,
-                MOD_ALT | MOD_NOREPEAT,
-                key.as_bytes()[0].to_ascii_uppercase() as u32,
+                hotkey_modifiers(key.modifiers) | MOD_NOREPEAT,
+                key.key,
             ) {
-                let message = format!("Alt+{key}快捷键被占用，无法注册：{e}");
+                let message = format!("{}快捷键被占用，无法注册：{e}", key.canonical());
                 if !keep_available {
                     for id in 1..=3 {
                         let _ = UnregisterHotKey(None, id);
@@ -807,15 +821,18 @@ mod platform {
             }
         }
     }
-    /// 界面 Enter 提交会将焦点移回目标；松键前仍消费原提交键，避免长按继续发送草稿。
+    /// 界面提交／回退会将焦点移回目标；松键前仍消费原键，避免长按发送或删除草稿。
     pub fn consume_delivery_key(key: Option<u32>) {
         unsafe {
-            if key == Some(0x0D) && GetAsyncKeyState(0x0D) < 0 {
+            if let Some(key) = key.filter(|key| [0x08, 0x0D].contains(key)) {
+                if GetAsyncKeyState(key as i32) >= 0 {
+                    return;
+                }
                 MATCHER
                     .get_or_init(|| Mutex::new(ShortcutMatcher::default()))
                     .lock()
                     .unwrap()
-                    .consume(0x0D);
+                    .consume(key);
             }
         }
     }
@@ -1059,6 +1076,9 @@ mod platform {
                         down: message == WM_KEYDOWN || message == WM_SYSKEYDOWN,
                         extended: key.flags.contains(LLKHF_EXTENDED),
                     };
+                    if crate::quick_search::observe_key(state, event.key, event.down, modifiers()) {
+                        return LRESULT(1);
+                    }
                     let (swallowed, role, context) = shortcut_event(state, event);
                     let result = if swallowed {
                         LRESULT(1)
@@ -1112,6 +1132,11 @@ mod platform {
             .contains(&(w.0 as u32))
         {
             if let Some(state) = HOOK_STATE.get() {
+                // 搜索浮窗的触发凭据独立保存；投递期间用户点击也必须中断，
+                // 不能把同一企微进程中随后通过菜单发起的复制认作本次范围核验。
+                if state.busy.load(Ordering::Acquire) {
+                    state.cancelled.store(true, Ordering::Release);
+                }
                 if state.candidates.lock().unwrap().payload.is_some()
                     || state.trigger_input.lock().unwrap().is_some()
                 {
@@ -1157,6 +1182,30 @@ mod platform {
             let _ = UnhookWindowsHookEx(mouse);
         }
     }
+    /// 与鼠标监听相同，键盘钩子独占消息泵，避免窗口巡检／定位阻塞每一个按键。
+    /// 回调仍只处理原有轻量状态；RegisterHotKey 和窗口管理继续由 monitor 负责。
+    fn listen_keyboard(state: Arc<NativeState>) {
+        unsafe {
+            let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0).ok();
+            crate::diagnostics::record(crate::diagnostics::Event::Hook {
+                installed: hook.is_some(),
+            });
+            let Some(hook) = hook else {
+                state.notify_error("无法安装话术快捷键监听，请检查系统权限。".into());
+                return;
+            };
+            let mut msg = MSG::default();
+            while state.running.load(Ordering::Acquire) {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                MsgWaitForMultipleObjectsEx(None, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+            let _ = UnhookWindowsHookEx(hook);
+        }
+    }
     pub fn monitor(state: Arc<NativeState>, rx: mpsc::Receiver<Control>) {
         unsafe {
             let _ = HOOK_STATE.set(state.clone());
@@ -1172,16 +1221,10 @@ mod platform {
             if let Err(e) = register(&state.settings.read().unwrap(), true) {
                 state.notify_error(e);
             }
-            let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
-            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0).ok();
-            crate::diagnostics::record(crate::diagnostics::Event::Hook {
-                installed: hook.is_some(),
-            });
+            let keyboard_state = state.clone();
+            let keyboard = std::thread::spawn(move || listen_keyboard(keyboard_state));
             let mouse_state = state.clone();
             let mouse = std::thread::spawn(move || listen_mouse(mouse_state));
-            if hook.is_none() {
-                state.notify_error("无法安装话术快捷键监听，请检查系统权限。".into());
-            }
             let mut dock = Dock::default();
             let mut diagnostic_context = None;
             let mut diagnostic_dock = None;
@@ -1189,7 +1232,49 @@ mod platform {
             while state.running.load(Ordering::Acquire) {
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     if msg.message == WM_HOTKEY {
+                        let foreground = GetForegroundWindow().0 as i64;
+                        // RegisterHotKey 先于 WebView 消费已绑定按键，录入时转交设置页，不能误唤起主窗。
+                        if foreground != 0
+                            && foreground
+                                == state.management_windows.settings.load(Ordering::Acquire)
+                        {
+                            if let Some(app) = state.app.get() {
+                                let settings = state.settings.read().unwrap();
+                                let keys = [
+                                    &settings.search_hotkey,
+                                    &settings.window_hotkey,
+                                    &settings.common_hotkey,
+                                ];
+                                if let Some(value) =
+                                    msg.wParam.0.checked_sub(1).and_then(|id| keys.get(id))
+                                {
+                                    if let Ok(key) =
+                                        shanyu_team_model::search_shortcut::parse(value)
+                                    {
+                                        let _ = app.emit_to(
+                                            "settings",
+                                            "search-shortcut-recorded",
+                                            key.canonical(),
+                                        );
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        // 设置的原生弹窗同属本进程，不能把录入按键当作全局导航。
+                        if pid(GetForegroundWindow()) == std::process::id()
+                            && !state.windows.get().is_some_and(|windows| {
+                                foreground == windows.0 || foreground == windows.1
+                            })
+                        {
+                            continue;
+                        }
                         if state.management_windows.common_menu.load(Ordering::Acquire) != 0
+                            || state
+                                .management_windows
+                                .quick_search
+                                .load(Ordering::Acquire)
+                                != 0
                             || state
                                 .management_windows
                                 .search_history_confirm
@@ -1370,13 +1455,16 @@ mod platform {
                     });
                     diagnostic_tick = Instant::now();
                 }
-                let submit_down = GetAsyncKeyState(VK_RETURN.0 as i32) < 0;
                 let timed = {
                     let mut matcher = MATCHER
                         .get_or_init(|| Mutex::new(ShortcutMatcher::default()))
                         .lock()
                         .unwrap();
-                    matcher.release_submit_key(|_| submit_down);
+                    // 发送／回退也会注入 Enter／Backspace，合成松键会改变异步键态。
+                    // 必须等原键实际 KeyUp；快速发送可能早于用户松键，不能放行后续长按。
+                    matcher.release_submit_key(|key| {
+                        [0x08, 0x0D].contains(&key) || GetAsyncKeyState(key as i32) < 0
+                    });
                     let previous =
                         matcher.rebind(state.bindings.read().unwrap().generation, current_context);
                     let mut timed = matcher.tick(current_context, Instant::now());
@@ -1388,6 +1476,7 @@ mod platform {
                 apply_key_action(&state, timed);
                 state.schedule_candidate_check();
                 if let Some(app) = state.app.get() {
+                    crate::quick_search::poll(app, &state);
                     crate::common_menu::poll(app, &state, foreground);
                     crate::search_history_confirm::poll(app, &state);
                 }
@@ -1435,9 +1524,7 @@ mod platform {
                 dock.notify_delivery_visibility(&state);
                 std::thread::sleep(Duration::from_millis(30));
             }
-            if let Some(hook) = hook {
-                let _ = UnhookWindowsHookEx(hook);
-            }
+            let _ = keyboard.join();
             let _ = mouse.join();
             for id in 1..=3 {
                 let _ = UnregisterHotKey(None, id);
@@ -1583,7 +1670,7 @@ mod platform {
             Ok(rect)
         }
         /// 独立横条不改变聊天窗口的焦点；即使主窗口没有左右吸附，也可跟随底边。
-        /// 输入行固定贴在目标下方；搜索结果和历史向上覆盖目标，其他底部内容不改变锚点。
+        /// 常用短语固定贴在目标下方，投递通知向上展开。
         unsafe fn update_common(&mut self, state: &NativeState, foreground: HWND) {
             let foreground_changed = self.common_foreground != foreground.0 as i64;
             self.common_foreground = foreground.0 as i64;
@@ -1594,8 +1681,7 @@ mod platform {
             let target = self.visible_target(foreground).filter(|_| {
                 let settings = state.settings.read().unwrap();
                 // 后台启动仍可自动跟随，只有用户主动隐藏才同时收起底部面板。
-                (settings.dock_common || settings.dock_search)
-                    && *state.display_mode.lock().unwrap() != DisplayMode::Hidden
+                settings.dock_common && *state.display_mode.lock().unwrap() != DisplayMode::Hidden
             });
             let Some(target) = target else {
                 if IsWindowVisible(bar).as_bool() {
@@ -2225,17 +2311,26 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn search_navigation_preserves_windows_ctrl_and_alt_meaning() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT};
+        for (key, expected) in [("Q", MOD_ALT), ("Ctrl+Shift+F2", MOD_CONTROL | MOD_SHIFT)] {
+            let binding = shanyu_team_model::search_shortcut::parse(key).unwrap();
+            assert_eq!(platform::hotkey_modifiers(binding.modifiers), expected);
+        }
+    }
     #[test]
     fn management_windows_suspend_shortcuts_until_the_last_window_closes() {
         let windows = ManagementWindows::default();
         assert!(!windows.is_open());
         for handle in [
-            &windows.settings,
             &windows.teams,
             &windows.users,
             &windows.company,
             &windows.common_menu,
             &windows.search_history_confirm,
+            &windows.quick_search,
         ] {
             handle.store(1, Ordering::Release);
             assert!(windows.is_open());
@@ -2249,10 +2344,10 @@ mod tests {
         assert!(!windows.is_open());
     }
     #[test]
-    fn settings_allows_edge_hide_but_keeps_shortcuts_suspended() {
+    fn settings_does_not_suspend_other_windows_but_management_operations_still_do() {
         let windows = ManagementWindows::default();
         windows.settings.store(1, Ordering::Release);
-        assert!(windows.is_open());
+        assert!(!windows.is_open());
         assert!(!windows.blocks_edge_hide());
         for handle in [
             &windows.teams,
@@ -2260,6 +2355,7 @@ mod tests {
             &windows.company,
             &windows.common_menu,
             &windows.search_history_confirm,
+            &windows.quick_search,
         ] {
             handle.store(2, Ordering::Release);
             assert!(windows.blocks_edge_hide());

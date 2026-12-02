@@ -1,0 +1,26 @@
+/* 紧凑搜索浮窗复用现有行与控件材料；结果区独立滚动，不挤出搜索与取消入口。 */
+.quick-search-window { height: 100%; display: flex; flex-direction: column; background: var(--theme-surface); border: 1px solid var(--theme-line); overflow: hidden; }
+.quick-search-bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--theme-line); flex-shrink: 0; }
+.quick-search-bar > input { flex: 1; min-width: 0; }
+.quick-search-results { flex: 1; min-height: 0; overflow: auto; }
+.quick-search-content { display: flow-root; }
+.quick-search-empty { margin: 0; padding: 12px 8px; color: var(--theme-muted); }
+.quick-search-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; padding: 4px 8px; border-top: 1px solid var(--theme-line); color: var(--theme-muted); font-size: var(--font-caption); flex-shrink: 0; }
+
+.quick-search-results[hidden], .quick-search-footer[hidden] { display: none; }
+.quick-search-window:not(.is-expanded) .quick-search-bar { border-bottom-color: transparent; }
+/* 只在空态与展开态之间淡入；改词、键盘选择和发送不重新播放，也不等待动画。 */
+.quick-search-window.is-expanded .quick-search-content { animation: quick-search-reveal 100ms ease-out; }
+@keyframes quick-search-reveal { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) { .quick-search-window.is-expanded .quick-search-content { animation: none; } }
+
+.quick-search-history { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; padding: 2px 8px 6px; background: var(--theme-panel); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.quick-search-history[hidden] { display: none; }
+.quick-search-history .ui-button { flex: 0 0 auto; min-width: 0; max-width: min(220px, 85%); height: 24px; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--font-small); }
+.quick-search-history [aria-selected="true"] { background: var(--theme-selection); border-color: var(--theme-accent); color: var(--theme-text); }
+
+.quick-search-history .ui-button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* 紧凑浮窗的错误参与高度测量，避免48 DIP空态裁掉原有固定定位提示。 */
+.quick-search-notice { flex: 0 0 auto; min-height: 0; }
+.quick-search-notice .feedback { position: static; transform: none; width: auto; max-width: 100%; max-height: 120px; }

@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getVersion } from '@tauri-apps/api/app';
 import { call, openWindow } from './api';
 import { Button, FormDialog, HelpPopover } from './ui';
+import { SettingInput, useSettingsCommit, useSettingsPreparation } from './settingsAutosave';
 
 export interface UpdateConfig { automatic: boolean; route: 'default' | 'backup' | 'custom' | 'direct'; customProxy: string; storeUrl?: string }
 export interface UpdateStatus {
@@ -29,13 +30,59 @@ function useUpdateStatus() {
   return { status, accept, error, setError };
 }
 
-/** 配置仅在明确保存时写入本机；检查、下载和安装由 Rust 持有，窗口切换不会重启任务。 */
+/** 配置自动保存，检查、下载和安装仍由用户明确触发；未填完的自定义线路只保留草稿。 */
 export function UpdateSettings() {
   const { status, accept, error, setError } = useUpdateStatus();
   const [draft, setDraft] = useState<UpdateConfig | null>(null);
+  const candidate = useRef<UpdateConfig | null>(null), configVersion = useRef(0), failedVersion = useRef(-1);
+  const saves = useRef(Promise.resolve(true)), savedConfig = useRef<UpdateConfig | null>(null), alive = useRef(true);
+  const prepare = useSettingsPreparation();
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const [pending, setPending] = useState(false); const submitting = useRef(false);
   const [confirm, setConfirm] = useState(false); const [later, setLater] = useState(false);
   const config = draft ?? status?.config;
+  if (!candidate.current && status) savedConfig.current = status.config;
+  function validation(value: UpdateConfig) {
+    try {
+      const store = value.storeUrl?.trim();
+      if (store) { const url = new URL(store); if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return '工具商店请填写不含账号、密码和参数的 HTTP 或 HTTPS 地址。'; }
+      if (value.route === 'custom' && !value.customProxy.trim()) return '请填写自定义代理地址。';
+      if (value.customProxy.trim()) { const url = new URL(value.customProxy.trim()); if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return '代理地址请使用不含账号、密码和参数的 HTTPS 地址。'; }
+      return '';
+    } catch { return '地址尚未填写完整，请检查后重试。'; }
+  }
+  function saveConfig() {
+    const version = configVersion.current;
+    saves.current = saves.current.then(async () => {
+      if (!alive.current) return false;
+      if (!candidate.current || version !== configVersion.current) return true;
+      const message = validation(candidate.current);
+      if (message) { setError(message); return false; }
+      if (failedVersion.current === version) return false;
+      const value = candidate.current;
+      try {
+        const next = await call<UpdateStatus>('save_update_config', { config: value });
+        if (!alive.current) return false;
+        accept(next); savedConfig.current = next.config;
+        if (version === configVersion.current) { candidate.current = null; setDraft(null); setError(''); }
+        return true;
+      } catch (e) { if (alive.current && version === configVersion.current) { failedVersion.current = version; setError(String(e)); } return false; }
+    });
+    return saves.current;
+  }
+  function mark(patch: Partial<UpdateConfig>) {
+    if (!config) return Promise.resolve(false);
+    candidate.current = { ...(candidate.current ?? savedConfig.current ?? config), ...patch };
+    ++configVersion.current; failedVersion.current = -1; setDraft(candidate.current); setError('');
+    return Promise.resolve(true);
+  }
+  function edit(patch: Partial<UpdateConfig>) { void mark(patch); return saveConfig(); }
+  async function flushConfig() {
+    const ok = await saveConfig();
+    if (!ok) document.querySelector<HTMLInputElement>('.update-config input[type="url"]:not(:disabled)')?.focus();
+    return ok;
+  }
+  useSettingsCommit(flushConfig, true);
   const busy = pending || ['checking', 'downloading', 'installing'].includes(status?.phase || '');
   async function run(action: () => Promise<void>) {
     if (submitting.current) return; submitting.current = true; setPending(true); setError('');
@@ -43,19 +90,19 @@ export function UpdateSettings() {
   }
   const check = () => run(async () => {
     if (!config) return;
-    if (draft) { accept(await call<UpdateStatus>('save_update_config', { config })); setDraft(null); }
+    if (!await prepare() || !await flushConfig()) return;
     setLater(false); accept(await call<UpdateStatus>('check_update'));
   });
   return <section className="setting-block update-settings" aria-label="软件更新">
     <h2 className="settings-heading">软件更新<HelpPopover name="下载说明"><p>公共代理暂时不可用时，可更换线路或直连重试。</p></HelpPopover></h2>
     {config && <fieldset disabled={busy} className="update-config">
-      <label><input type="checkbox" checked={config.automatic} onChange={e => setDraft({ ...config, automatic: e.target.checked })} />自动检查更新，手动下载安装</label>
-      <label>工具商店<input type="url" aria-label="工具商店" value={config.storeUrl ?? ''} placeholder="http://192.168.101.104:9863" onChange={e => setDraft({ ...config, storeUrl: e.target.value })}/></label>
-      <label>下载线路<select aria-label="下载线路" value={config.route} onChange={e => setDraft({ ...config, route: e.target.value as UpdateConfig['route'] })}>
+      <label><input type="checkbox" checked={config.automatic} onChange={e => { void edit({ automatic: e.target.checked }); }} />自动检查更新，手动下载安装</label>
+      <label>工具商店<SettingInput type="url" label="工具商店" value={config.storeUrl ?? ''} placeholder="http://192.168.101.104:9863" onEdit={value => { void mark({ storeUrl: value }); }} save={value => edit({ storeUrl: value })}/></label>
+      <label>下载线路<select aria-label="下载线路" value={config.route} onChange={e => { void edit({ route: e.target.value as UpdateConfig['route'] }); }}>
         <option value="default">默认代理 · gh-proxy.com</option><option value="backup">备用代理 · ghfast.top</option><option value="custom">自定义代理</option><option value="direct">不使用 GitHub 代理</option>
       </select></label>
-      {config.route === 'custom' && <><label>代理地址<input type="url" aria-label="代理地址" value={config.customProxy} placeholder="https://代理地址/" onChange={e => setDraft({ ...config, customProxy: e.target.value })} /></label><p className="settings-hint">使用“代理地址／完整 GitHub URL”的 HTTPS 下载代理。</p></>}
-      <div className="setting-buttons"><Button onClick={() => void check()}>{status?.phase === 'checking' ? '检查中…' : draft ? '保存并检查' : '检查更新'}</Button>{config.route !== 'default' && <Button onClick={() => setDraft({ ...config, route: 'default' })}>恢复默认线路</Button>}</div>
+      {config.route === 'custom' && <><label>代理地址<SettingInput type="url" label="代理地址" value={config.customProxy} placeholder="https://代理地址/" onEdit={value => { void mark({ customProxy: value }); }} save={value => edit({ customProxy: value })} /></label><p className="settings-hint">使用“代理地址／完整 GitHub URL”的 HTTPS 下载代理。</p></>}
+      <div className="setting-buttons"><Button onClick={() => void check()}>{status?.phase === 'checking' ? '检查中…' : '检查更新'}</Button>{config.route !== 'default' && <Button onClick={() => { void edit({ route: 'default', customProxy: '' }); }}>恢复默认线路</Button>}</div>
     </fieldset>}
     {!status && !error && <p>正在读取更新设置…</p>}
     {status?.release && <><p><strong>新版本 v{status.release.version}</strong></p>{status.release.notes && <div className="update-notes">{status.release.notes}</div>}</>}

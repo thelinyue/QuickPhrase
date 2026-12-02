@@ -203,6 +203,9 @@ impl ShortcutMatcher {
         if self.consumed.contains(&event.key) {
             if !event.down {
                 self.consumed.remove(&event.key);
+                if self.submit_key == Some(event.key) {
+                    self.submit_key = None;
+                }
             }
             action.swallowed = true;
             return action;

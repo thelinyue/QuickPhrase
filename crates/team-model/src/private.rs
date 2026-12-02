@@ -136,6 +136,7 @@ pub const SETTINGS: &[&str] = &[
     "expand",
     "searchMode",
     "searchHotkey",
+    "quickSearchHotkey",
     "windowHotkey",
     "commonHotkey",
     "customHotkeys",
@@ -162,6 +163,7 @@ pub fn requires_confirmation(key: &str) -> bool {
             | "phraseDoubleClick"
             | "commonSingleClick"
             | "searchHotkey"
+            | "quickSearchHotkey"
             | "windowHotkey"
             | "commonHotkey"
             | "customHotkeys"
@@ -187,7 +189,10 @@ pub fn validate_setting(key: &str, value: &Value) -> bool {
             value.as_u64().is_some_and(|v| (31..=200).contains(&v))
         }
         "commonHeight" => value.as_u64().is_some_and(|v| (28..=300).contains(&v)),
-        "searchHotkey" | "windowHotkey" | "commonHotkey" => value
+        "searchHotkey" | "quickSearchHotkey" => value
+            .as_str()
+            .is_some_and(|s| s.is_empty() || crate::search_shortcut::parse(s).is_ok()),
+        "windowHotkey" | "commonHotkey" => value
             .as_str()
             .is_some_and(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric()),
         "sequenceBindings" => value.as_array().is_some_and(|v| {

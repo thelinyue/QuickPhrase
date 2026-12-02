@@ -96,6 +96,8 @@ pub struct Status {
     pub username: String,
     pub user: Option<wire::User>,
     pub teams: Vec<wire::Team>,
+    /// 缓存版本与服务端通知版本分开；快照落盘前后都能刷新搜索，重复授权通知不抖动。
+    pub team_content_versions: HashMap<String, u64>,
     pub team_sync_times: HashMap<String, u64>,
     pub offline: bool,
     pub private_sync: bool,
@@ -569,6 +571,21 @@ impl TeamClient {
                 username: active.connection.username.clone(),
                 user: Some(active.authorization.user.clone()),
                 teams: active.authorization.teams.clone(),
+                team_content_versions: inner
+                    .slots
+                    .iter()
+                    .filter_map(|(id, slot)| {
+                        slot.snapshot
+                            .as_ref()
+                            .filter(|snapshot| {
+                                active.authorization.teams.iter().any(|t| {
+                                    t.team_id == *id
+                                        && t.lifecycle_version == snapshot.lifecycle_version
+                                })
+                            })
+                            .map(|snapshot| (id.clone(), snapshot.version))
+                    })
+                    .collect(),
                 team_sync_times: inner
                     .slots
                     .iter()
@@ -594,6 +611,7 @@ impl TeamClient {
                 username: c.map(|v| v.username).unwrap_or_default(),
                 user: None,
                 teams: vec![],
+                team_content_versions: HashMap::new(),
                 team_sync_times: HashMap::new(),
                 offline: false,
                 private_sync: false,
@@ -2742,6 +2760,39 @@ mod tests {
             categories: vec![],
             phrases: vec![],
         }
+    }
+    #[test]
+    fn search_content_versions_track_cached_snapshots_instead_of_status_notifications() {
+        let (_dir, client, ctx) = setup();
+        assert!(client.status().team_content_versions.is_empty());
+        client.accept_snapshot(&ctx, snapshot(&ctx, 1)).unwrap();
+        let first = client.status().team_content_versions;
+        assert_eq!(first.get(&ctx.team), Some(&1));
+        {
+            let mut inner = client.inner.lock().unwrap();
+            inner
+                .slots
+                .get_mut(&ctx.team)
+                .unwrap()
+                .last_successful_sync_at = Some(123);
+        }
+        assert_eq!(client.status().team_content_versions, first);
+        client.accept_snapshot(&ctx, snapshot(&ctx, 2)).unwrap();
+        assert_eq!(
+            client.status().team_content_versions.get(&ctx.team),
+            Some(&2)
+        );
+        client
+            .inner
+            .lock()
+            .unwrap()
+            .active
+            .as_mut()
+            .unwrap()
+            .authorization
+            .teams[0]
+            .lifecycle_version += 1;
+        assert!(client.status().team_content_versions.is_empty());
     }
     #[test]
     fn routine_authorization_checks_do_not_override_the_private_sync_interval() {

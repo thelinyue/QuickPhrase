@@ -298,6 +298,7 @@ mod tests {
         }))
         .unwrap();
         let status = crate::team::Status {
+            team_content_versions: Default::default(),
             session_epoch: 1,
             server: "server".into(),
             username: "employee".into(),

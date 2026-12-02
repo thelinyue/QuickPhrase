@@ -1,19 +1,14 @@
-import { orderSearchResults, SearchResults } from './SearchResults';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { Menu } from '@tauri-apps/api/menu';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { LogicalPosition } from '@tauri-apps/api/dpi';
 import { listen } from '@tauri-apps/api/event';
 import { useCommonMenu } from './CommonMenu';
 import { call, closeWindow, openWindow, useTeams } from './api';
 import { Button, IconButton, Icon, Titlebar, useEnterSubmit } from './ui';
-import { PhraseRow } from './PhraseRow';
-import { SearchHistoryBar, useSearchHistory, type SearchUsage } from './SearchHistory';
-import { useMembers } from './useMembers';
 import { useNotices } from './notices';
 import { useDeliveryProgress } from './useDeliveryProgress';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
 import { useCloseGuard, useEditorEscape } from './close';
-import { searchHitKey, searchDeliveryKey, categoryLabel, type CommonPhrase, type DeliveryReport, type Library, type SearchHit, type TargetContext } from './types';
+import { categoryLabel, type CommonPhrase, type DeliveryReport, type Library, type TargetContext } from './types';
 
 /** 换行短语按真实布局导航：上下先找相邻行，再选择横向中心最近的项。 */
 export function commonNavigationIndex(rects: Pick<DOMRect, 'left' | 'top' | 'width'>[], index: number, key: string) {
@@ -93,11 +88,9 @@ export function CommonPhraseEditor({ library, id }: { library: Library; id: stri
   </form></section>;
 }
 
-/** 底部搜索和短语共用目标上下文与发送锁。内容高度变化通知 Rust，跟随时不激活聊天窗口。 */
+/** 常用短语底栏沿用目标上下文与发送锁；通知高度变化不激活目标窗口。 */
 export function CommonDockWindow({ library }: { library: Library }) {
   const { status: teamStatus } = useTeams();
-  const members = useMembers(teamStatus);
-  const enterSubmit = useEnterSubmit();
   const [busy, setBusy] = useState(false); const busyRef = useRef(false);
   const notices = useNotices(); const setMessage = notices.error;
   const deliveryProgress = useDeliveryProgress('common-dock');
@@ -111,67 +104,18 @@ export function CommonDockWindow({ library }: { library: Library }) {
   const showProgress = !showPending && !showDeliveryProblem && !!deliveryProgress.waiting && (!notices.current || notices.current.kind === 'success' || notices.current.kind === 'progress');
   const activeNotice = showPending ? { message: pendingDelivery.message, kind: pendingDelivery.status === 'interrupted' ? 'warning' : 'error', title: pendingDelivery.status === 'interrupted' ? '请先检查目标，操作已中断' : undefined } : showDeliveryProblem ? { message: pendingDeliveries.problem, kind: 'warning', title: '请先检查目标，投递结果暂不可用' } : showProgress ? undefined : notices.current;
   const [noticeExpanded, setNoticeExpanded] = useState(false); const noticeRef = useRef<HTMLDivElement>(null);
-  const history = useSearchHistory(library.libraryId, setMessage);
-  const [searchVersion, repeatSearch] = useState(0); const searchRef = useRef<HTMLInputElement>(null);
-  const searchUsage = (): SearchUsage | undefined => library.libraryId ? { query, libraryId: library.libraryId } : undefined;
   const content = useRef<HTMLElement>(null);
-  const [query, setQuery] = useState(''); const [storedResults, setResults] = useState<SearchHit[]>([]); const [index, setIndex] = useState(0); const [searching, setSearching] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
-  const [searchActive, setSearchActive] = useState(false);
-  const upperRef = useRef<HTMLDivElement>(null);
-  const commonRef = useRef<HTMLDivElement>(null); const resultMenuOpen = useRef(false);
-  const overlayOpen = searchActive && library.settings.dockSearch && !collapsed;
-  const composing = useRef(false); const [compositionVersion, endComposition] = useState(0); const menuRef = useRef<Menu | null>(null);
-  // 状态通知不等于内容更新；只比较内容与已有版本，成员同步时间变化不清空列表。
-  const searchScope = JSON.stringify([library.libraryId, teamStatus.server, teamStatus.user?.id, teamStatus.sessionEpoch, teamStatus.user?.mustChangePassword, teamStatus.memberPhraseSync, members?.subscription, teamStatus.teams.map(t => [t.teamId, t.membershipVersion, t.lifecycleVersion])]);
-  const teamContent = JSON.stringify(teamStatus.teams.map(t => [t.teamId, t.version]));
-  const searchStamp = useMemo(() => JSON.stringify([library.settings.searchMode, library.phrases, library.categories, library.files, members?.phrases, members?.categories, teamContent]), [library.settings.searchMode, library.phrases, library.categories, library.files, members?.phrases, members?.categories, teamContent]);
-  const [searchFailed, setSearchFailed] = useState(false);
-  const [searchSource, setSearchSource] = useState<{ query: string; scope: string; source: string; valid: boolean } | null>(null);
-  const searchPending = searching || composing.current || searchSource?.query !== query || searchSource.scope !== searchScope || searchSource.source !== searchStamp || !searchSource.valid;
-  const searchGuard = useRef({ query, scope: searchScope, source: searchStamp, pending: searchPending }); searchGuard.current = { query, scope: searchScope, source: searchStamp, pending: searchPending };
-  const results = searchSource?.query === query && searchSource.scope === searchScope ? storedResults.filter(hit => (!hit.teamId || teamStatus.teams.some(t => t.teamId === hit.teamId))) : [];
-  const searchSelection = useRef<SearchHit | undefined>(undefined); searchSelection.current = results[index];
   const [hiding, setHiding] = useState(false); const hidingRef = useRef(false);
-  const clearSearch = () => { setQuery(''); setResults([]); setIndex(0); setSearching(false); };
-  const chooseHistory = (value: string) => { composing.current = false; setQuery(value); setResults([]); setIndex(0); setSearching(true); repeatSearch(v => v + 1); searchRef.current?.focus(); };
-  const previousLibrary = useRef(library.libraryId);
-  useEffect(() => { if (previousLibrary.current !== library.libraryId) { previousLibrary.current = library.libraryId; clearSearch(); } }, [library.libraryId]);
-  useEffect(() => { if (!library.settings.dockSearch) { clearSearch(); setCollapsed(false); setSearchActive(false); } }, [library.settings.dockSearch]);
-  useEffect(() => {
-    const blur = () => { if (!resultMenuOpen.current) setSearchActive(false); };
-    // OS 切窗保留 DOM activeElement，再点原输入框时不一定重新触发 focusin。
-    const focus = () => { if (document.activeElement?.closest('.dock-search-upper,.dock-search-bar')) setSearchActive(true); };
-    window.addEventListener('blur', blur); window.addEventListener('focus', focus);
-    return () => { window.removeEventListener('blur', blur); window.removeEventListener('focus', focus); };
-  }, []);
-  useEffect(() => () => { void menuRef.current?.close().catch(() => {}); }, []);
-  useEffect(() => {
-    if (collapsed || !library.settings.dockSearch || !query.trim() || composing.current) { if (!query.trim()) setResults([]); return; }
-    let active = true; setSearching(true); setSearchFailed(false);
-    const timer = setTimeout(() => { void call<SearchHit[]>('search_scoped_content', { query, scope: 'all' }).then(hits => {
-      const found = orderSearchResults(hits);
-      if (!active) return;
-      const selected = searchSelection.current;
-      setIndex(Math.max(0, found.findIndex(hit => !!selected && searchHitKey(hit) === searchHitKey(selected))));
-      setResults(previous => JSON.stringify(previous) === JSON.stringify(found) ? previous : found);
-      setSearchSource({ query, scope: searchScope, source: searchStamp, valid: true }); setSearching(false);
-    }).catch(e => { if (active) { setSearchSource(previous => previous ? { ...previous, valid: false } : null); setMessage(String(e)); setSearching(false); setSearchFailed(true); } }); }, 100);
-    return () => { active = false; clearTimeout(timer); };
-  }, [query, searchScope, searchStamp, library.settings.dockSearch, compositionVersion, searchVersion, collapsed]);
-  const memberIds = JSON.stringify(results.filter(h => h.phrase?.contentRef?.source === 'member').map(h => h.id));
-  useEffect(() => { const ids = JSON.parse(memberIds) as string[]; if (ids.length && !teamStatus.offline) void call('download_member_materials', { ids, attachments: false }).catch(() => {}); }, [memberIds, teamStatus.offline]);
   useLayoutEffect(() => {
     const element = content.current?.querySelector('.common-dock-content'); if (!element) return;
-    // 两层占同一个网格：只把浮层超出短语的部分报告为向上展开量，搜索输入的屏幕坐标不变。
+    // 只有投递通知向上展开，常用短语仍固定在目标底部。
     const measure = () => {
       const height = Math.max(28, Math.min(420, Math.ceil(element.getBoundingClientRect().height)));
-      const overlayHeight = Math.max(0, (upperRef.current?.getBoundingClientRect().height || 0) - (commonRef.current?.getBoundingClientRect().height || 0));
-      const aboveHeight = Math.max(0, Math.min(height - 28, Math.ceil(overlayHeight + (noticeRef.current?.getBoundingClientRect().height || 0))));
+      const aboveHeight = Math.max(0, Math.min(height - 28, Math.ceil(noticeRef.current?.getBoundingClientRect().height || 0)));
       void call('set_common_dock_height', { height, aboveHeight }).catch(e => setMessage(String(e)));
     };
     const observer = new ResizeObserver(measure);
-    observer.observe(element); if (upperRef.current) observer.observe(upperRef.current); if (commonRef.current) observer.observe(commonRef.current);
+    observer.observe(element);
     measure();
     return () => observer.disconnect();
   }, []);
@@ -181,80 +125,39 @@ export function CommonDockWindow({ library }: { library: Library }) {
   }, []);
   useEffect(() => {
     let disposed = false; let off: (() => void) | undefined;
-    void listen<string>('ui-action', e => { if (e.payload === 'common') { setSearchActive(false); (content.current?.querySelector<HTMLElement>('[data-common][aria-selected="true"]') || content.current?.querySelector<HTMLElement>('[data-common],.add-common'))?.focus(); } }).then(un => { if (disposed) un(); else off = un; });
+    void listen<string>('ui-action', e => { if (e.payload === 'common') { (content.current?.querySelector<HTMLElement>('[data-common][aria-selected="true"]') || content.current?.querySelector<HTMLElement>('[data-common],.add-common'))?.focus(); } }).then(un => { if (disposed) un(); else off = un; });
     return () => { disposed = true; off?.(); };
   }, []);
   useEffect(() => { setNoticeExpanded(false); }, [pendingDelivery?.id, pendingDeliveries.problem, notices.current?.id]);
-  async function deliver(id: string, mode: 'insert' | 'send', kind = 'common', triggerKey?: number, usage?: SearchUsage) {
-    if (kind !== 'common' && (searchGuard.current.pending || searchGuard.current.query !== query || searchGuard.current.scope !== searchScope || searchGuard.current.source !== searchStamp)) return;
+  async function deliver(id: string, mode: 'insert' | 'send', triggerKey?: number) {
     if (busyRef.current) return; busyRef.current = true; setBusy(true); const scope = noticeScopeRef.current;
     try {
       const target = await call<TargetContext | null>('get_target');
       if (!target) throw new Error('请先聚焦目标输入区，再使用话术。');
-      const report = await call<DeliveryReport>('deliver_content', { id, kind, mode, target, ...(triggerKey ? { triggerKey } : {}) });
+      const report = await call<DeliveryReport>('deliver_content', { id, kind: 'common', mode, target, ...(triggerKey ? { triggerKey } : {}) });
       if (scope !== noticeScopeRef.current) return;
       if (report.noticeStored) void pendingDeliveries.refresh();
-      if (report.status === 'submitted' && library.settings.exitSearch) clearSearch();
       if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '请先检查目标，操作已中断');
       else if (!report.noticeStored && report.status !== 'submitted') setMessage(report.error || '操作已停止');
-      if (report.status === 'submitted' && usage) await history.record(usage);
     } catch (e) { if (scope === noticeScopeRef.current) setMessage(String(e)); } finally { busyRef.current = false; setBusy(false); }
-  }
-  async function resultMenu(e: MouseEvent, hit: SearchHit) {
-    e.preventDefault(); e.stopPropagation();
-    if (searchGuard.current.pending) return;
-    const usage = searchUsage();
-    await menuRef.current?.close();
-    const menu = await Menu.new({ items: [{ text: '添加到输入区', enabled: !busy, action: () => void deliver(searchDeliveryKey(hit), 'insert', hit.kind, undefined, usage) }, { text: '直接发送', enabled: !busy, action: () => void deliver(searchDeliveryKey(hit), 'send', hit.kind, undefined, usage) }, ...(hit.phrase?.contentRef?.source === 'member' ? [{ text: '下载全部素材', enabled: !busy && !teamStatus.offline, action: () => { void call('download_member_materials', { ids: [searchDeliveryKey(hit)], attachments: true }).catch(e => setMessage(String(e))); } }] : [])] }); menuRef.current = menu;
-    resultMenuOpen.current = true;
-    try { await menu.popup(new LogicalPosition(e.clientX, e.clientY)); }
-    finally { resultMenuOpen.current = false; if (!document.hasFocus()) setSearchActive(false); }
   }
   async function hideCommon() {
     if (hidingRef.current) return; hidingRef.current = true; setHiding(true);
     try {
-      // 关闭整条短语区域并同步设置；没有底部搜索时，原生跟随服务同时隐藏整个窗口。
+      // 关闭整条短语区域并同步设置，原生跟随服务同时隐藏整个窗口。
       // 恢复入口使用界面设置中的“显示底部吸附常用短语”，不留下空横条或新增按钮。
       await call('patch_settings', { patch: { dockCommon: false } });
     } catch (e) { setMessage(String(e)); } finally { hidingRef.current = false; setHiding(false); }
   }
-  function toggleSearch() {
-    composing.current = false;
-    if (collapsed) { setResults([]); setIndex(0); setSearching(!!query.trim()); }
-    setCollapsed(value => !value);
-    setSearchActive(collapsed);
-    if (collapsed) requestAnimationFrame(() => searchRef.current?.focus());
-  }
-  return <section className="client-window common-dock" ref={content} onContextMenu={e => e.preventDefault()} onFocusCapture={e => {
-    setSearchActive(!!(e.target as Element).closest('.dock-search-upper,.dock-search-bar'));
-  }} onBlurCapture={e => {
-    if (e.relatedTarget && !(e.relatedTarget as Element).closest('.dock-search-upper,.dock-search-bar')) setSearchActive(false);
-  }} onPointerDownCapture={e => {
-    const target = e.target as Element;
-    if (!target.closest('.dock-search-upper,.dock-search-bar')) setSearchActive(false);
-    else { setSearchActive(!collapsed); if (!target.closest('button,input,[tabindex]')) e.preventDefault(); }
-  }}><div className="common-dock-content">
+  return <section className="client-window common-dock" ref={content} onContextMenu={e => e.preventDefault()}><div className="common-dock-content">
     {activeNotice && <div className={`dock-notice dock-notice-${activeNotice.kind}`} ref={noticeRef}>
       <div className="dock-notice-row" role="alert" title={activeNotice.message}><span className="dock-notice-mark" aria-hidden="true">!</span><span className="dock-notice-summary">{activeNotice.title || (noticeExpanded ? '提示详情' : activeNotice.message)}</span>{activeNotice.title && <span className="visually-hidden">{activeNotice.message}</span>}{pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0) > 1 && <small>{pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0)} 条</small>}<Button variant="ghost" type="button" aria-expanded={noticeExpanded} onClick={() => setNoticeExpanded(value => !value)}>{noticeExpanded ? '收起' : '查看'}</Button><IconButton type="button" aria-label="关闭提示" title="关闭提示" onClick={() => showPending ? void pendingDeliveries.dismiss(pendingDelivery!.id).catch(e => setMessage(String(e))) : showDeliveryProblem ? pendingDeliveries.dismissProblem() : notices.current && notices.dismiss(notices.current.id)}>×</IconButton></div>
       {noticeExpanded && <div className="dock-notice-detail">{activeNotice.message}</div>}
     </div>}
     {!activeNotice && deliveryProgress.waiting && <div className="dock-notice dock-notice-progress" ref={noticeRef}><div className="dock-notice-row" role="status"><span className="dock-notice-summary">正在等待剪贴板释放…</span><Button variant="ghost" type="button" onClick={() => void call('cancel_delivery', { operationId: deliveryProgress.waiting!.operation }).catch(e => setMessage(String(e)))}>停止</Button></div></div>}
-    <div className="dock-common-slot" ref={commonRef}>
-      {library.settings.dockCommon && <CommonPhraseBar library={library} compact busy={busy || hiding} onDeliver={(id, mode, triggerKey) => { setSearchActive(false); void deliver(id, mode, 'common', triggerKey); }} onError={setMessage} onHide={() => void hideCommon()} />}
+    <div className="dock-common-slot">
+      {library.settings.dockCommon && <CommonPhraseBar library={library} compact busy={busy || hiding} onDeliver={(id, mode, triggerKey) => { void deliver(id, mode, triggerKey); }} onError={setMessage} onHide={() => void hideCommon()} />}
     </div>
-    <div className="dock-search-upper" ref={upperRef} id="dock-search-panel" hidden={!overlayOpen}>
-    {overlayOpen && query.trim() && <section className="dock-result-panel" aria-label="搜索结果">
-      <header><span>搜索结果</span><IconButton aria-label="关闭底部搜索结果" onClick={() => { clearSearch(); searchRef.current?.focus(); }}>×</IconButton></header>
-      <div className="dock-search-results" id="dock-search-results" role="listbox" aria-label="底部搜索结果" aria-busy={searchPending && !searchFailed}>{results.length ? <SearchResults results={results} renderRow={(hit, i) => <PhraseRow key={searchHitKey(hit)} phrase={hit.phrase || undefined} file={hit.file || undefined} index={i} settings={library.settings} selected={i === index} query={query} busy={busy || searchPending} onSelect={() => setIndex(i)} onDeliver={(mode, triggerKey) => void deliver(searchDeliveryKey(hit), mode, hit.kind, triggerKey, searchUsage())} onContext={e => void resultMenu(e, hit).catch(e => setMessage(String(e)))} />} /> : <div className="no-results">{searchFailed ? '搜索失败，请重新输入关键词' : searchPending ? '正在搜索…' : '没有找到匹配的内容'}</div>}</div>
-    </section>}
-    {overlayOpen && !query.trim() && <SearchHistoryBar label="历史搜索" items={history.items} clearing={history.clearing} onSelect={chooseHistory} onClear={() => void history.clear()} />}
-    </div>
-    {library.settings.dockSearch && <div className="search-bar dock-search-bar"><IconButton className="dock-search-toggle" aria-label={collapsed ? '展开底部搜索' : '收起底部搜索'} title={collapsed ? '展开底部搜索' : '收起底部搜索'} aria-expanded={!collapsed} aria-controls="dock-search-panel" onClick={toggleSearch}><Icon name={collapsed ? 'eye-off' : 'eye'} /></IconButton>{!collapsed && <><Icon name="search" /><input ref={searchRef} data-shortcut-search aria-label="底部搜索话术、文件" placeholder="搜索话术、文件" value={query} onChange={e => { setSearchActive(true); setQuery(e.target.value); setIndex(0); setSearching(!!e.target.value.trim()); }} onCompositionStart={() => { composing.current = true; setSearching(true); }} onCompositionEnd={e => { composing.current = false; setQuery(e.currentTarget.value); endComposition(v => v + 1); }} onKeyDown={e => {
-      if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setIndex(i => Math.max(0, Math.min(results.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))); requestAnimationFrame(() => document.querySelector('.dock-search-results .selected')?.scrollIntoView({ block: 'nearest' })); }
-      if (e.key === 'Enter' && query.trim() && !searchPending && results[index] && enterSubmit()) { e.preventDefault(); const hit = results[index]; void deliver(searchDeliveryKey(hit), 'insert', hit.kind, 13, searchUsage()); }
-      if (e.key === 'Escape') { e.preventDefault(); clearSearch(); setSearchActive(false); }
-    }} />{query && <IconButton className="dock-search-clear" aria-label="清空底部搜索" onClick={() => { clearSearch(); searchRef.current?.focus(); }}>×</IconButton>}</>}</div>}
     </div>
   </section>;
 }

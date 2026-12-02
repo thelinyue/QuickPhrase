@@ -443,7 +443,21 @@ pub fn project_in(
             }
         }
     }
-    let mut settings: Settings = serde_json::from_value(settings).map_err(db_error)?;
+    if confirm_settings
+        && !records.contains_key(&(wire::Kind::Setting, "quickSearchHotkey".into()))
+        && settings
+            .get("searchHotkey")
+            .and_then(|v| v.as_str())
+            .is_some_and(|v| {
+                shanyu_team_model::search_shortcut::parse(v).is_ok_and(|key| key.contextual())
+            })
+    {
+        settings
+            .as_object_mut()
+            .unwrap()
+            .remove("quickSearchHotkey");
+    }
+    let mut settings = crate::model::migrate_search_settings(settings)?;
     if let Err(error) = settings.validate() {
         if confirm_settings {
             return Err(error);

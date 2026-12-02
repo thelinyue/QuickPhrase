@@ -43,6 +43,15 @@ describe('最小化悬浮窗设置', () => {
 
 describe('常用设置贴边隐藏与发送间隔', () => {
   const settings = { ...library.settings, edgeAutoHide: true, edgeRevealDelay: 500 as const, interval: 500 };
+  it('切换栏目先提交有效输入，无效输入则留页并聚焦；原生关闭也不能绕过校验', async () => {
+    render(<SettingsWindow library={{ ...library, settings }} initialTab="常用设置" />);
+    const input = screen.getByRole('spinbutton', { name: '自定义分段间隔' });
+    fireEvent.change(input, { target: { value: '-1' } }); fireEvent.click(screen.getByRole('button', { name: '快捷键' }));
+    await screen.findByText('自定义分段间隔应为0—10000的整数。'); expect(document.activeElement).toBe(input);
+    await act(async () => closingWindow.handler!({ preventDefault: vi.fn() })); expect(closingWindow.close).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '321' } }); fireEvent.click(screen.getByRole('button', { name: '快捷键' }));
+    await screen.findByLabelText('主窗口搜索快捷键'); expect(savedSettings.interval).toBe(321);
+  });
   it('贴边说明紧邻标签，默认开启互斥等待选项，关闭后保留等待值', async () => {
     render(<SettingsWindow library={{ ...library, settings }} initialTab="常用设置" />);
     const help = screen.getByRole('button', { name: '贴边隐藏说明' });
@@ -241,10 +250,10 @@ describe('十项序号与快捷键设置', () => {
   const shortcuts = () => ({ ...library, settings: { ...library.settings, searchHotkey: 'Q', windowHotkey: 'W', commonHotkey: 'E', sequenceHotkeys: false, sequenceDirectSend: false, sequenceBindings: Array.from({ length: 10 }, (_, i) => `Ctrl+${(i+1)%10}`), customHotkeys: true, globalPhraseHotkeys: false } });
   it('原生关闭先提交仍在聚焦的自动保存输入，不因 Alt+F4 跳过 blur 而丢失修改', async () => {
     render(<SettingsWindow library={shortcuts()} initialTab="快捷键" />);
-    const input = screen.getByLabelText('定位到搜索快捷键'); input.focus(); fireEvent.change(input, { target: { value: 'R' } });
+    const input = screen.getByLabelText('显示／隐藏侧栏快捷键'); input.focus(); fireEvent.change(input, { target: { value: 'R' } });
     expect(vi.mocked(call).mock.calls.some(([command]) => command === 'patch_settings')).toBe(false);
     await act(async () => closingWindow.handler!({ preventDefault: vi.fn() }));
-    expect(savedSettings.searchHotkey).toBe('R'); expect(closingWindow.close).toHaveBeenCalledOnce();
+    expect(savedSettings.windowHotkey).toBe('R'); expect(closingWindow.close).toHaveBeenCalledOnce();
   });
   it.each([false, true])('连续修改后关闭会等待全部保存，失败留窗（失败=%s）', async fail => {
     let finish!: () => void;
@@ -273,7 +282,7 @@ describe('十项序号与快捷键设置', () => {
     render(<SettingsWindow library={shortcuts()} initialTab="快捷键" />);
     expect((screen.getByRole('checkbox', { name: '开启序号快捷键' }) as HTMLInputElement).checked).toBe(false);
     for (let i=0;i<10;i++) expect((screen.getByLabelText(`发送序号${i+1}`) as HTMLInputElement).value).toBe(`Ctrl+${(i+1)%10}`);
-    fireEvent.click(screen.getByRole('button',{name:'关闭序号10快捷键'}));
+    fireEvent.click(screen.getByRole('button',{name:'清除序号10快捷键'}));
     await waitFor(()=>expect((screen.getByLabelText('发送序号10') as HTMLInputElement).value).toBe(''));
     fireEvent.keyDown(screen.getByLabelText('发送序号10'),{key:'F10',code:'F10',ctrlKey:true,shiftKey:true});
     await waitFor(()=>expect((screen.getByLabelText('发送序号10') as HTMLInputElement).value).toBe('Ctrl+Shift+F10'));
@@ -287,8 +296,8 @@ describe('十项序号与快捷键设置', () => {
     await screen.findByRole('alert'); await waitFor(()=>expect((screen.getByLabelText('发送序号1') as HTMLInputElement).value).toBe('Ctrl+2'));
     fireEvent.click(screen.getByRole('checkbox',{name:'开启序号快捷键'})); await waitFor(()=>expect((screen.getByRole('checkbox',{name:'开启序号快捷键'}) as HTMLInputElement).disabled).toBe(false));
     expect((screen.getByRole('checkbox',{name:'开启序号快捷键'}) as HTMLInputElement).checked).toBe(false);
-    const alt=screen.getByLabelText('定位到搜索快捷键'); fireEvent.change(alt,{target:{value:'W'}});fireEvent.blur(alt);
-    await waitFor(()=>expect((alt as HTMLInputElement).value).toBe('W'));
+    const alt=screen.getByLabelText('主窗口搜索快捷键'); fireEvent.keyDown(alt,{key:'w',code:'KeyW',altKey:true});
+    await waitFor(()=>expect((alt as HTMLInputElement).value).toBe('Alt+W'));
   });
   it('拒绝裸键，生效范围保留全局开关且不提供视频入口', async () => {
     render(<SettingsWindow library={shortcuts()} initialTab="快捷键" />);
@@ -386,9 +395,9 @@ it('切换个人库清除上个库的失败输入草稿', async () => {
   const initial = { ...library, libraryId: 'a', settings: { ...library.settings, searchHotkey: 'Q' } };
   const view = render(<SettingsWindow library={initial} initialTab="快捷键" />);
   vi.mocked(call).mockRejectedValue(new Error('保存失败，请修改后重试。'));
-  const input = screen.getByLabelText('定位到搜索快捷键');
-  fireEvent.change(input, { target: { value: 'W' } }); fireEvent.blur(input);
-  await screen.findByRole('alert'); expect((input as HTMLInputElement).value).toBe('W');
+  const input = screen.getByLabelText('主窗口搜索快捷键');
+  fireEvent.keyDown(input, { key: 'w', code: 'KeyW', altKey: true });
+  await screen.findByRole('alert'); expect((input as HTMLInputElement).value).toBe('Alt+W');
   view.rerender(<SettingsWindow library={{ ...initial, libraryId: 'b', settings: { ...initial.settings, searchHotkey: 'E' } }} initialTab="快捷键" />);
-  await waitFor(() => expect((screen.getByLabelText('定位到搜索快捷键') as HTMLInputElement).value).toBe('E'));
+  await waitFor(() => expect((screen.getByLabelText('主窗口搜索快捷键') as HTMLInputElement).value).toBe('Alt+E'));
 });

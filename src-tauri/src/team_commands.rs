@@ -340,7 +340,7 @@ pub async fn backup_team_server(state: State<'_, AppState>, path: String) -> Res
     state.teams.backup(std::path::Path::new(&path)).await
 }
 
-/// 主窗口和底部搜索共用授权缓存，文件筛选包含本地与云端关联，不逐词请求云端目录。
+/// 主窗口和快捷搜索共用授权缓存，话术查询不读取独立文件库，不逐词请求云端目录。
 /// 数据读取与按需拼音转换在工作线程执行，不阻塞 Windows 窗口消息。
 #[tauri::command(async)]
 pub fn search_scoped_content(
@@ -357,20 +357,20 @@ pub fn search_scoped_content(
         let hits = if scope == "team" {
             vec![]
         } else {
-            store.search_matching(&query)?.into_iter().filter(|h|h.kind=="phrase"&&(scope=="all"||scope=="private")).map(|h|{let content_key=crate::private_local::content_key(&store,"phrase",&h.id).ok();
+            store.search_phrases_matching(&query)?.into_iter().filter(|_|scope=="all"||scope=="private"||scope=="phrases").map(|h|{let content_key=crate::private_local::content_key(&store,"phrase",&h.id).ok();
 let mut phrase = serde_json::to_value(&h.phrase).unwrap_or_default();
 phrase["contentRef"] = serde_json::json!({"source":"private","libraryId":crate::private_local::identity(&store).ok(),"id":h.id,"revision":crate::private_local::revision(&store,"phrase",&h.id).unwrap_or(0)});
 serde_json::json!({"id":h.id,"kind":h.kind,"phrase":phrase,"file":h.file,"privateKey":content_key,"sourceLabel":"个人话术"})}).collect::<Vec<_>>()
         };
         (query, hits)
     };
-    if scope == "all" || scope == "private" {
+    if scope == "all" || scope == "private" || scope == "phrases" {
         hits.extend(state.teams.search_member(&query));
     }
     if scope == "all" || scope == "file" {
         hits.extend(crate::linked_files::cached_view(&state)?.into_iter().filter(|file| query.matches(&file.name)).map(|file| serde_json::json!({"id":file.id,"kind":"file","phrase":null,"sourceLabel":if file.cloud.is_some() {"云文件"} else {"本地文件"},"file":file})));
     }
-    if scope == "all" || scope == "team" {
+    if scope == "all" || scope == "team" || scope == "phrases" {
         hits.extend(state.teams.search(
             &query,
             if scope == "team" {

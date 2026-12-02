@@ -602,3 +602,4 @@ mod team_tests {
         assert_eq!(serde_json::to_value(&team).unwrap()["memberCount"], 0);
     }
 }
+pub mod search_shortcut;

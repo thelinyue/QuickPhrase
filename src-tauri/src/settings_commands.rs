@@ -57,6 +57,8 @@ pub struct SettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search_hotkey: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick_search_hotkey: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub window_hotkey: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub common_hotkey: Option<String>,
@@ -78,8 +80,6 @@ pub struct SettingsPatch {
     pub phrase_double_click: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub common_single_click: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dock_search: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub free_resize: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,6 +146,7 @@ pub fn patch_settings(
         });
     }
     let shortcut_changed = next.search_hotkey != old.search_hotkey
+        || next.quick_search_hotkey != old.quick_search_hotkey
         || next.window_hotkey != old.window_hotkey
         || next.common_hotkey != old.common_hotkey
         || next.sequence_bindings != old.sequence_bindings

@@ -159,6 +159,7 @@ pub struct Settings {
     pub dock_side: String,
     pub search_mode: String,
     pub search_hotkey: String,
+    pub quick_search_hotkey: String,
     pub window_hotkey: String,
     pub common_hotkey: String,
     pub custom_hotkeys: bool,
@@ -174,7 +175,6 @@ pub struct Settings {
     pub phrase_double_click: String,
     /// 仅兼容旧设置、备份和同步协议，不再控制交互或作为待应用偏好显示。
     pub common_single_click: String,
-    pub dock_search: bool,
     pub free_resize: bool,
     pub remember_dock: bool,
     pub theme: String,
@@ -215,6 +215,7 @@ impl Default for Settings {
             dock_side: "right".into(),
             search_mode: "fuzzy".into(),
             search_hotkey: "Q".into(),
+            quick_search_hotkey: "Slash".into(),
             window_hotkey: "W".into(),
             common_hotkey: "E".into(),
             custom_hotkeys: true,
@@ -226,7 +227,6 @@ impl Default for Settings {
             category_height: 31,
             phrase_double_click: "insert".into(),
             common_single_click: "insert".into(),
-            dock_search: false,
             free_resize: true,
             remember_dock: true,
             theme: "default".into(),
@@ -292,19 +292,26 @@ impl Settings {
         if !self.show_title && !self.show_preview {
             return Err("话术列表至少显示标题或内容。".into());
         }
-        let keys = [
-            &self.search_hotkey,
-            &self.window_hotkey,
-            &self.common_hotkey,
-        ];
+        let keys = [&self.window_hotkey, &self.common_hotkey];
         if keys
             .iter()
             .any(|k| k.len() != 1 || !k.as_bytes()[0].is_ascii_alphanumeric())
             || keys[0].eq_ignore_ascii_case(keys[1])
-            || keys[0].eq_ignore_ascii_case(keys[2])
-            || keys[1].eq_ignore_ascii_case(keys[2])
         {
-            return Err("全局快捷键必须使用不同的单个英文字母或数字。".into());
+            return Err("侧栏和常用短语快捷键必须使用不同的单个英文字母或数字。".into());
+        }
+        if !self.search_hotkey.is_empty()
+            && shanyu_team_model::search_shortcut::parse(&self.search_hotkey)?.contextual()
+        {
+            return Err("主窗口搜索请使用 F 键或 Ctrl／Alt／Win 组合键。".into());
+        }
+        let navigation = self.navigation_shortcuts()?;
+        if navigation
+            .iter()
+            .enumerate()
+            .any(|(i, key)| navigation[..i].contains(key))
+        {
+            return Err("搜索快捷键与其他导航快捷键重复，请更换。".into());
         }
         let mut sequence = Vec::new();
         for (index, value) in self.sequence_bindings.iter().enumerate() {
@@ -321,13 +328,12 @@ impl Settings {
             {
                 return Err(format!("序号{}的快捷键与其他序号重复，请更换。", index + 1));
             }
-            if shortcut.modifiers == 2
-                && keys
-                    .iter()
-                    .any(|k| k.as_bytes()[0].to_ascii_uppercase() as u32 == shortcut.key)
+            if navigation
+                .iter()
+                .any(|key| key.modifiers == shortcut.modifiers && key.key == shortcut.key)
             {
                 return Err(format!(
-                    "序号{}的快捷键与 Alt 导航快捷键冲突，请更换。",
+                    "序号{}的快捷键与导航快捷键冲突，请更换。",
                     index + 1
                 ));
             }
@@ -336,30 +342,99 @@ impl Settings {
         Ok(())
     }
 
+    pub fn navigation_shortcuts(
+        &self,
+    ) -> Result<Vec<shanyu_team_model::search_shortcut::SearchShortcut>> {
+        [
+            &self.search_hotkey,
+            &self.window_hotkey,
+            &self.common_hotkey,
+            &self.quick_search_hotkey,
+        ]
+        .into_iter()
+        .filter(|key| !key.is_empty())
+        .map(|key| shanyu_team_model::search_shortcut::parse(key))
+        .collect()
+    }
+
     /// 已启用的序号键保留完整首键，防止自定义候选吞掉序号动作。
     pub fn shortcut_reserved(&self, shortcut: &crate::native::Shortcut) -> bool {
-        (shortcut.modifiers == 2
-            && [
-                &self.search_hotkey,
-                &self.window_hotkey,
-                &self.common_hotkey,
-            ]
-            .iter()
-            .any(|k| {
-                k.as_bytes()
-                    .first()
-                    .is_some_and(|key| key.to_ascii_uppercase() as u32 == shortcut.key)
-            }))
-            || (self.sequence_hotkeys
-                && self
-                    .sequence_bindings
-                    .iter()
-                    .filter(|s| !s.is_empty())
-                    .any(|s| {
-                        crate::native::parse_shortcut(s)
-                            .is_ok_and(|reserved| reserved.conflicts(shortcut))
-                    }))
+        self.navigation_shortcuts().is_ok_and(|keys| {
+            keys.iter()
+                .any(|key| key.modifiers == shortcut.modifiers && key.key == shortcut.key)
+        }) || (self.sequence_hotkeys
+            && self
+                .sequence_bindings
+                .iter()
+                .filter(|s| !s.is_empty())
+                .any(|s| {
+                    crate::native::parse_shortcut(s)
+                        .is_ok_and(|reserved| reserved.conflicts(shortcut))
+                }))
     }
+}
+
+/// 只在旧配置缺字段时拆分，空字符串代表用户主动停用，不能被默认值覆盖。
+pub fn migrate_search_settings(mut value: serde_json::Value) -> Result<Settings> {
+    if !value.is_object() {
+        return Err("设置内容必须是对象。".into());
+    }
+    let old = value.get("quickSearchHotkey").is_none();
+    let punctuation = value
+        .get("searchHotkey")
+        .and_then(|v| v.as_str())
+        .is_some_and(|v| {
+            shanyu_team_model::search_shortcut::parse(v).is_ok_and(|s| s.contextual())
+        });
+    if old && punctuation {
+        value["quickSearchHotkey"] = value["searchHotkey"].clone();
+        value["searchHotkey"] = serde_json::json!("Q");
+    }
+    let mut settings: Settings =
+        serde_json::from_value(value).map_err(|e| format!("设置无法读取：{e}"))?;
+    if old {
+        let added = if punctuation {
+            &settings.search_hotkey
+        } else {
+            &settings.quick_search_hotkey
+        };
+        if let Ok(key) = shanyu_team_model::search_shortcut::parse(added) {
+            let others = if punctuation {
+                vec![
+                    &settings.window_hotkey,
+                    &settings.common_hotkey,
+                    &settings.quick_search_hotkey,
+                ]
+            } else {
+                vec![
+                    &settings.window_hotkey,
+                    &settings.common_hotkey,
+                    &settings.search_hotkey,
+                ]
+            };
+            let conflict = others
+                .iter()
+                .any(|v| shanyu_team_model::search_shortcut::parse(v).is_ok_and(|s| s == key))
+                || settings.sequence_bindings.iter().any(|v| {
+                    crate::native::parse_shortcut(v)
+                        .is_ok_and(|s| s.key == key.key && s.modifiers == key.modifiers)
+                });
+            if conflict {
+                if punctuation {
+                    settings.search_hotkey.clear();
+                } else {
+                    settings.quick_search_hotkey.clear();
+                }
+            }
+        }
+    }
+    Ok(settings)
+}
+fn deserialize_settings<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Settings, D::Error> {
+    migrate_search_settings(serde_json::Value::deserialize(deserializer)?)
+        .map_err(serde::de::Error::custom)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -371,6 +446,7 @@ pub struct Library {
     // 旧版备份没有此字段，读取时保持为空，不破坏已有话术与文件关联。
     #[serde(default)]
     pub common_phrases: Vec<CommonPhrase>,
+    #[serde(deserialize_with = "deserialize_settings")]
     pub settings: Settings,
     pub data_dir: String,
 }
@@ -457,6 +533,81 @@ pub fn validate_phrase(p: &Phrase) -> Result<()> {
 #[cfg(test)]
 mod edge_settings_tests {
     use super::*;
+    #[test]
+    fn split_search_migrates_legacy_and_preserves_explicit_disabled_keys() {
+        let old = migrate_search_settings(
+            serde_json::json!({"searchHotkey":"Shift+Slash", "dockSearch":true}),
+        )
+        .unwrap();
+        assert_eq!(old.search_hotkey, "Q");
+        assert_eq!(old.quick_search_hotkey, "Shift+Slash");
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("dockSearch")
+            .is_none());
+        let old = migrate_search_settings(serde_json::json!({"searchHotkey":"Ctrl+F2"})).unwrap();
+        assert_eq!(old.search_hotkey, "Ctrl+F2");
+        assert_eq!(old.quick_search_hotkey, "Slash");
+        let conflict = migrate_search_settings(
+            serde_json::json!({"searchHotkey":"Slash", "windowHotkey":"Q"}),
+        )
+        .unwrap();
+        assert_eq!(conflict.search_hotkey, "");
+        conflict.validate().unwrap();
+        let disabled =
+            migrate_search_settings(serde_json::json!({"searchHotkey":"", "quickSearchHotkey":""}))
+                .unwrap();
+        assert!(disabled.search_hotkey.is_empty() && disabled.quick_search_hotkey.is_empty());
+        disabled.validate().unwrap();
+        for key in ["Slash", "Shift+Equal", "F2", "Ctrl+F2", ""] {
+            Settings {
+                quick_search_hotkey: key.into(),
+                ..Settings::default()
+            }
+            .validate()
+            .unwrap();
+        }
+        assert!(Settings {
+            quick_search_hotkey: "Alt+Q".into(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            search_hotkey: "Slash".into(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+    }
+    #[test]
+    fn search_navigation_supports_symbols_and_reserves_actual_keys() {
+        for key in ["Q", "Alt+Q", "F2", "Ctrl+Shift+Q", ""] {
+            let settings = Settings {
+                search_hotkey: key.into(),
+                ..Settings::default()
+            };
+            settings.validate().unwrap();
+        }
+        let settings = Settings {
+            search_hotkey: "Ctrl+F2".into(),
+            ..Settings::default()
+        };
+        assert!(settings.shortcut_reserved(&crate::native::parse_shortcut("Ctrl+F2").unwrap()));
+        assert!(!settings.shortcut_reserved(&crate::native::parse_shortcut("Alt+F2").unwrap()));
+        assert!(Settings {
+            search_hotkey: "Alt+W".into(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+        assert!(Settings {
+            search_hotkey: "／".into(),
+            ..Settings::default()
+        }
+        .validate()
+        .is_err());
+    }
     #[test]
     fn minimization_float_defaults_on_and_round_trips_independently_of_tray() {
         assert!(
