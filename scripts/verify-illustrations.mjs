@@ -69,8 +69,12 @@ const within = async locator => {
   assert.ok(bounds.width > 0 && bounds.height > 0 && bounds.x >= 0 && bounds.y >= 0 && bounds.right <= bounds.viewportWidth + 1 && bounds.bottom <= bounds.viewportHeight + 1, `${locator} 超出窗口：${JSON.stringify(bounds)}`);
 };
 const dismiss = async view => {
-  for (let i = 0; i < 10 && await view.locator('.feedback-close').count(); i++) {
-    await click(view.locator('.feedback-close'));
+  for (let i = 0; i < 10; i++) {
+    const summary = view.locator('.footer-notice-line button[aria-expanded="false"]');
+    if (await summary.count()) await click(summary);
+    const close = view.locator('.feedback-close, .footer-notice-actions button').first();
+    if (!await close.count()) break;
+    await click(close);
     await view.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
   }
 };
@@ -225,7 +229,7 @@ try {
     await click(page.getByRole('button', { name: '新增关联文件', exact: true })); const fileEditor = await view('file-editor', '.file-association-window');
     await click(fileEditor.getByRole('button', { name: '取消', exact: true })); assert.equal((await invoke('get_library')).files.length, 0);
   });
-  await click(page.getByRole('button', { name: '主菜单', exact: true })); await click(page.getByRole('menuitem', { name: '吸附设置', exact: true }));
+  await click(page.getByRole('button', { name: '主菜单', exact: true })); await click(page.getByRole('menuitem', { name: '设置', exact: true }));
   const settings = await view('settings', '.settings-window');
   await check('快捷键设置移除视频入口，生效范围与全局开关对齐且提示完整可见', async () => {
     await click(settings.getByRole('button', { name: '快捷键', exact: true }));
@@ -821,14 +825,15 @@ try {
         return original(input, init);
       };
     });
-    const selectors = ['.titlebar-actions button[aria-label="吸附"]', '.main-footer button[aria-controls="search-bar"]', '.main-footer button[title="隐藏常用短语"]'];
+    const selectors = ['.titlebar-actions button[aria-label="吸附"]', '.main-footer button[aria-label="显示选项"]'];
     const before = await Promise.all(selectors.map(selector => styles(page, selector)));
     await click(pin); await page.waitForFunction(() => window.__illustrationQA.releaseSave);
     assert.equal(await pin.isDisabled(), true);
     for (let i = 0; i < selectors.length; i++) { assert.equal(await page.locator(selectors[i]).isEnabled(), true); assert.deepEqual(await styles(page, selectors[i]), before[i]); assert.equal(await page.locator(selectors[i]).evaluate(el => getComputedStyle(el).opacity), '1'); }
-    await click(page.getByRole('button', { name: '隐藏常用短语', exact: true }));
+    await click(page.getByRole('button', { name: '显示选项' }));
+    await click(page.getByRole('menuitemcheckbox', { name: '常用短语' }));
     await page.evaluate(() => window.__illustrationQA.releaseSave());
-    await page.waitForFunction(() => document.querySelector('.titlebar-actions button[aria-label="置顶"]').getAttribute('aria-pressed') === 'true' && document.querySelector('.main-footer button[title="显示常用短语"]')?.disabled === false);
+    await page.waitForFunction(() => document.querySelector('.titlebar-actions button[aria-label="置顶"]').getAttribute('aria-pressed') === 'true' && document.querySelector('.context-menu [role="menuitemcheckbox"]')?.getAttribute('aria-checked') === 'false');
     const saved = await invoke('get_library'); assert.equal(saved.settings.pinned, true); assert.equal(saved.settings.showCommon, false);
     await patchSettings({ pinned: false, showCommon: true });
   });

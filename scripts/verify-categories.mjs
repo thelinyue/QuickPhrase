@@ -94,7 +94,16 @@ try {
     catch (error) { if (i >= 30 || !String(error).includes('服务尚未启动')) throw error; await delay(100); }
   }
   const top = page.getByRole('button', { name: '一级分类菜单', exact: true });
-  const primaryLabels = ['新增话术', '新增二级分类', '新增同级分类', '重命名', '删除', '快速排序一级分类', '复制到', '移动到', '导出该一级分类的话术', '复制到共享话术', '设置一级分类背景色', '设置一级分类区域高度'];
+  const primaryLabels = ['新增话术', '新增二级分类', '管理当前分类'];
+  const manageLabels = ['重命名', '一级分类排序', '复制到…', '移动到…', '复制到共享话术', '导出本分类话术', '移入回收站'];
+  const openSettings = async () => {
+    await click(page.getByRole('button', { name: '主菜单', exact: true }));
+    await click(page.getByRole('menuitem', { name: '设置', exact: true }));
+    for (let i = 0; i < 50 && !settings; i++) { settings = context.pages().find(p => p.url().includes('#settings')); if (!settings) await delay(100); }
+    assert.ok(settings); await hook(settings); await settings.locator('.general-settings').waitFor();
+    await click(settings.getByRole('button', { name: '界面设置', exact: true }));
+    await settings.locator('.interface-settings').waitFor();
+  };
   await check('新库没有预设分类，空态可创建首个分类，最后一个分类仍可删除', async () => {
     assert.deepEqual(initial.categories, []);
     await page.getByText('还没有一级分类', { exact: true }).waitFor();
@@ -102,7 +111,7 @@ try {
     await click(page.locator('.empty-state button'));
     await setInput(page, 'dialog input[name=name]', '首个分类验证'); await submit();
     const first = (await invoke('get_library')).categories[0];
-    const items = await openMenu(top); assert.equal(items.find(i => i.text === '删除').enabled, true);
+    await openMenu(top); await action('管理当前分类'); assert.ok(await page.getByRole('menuitem', { name: '移入回收站' }).isEnabled());
     await page.keyboard.press('Escape');
     await invoke('delete_category', { id: first.id });
     assert.deepEqual((await invoke('get_library')).categories, []);
@@ -125,12 +134,13 @@ try {
   await page.getByRole('button', { name: '常用', exact: true }).waitFor();
   await check('仅剩一个一级分类时允许删除，排序和迁移禁用，菜单方向键跳过禁用项', async () => {
     const menu = await openMenu(top); assert.deepEqual(menu.map(i => i.text), primaryLabels);
-    for (const label of ['快速排序一级分类', '复制到', '移动到', '复制到共享话术']) assert.equal(menu.find(i => i.text === label).enabled, false);
     await page.keyboard.press('ArrowDown'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '新增话术');
-    await page.keyboard.press('End'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '设置一级分类区域高度');
-    await page.keyboard.press('ArrowUp'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '设置一级分类背景色');
-    await page.keyboard.press('ArrowUp'); await page.keyboard.press('ArrowUp');
-    assert.equal(await page.evaluate(() => document.activeElement.textContent), '删除');
+    await page.keyboard.press('End'); await page.keyboard.press('Enter');
+    for (const label of ['一级分类排序', '复制到…', '移动到…', '复制到共享话术']) assert.ok(await page.getByRole('menuitem', { name: label, exact: true }).isDisabled());
+    await page.keyboard.press('End'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '移入回收站');
+    await page.keyboard.press('ArrowUp'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '导出本分类话术');
+    await page.keyboard.press('ArrowUp'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '重命名');
+    await page.keyboard.press('Escape'); assert.deepEqual(await page.getByRole('menuitem').allTextContents(), primaryLabels);
     await page.keyboard.press('Escape'); await page.locator('.context-menu').waitFor({ state: 'detached' });
   });
   const category = (name, parentId = null) => invoke('save_category', { category: { id: '', name, kind: 'phrase', parentId, position: 0, background: '' } });
@@ -149,10 +159,8 @@ try {
     const menu = await openMenu(top);
     assert.deepEqual(menu.map(i => i.text), primaryLabels);
   });
-  await check('背景色菜单首次打开界面设置并预选分类，色板仅修改指定标签', async () => {
-    await action('设置一级分类背景色');
-    for (let i = 0; i < 30 && !settings; i++) { settings = context.pages().find(p => p.url().includes('#settings')); if (!settings) await delay(100); }
-    assert.ok(settings); await hook(settings); await settings.locator('.interface-settings').waitFor();
+  await check('从主菜单设置进入界面设置并预选分类，色板仅修改指定标签', async () => {
+    await openSettings();
     assert.equal(await settings.getByLabel('背景色所属分类', { exact: true }).inputValue(), phraseRoot); assert.equal(await page.locator('dialog').count(), 0);
     await click(settings.getByRole('button', { name: '设置 常用 背景色', exact: true }));
     assert.equal(await settings.getByRole('group', { name: '分类背景色色板' }).getByRole('button').count(), 12);
@@ -165,14 +173,14 @@ try {
     const lib = await invoke('get_library'); assert.equal(lib.categories.find(c => c.id === phraseRoot).background, '#84c394'); assert.equal(lib.categories.find(c => c.id === target).background, '');
   });
   await check('分类栏高度保存，标签换行且正文区域仍可用', async () => {
-    await openMenu(top); await action('设置一级分类区域高度'); await setInput(page, 'dialog input[name="height"]', '87'); await submit();
+    const height = settings.getByLabel('一级分类区域高度', { exact: true }); await height.fill('87'); await height.press('Tab');
     await page.waitForFunction(() => document.querySelector('.category-tabs').getBoundingClientRect().height === 87);
     assert.equal(await page.locator('.category-tabs').evaluate(el => getComputedStyle(el).flexWrap), 'wrap');
     assert.ok((await page.locator('.list-area').boundingBox()).height > 400);
   });
-  await check('一级分类右键与右上角菜单共用分类操作，32像素行高、文字留白与8像素圆角', async () => {
+  await check('一级分类右键直接进入管理页，32像素行高、文字留白与8像素圆角', async () => {
     const menu = await openMenu(page.getByRole('button', { name: '常用', exact: true }), true);
-    assert.deepEqual(menu.map(i => i.text), primaryLabels); assert.equal(menu.find(i => i.text === '删除').enabled, true);
+    assert.deepEqual(menu.slice(1).map(i => i.text), manageLabels); assert.equal(menu.find(i => i.text === '移入回收站').enabled, true);
     const geometry = await page.locator('.category-context-menu').evaluate(el => { const style = getComputedStyle(el); return { width: el.getBoundingClientRect().width, radius: style.borderRadius, rows: [...el.querySelectorAll('button')].map(b => ({ height: b.getBoundingClientRect().height, padding: getComputedStyle(b).paddingLeft })) }; });
     assert.equal(geometry.width, 176); assert.equal(geometry.radius, '8px'); assert.ok(geometry.rows.every(r => r.height === 32 && r.padding === '23px'));
     await page.screenshot({ path: path.join(evidence, 'primary-category-menu.png') });
@@ -183,10 +191,10 @@ try {
     assert.ok(layer.menu > layer.toast, '错误提示不能盖住菜单项目');
     await page.screenshot({ path: path.join(evidence, 'primary-category-menu-compact.png') }); await page.setViewportSize(viewport);
   });
-  await check('一级分类右键和右上入口新增二级分类归属正确，新增同级分类仍创建一级分类', async () => {
+  await check('一级分类右键和右上入口新增二级分类归属正确，加号创建一级分类', async () => {
     for (const right of [true, false]) {
       await click(page.getByRole('button', { name: '常用', exact: true }));
-      if (right) await openMenu(page.getByRole('button', { name: '目标分类', exact: true }), true);
+      if (right) { await openMenu(page.getByRole('button', { name: '目标分类', exact: true }), true); await action('返回，目标分类'); }
       else { await click(page.getByRole('button', { name: '目标分类', exact: true })); await openMenu(top); }
       await action('新增二级分类');
       await page.getByRole('heading', { name: '新增二级分类', exact: true }).waitFor();
@@ -198,7 +206,7 @@ try {
       assert.equal(lib.categories.filter(c => c.kind === 'phrase' && !c.parentId).length, 3);
       await invoke('delete_category', { id: created.id });
     }
-    await openMenu(page.getByRole('button', { name: '目标分类', exact: true }), true); await action('新增同级分类');
+    await click(page.getByRole('button', { name: '新增一级分类', exact: true }));
     await page.getByRole('heading', { name: '新增一级分类', exact: true }).waitFor();
     await setInput(page, 'dialog input[name="name"]', '右键新增同级验证'); await submit();
     const created = (await invoke('get_library')).categories.find(c => c.name === '右键新增同级验证');
@@ -206,17 +214,10 @@ try {
     await invoke('delete_category', { id: created.id });
     await click(page.getByRole('button', { name: '常用', exact: true }));
   });
-  await check('设置窗口已打开时背景色入口切换页面和分类，菜单仍绑定所点击分类', async () => {
-    await click(settings.getByRole('button', { name: '常用设置', exact: true }));
-    await openMenu(page.getByRole('button', { name: '目标分类', exact: true }), true); await action('设置一级分类背景色');
-    await settings.locator('.interface-settings').waitFor();
-    await settings.waitForFunction(target => document.querySelector('select[aria-label="背景色所属分类"]').value === target, target);
-    await click(settings.getByRole('button', { name: '常用设置', exact: true }));
-    await openMenu(page.getByRole('button', { name: '常用', exact: true }), true);
-    await click(page.getByRole('button', { name: '目标分类', exact: true })); await action('设置一级分类背景色');
-    await settings.locator('.interface-settings').waitFor();
-    await settings.waitForFunction(id => document.querySelector('select[aria-label="背景色所属分类"]').value === id, phraseRoot);
-    assert.equal(await page.locator('.category-tabs .active').textContent(), '目标分类'); assert.equal(context.pages().filter(p => p.url().includes('#settings')).length, 1);
+  await check('设置窗口复用时预选当前分类，切回界面设置可调整颜色', async () => {
+    await click(page.getByRole('button', { name: '目标分类', exact: true })); await openSettings();
+    assert.equal(await settings.getByLabel('背景色所属分类').inputValue(), target);
+    assert.equal(context.pages().filter(p => p.url().includes('#settings')).length, 1);
     await click(page.getByRole('button', { name: '常用', exact: true }));
   });
   await check('二级分类右键保持所属一级分类，新增话术预选正确分组', async () => {
@@ -241,7 +242,7 @@ try {
     assert.ok(lib.phrases.some(p => p.id === original && p.rootId === phraseRoot));
   });
   await check('一级与二级快速排序共用多选排序，确认持久化，取消不保存', async () => {
-    await openMenu(top); await action('快速排序一级分类');
+    await openMenu(top); await action('管理当前分类'); await action('一级分类排序');
     let sort;
     for (let i = 0; i < 30 && !sort; i++) { sort = context.pages().find(p => p.url().includes('#category-sort')); if (!sort) await delay(100); }
     assert.ok(sort); await hook(sort); await sort.locator('.common-sort-list').waitFor();
@@ -259,7 +260,7 @@ try {
   });
   await check('分类导出菜单只导出当前分类及其分组', async () => {
     const output = path.join(evidence, '分类导出.zip');
-    await openMenu(top); await action('导出该一级分类的话术');
+    await openMenu(top); await action('管理当前分类'); await action('导出本分类话术');
     const exportView = await (async () => { for (let i = 0; i < 50; i++) { const found = context.pages().find(p => p.url().includes('#settings')); if (found) return found; await delay(100); } throw new Error('设置窗口未打开'); })();
     await hook(exportView); await exportView.locator('.data-transfer').waitFor();
     assert.equal(await exportView.getByLabel('导出分类').inputValue(), phraseRoot);
@@ -295,13 +296,10 @@ try {
     await page.locator('.content-list').evaluate(el => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 150, clientY: 450 })));
     assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['关联文件', '刷新']); await click(page.getByRole('menuitem', { name: '刷新', exact: true }));
     await click(page.getByRole('button', { name: '话术', exact: true })); await click(page.getByRole('button', { name: '常用', exact: true }));
-    await click(page.getByRole('button', { name: '主菜单', exact: true })); assert.ok((await page.getByRole('menuitem').allTextContents()).includes('界面设置'));
-    await click(page.getByRole('menuitem', { name: '界面设置', exact: true }));
+    await openSettings();
   });
-  for (let i = 0; i < 30 && !settings; i++) { settings = context.pages().find(p => p.url().includes('#settings')); if (!settings) await delay(100); }
-  assert.ok(settings); await hook(settings); await settings.locator('.interface-settings').waitFor();
   await check('参考设置页真实开关、标签色板、显示模式及高度同步主窗口', async () => {
-    assert.equal(await settings.locator('.settings-sidebar nav button').count(), 9);
+    assert.ok(await settings.getByRole('button', { name: '账号与团队', exact: true }).isVisible());
     await settings.getByLabel('背景色所属分类', { exact: true }).selectOption(phraseRoot);
     await click(settings.getByRole('button', { name: '设置 常用 背景色', exact: true }));
     await settings.screenshot({ path: path.join(evidence, 'settings-palette.png') });
@@ -330,9 +328,9 @@ try {
     assert.equal(roots.length, 2); [duplicateRoot1, duplicateRoot2] = roots.map(c => c.id); assert.notEqual(duplicateRoot1, duplicateRoot2);
     await page.locator('.category-tabs button[title="111（同名 2）"]').waitFor();
     assert.equal(await page.locator('.category-tabs .active').getAttribute('title'), '111（同名 2）');
-    await openMenu(top); await action('重命名'); await setInput(page, 'dialog input[name="name"]', '112'); await submit();
+    await openMenu(top); await action('管理当前分类'); await action('重命名'); await setInput(page, 'dialog input[name="name"]', '112'); await submit();
     await page.locator('.category-tabs button').filter({ hasText: /^112$/ }).waitFor();
-    await openMenu(top); await action('重命名'); await setInput(page, 'dialog input[name="name"]', '111'); await submit();
+    await openMenu(top); await action('管理当前分类'); await action('重命名'); await setInput(page, 'dialog input[name="name"]', '111'); await submit();
     duplicateGroup1 = await category('111', duplicateRoot2);
     const group = page.locator('.group-heading').filter({ hasText: /^111$/ }); await group.waitFor();
     await openMenu(group, true); await action('新增同级分类'); await setInput(page, 'dialog input[name="name"]', '111'); await submit();
@@ -369,7 +367,7 @@ try {
   });
   await check('同名一级分类背景色入口按ID预选，复用设置窗口不会混淆分类', async () => {
     for (const [id, title] of [[duplicateRoot1, '111（同名 1）'], [duplicateRoot2, '111（同名 2）']]) {
-      await openMenu(page.locator(`.category-tabs button[title="${title}"]`), true); await action('设置一级分类背景色');
+      await click(page.locator(`.category-tabs button[title="${title}"]`)); await openSettings();
       await settings.waitForFunction(id => document.querySelector('select[aria-label="背景色所属分类"]').value === id, id);
     }
     assert.equal(context.pages().filter(p => p.url().includes('#settings')).length, 1);
@@ -433,12 +431,12 @@ try {
     const imported = lib.phrases.filter(p => p.rootId === importedRoot.id); assert.equal(imported.length, 3);
     assert.equal(new Set(imported.map(p => p.groupId)).size, 2); assert.ok(!imported.some(p => p.id === selectedPhrase || p.id === hoveredPhrase));
   });
-  await check('左下菜单在按钮上方留4像素，窄窗滚动且不遮挡工具栏，移除五项', async () => {
+  await check('左下菜单在按钮上方留4像素，窄窗菜单完整显示且不遮挡工具栏', async () => {
     const disposable = await category('删除保留验证'); const retainedId = await phrase('保留删除测试', disposable, null);
     await page.getByRole('button', { name: '删除保留验证', exact: true }).waitFor(); await click(page.getByRole('button', { name: '删除保留验证', exact: true }));
     await page.getByRole('button', { name: '主菜单', exact: true }).click();
     for (const name of ['新增话术', '新增一级分类', '新增二级分类', '删除一级分类但保留话术', '退出闪语']) assert.equal(await page.getByRole('menuitem', { name, exact: true }).count(), 0);
-    for (const name of ['账号', '导入数据', '导出数据', '常用设置', '界面设置', '回收站']) assert.equal(await page.getByRole('menuitem', { name, exact: true }).count(), 1);
+    assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['设置', '回收站', '使用指引']);
     const trigger = await page.getByRole('button', { name: '主菜单', exact: true }).boundingBox(); const menu = await page.getByRole('menu').boundingBox();
     assert.ok(Math.abs(trigger.y - menu.y - menu.height - 4) < 1); assert.equal(menu.x, Math.max(2, trigger.x));
     await page.screenshot({ path: path.join(evidence, 'main-menu.png') }); await page.keyboard.press('Escape');
@@ -447,11 +445,10 @@ try {
     const compactTrigger = await page.getByRole('button', { name: '主菜单', exact: true }).boundingBox(); const compactMenu = await page.getByRole('menu').boundingBox();
     assert.ok(Math.abs(compactTrigger.y - compactMenu.y - compactMenu.height - 4) < 1); assert.ok(compactMenu.y >= 2);
     assert.ok(compactMenu.y + compactMenu.height <= compactTrigger.y - 4);
-    await page.getByRole('menuitem', { name: '账号', exact: true }).scrollIntoViewIfNeeded();
+    await page.getByRole('menuitem', { name: '使用指引', exact: true }).scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(evidence, 'main-menu-compact.png') }); await page.keyboard.press('Escape');
-    // 未登录的话术菜单较短；文件菜单多两项，用它验证空间不足时确实滚动。
     await click(page.getByRole('button', { name: '文件', exact: true })); await page.getByRole('button', { name: '主菜单', exact: true }).click();
-    assert.ok(await page.getByRole('menu').evaluate(el => el.scrollHeight > el.clientHeight));
+    assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['设置', '回收站', '使用指引']);
     const fileTrigger = await page.getByRole('button', { name: '主菜单', exact: true }).boundingBox(); const fileMenu = await page.getByRole('menu').boundingBox();
     assert.ok(Math.abs(fileTrigger.y - fileMenu.y - fileMenu.height - 4) < 1); assert.ok(fileMenu.y >= 2);
     await page.screenshot({ path: path.join(evidence, 'main-file-menu-compact.png') }); await page.keyboard.press('Escape');

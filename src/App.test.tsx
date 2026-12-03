@@ -98,7 +98,8 @@ it('主窗口显示插入及快捷键投递的占用程序提示', async () => {
   await waitFor(() => expect(callbacks.has('shortcut-delivery')).toBe(true));
   act(() => callbacks.get('shortcut-delivery')!({ payload: { status: 'failed', error: `${message} 快捷键` } }));
   expect(screen.getByRole('alert').textContent).toContain(message);
-  expect(screen.getByRole('alert').textContent).toContain('还有 1 条提示');
+  fireEvent.click(within(screen.getByRole('alert')).getByRole('button'));
+  expect(screen.getByText('还有 1 条提示')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '关闭提示' }));
   expect(screen.getByRole('alert').textContent).toContain(`${message} 快捷键`);
 });
@@ -109,13 +110,15 @@ it('未执行的回执不能借用另一条部分执行警告的标题', async (
   view();
   await waitFor(() => expect(callbacks.has('shortcut-delivery') && callbacks.has('delivery-notices-changed')).toBe(true));
   act(() => callbacks.get('shortcut-delivery')!({ payload: { status: 'interrupted', error: '本地部分执行' } }));
-  expect(screen.getByRole('alert').textContent).toContain('快捷键操作已中断');
+  expect(screen.getByRole('alert').textContent).toContain('已中断，请核对聊天窗口');
   rows = [{ id: 12, recipient: 'main', status: 'failed', message: '尚未开始' }];
   act(() => callbacks.get('delivery-notices-changed')!({ payload: null }));
-  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('还有 1 条提示'));
+  fireEvent.click(within(screen.getByRole('alert')).getByRole('button'));
+  await screen.findByText('还有 1 条提示');
+  expect(screen.getByText('本地部分执行')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '关闭提示' }));
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('尚未开始'));
-  expect(screen.getByRole('alert').textContent).not.toContain('快捷键操作已中断');
+  expect(screen.getByRole('alert').textContent).not.toContain('已中断，请核对聊天窗口');
 });
 
 it('回执已保存但变更事件丢失时，来源窗口仍主动读取结果', async () => {
@@ -135,16 +138,16 @@ it('回执已保存但变更事件丢失时，来源窗口仍主动读取结果'
 it('无法读取投递结果时，收起摘要也直接提醒检查目标', async () => {
   vi.mocked(call).mockImplementation(async name => { if (name === 'pending_delivery_notices') throw new Error('读取失败'); return name === 'search_scoped_content' ? [] : null; });
   view();
-  expect((await screen.findByRole('alert')).querySelector('strong')?.textContent).toBe('请先检查目标，投递结果暂不可用');
+  expect((await screen.findByRole('alert')).textContent).toContain('请核对聊天窗口');
 });
 
 it('等待进度和停止按钮不被上一次的短暂成功提示遮住', async () => {
   view();
   await waitFor(() => expect(callbacks.has('delivery-progress')).toBe(true));
   fireEvent.doubleClick(document.querySelector('[data-row="A"]')!);
-  expect((await screen.findByRole('status')).textContent).toContain('已向目标提交插入操作');
+  expect((await screen.findByRole('status')).textContent).toContain('已提交插入操作');
   act(() => callbacks.get('delivery-progress')!({ payload: { operation: 9, sequence: 1, recipient: 'main', waiting: true } }));
-  expect(screen.getByRole('status').textContent).toContain('正在等待剪贴板释放');
+  expect(screen.getByRole('status').textContent).toContain('等待剪贴板释放');
   fireEvent.click(screen.getByRole('button', { name: '停止' }));
   await waitFor(() => expect(call).toHaveBeenCalledWith('cancel_delivery', { operationId: 9 }));
 });
@@ -250,17 +253,47 @@ it('主菜单使用指引复用独立帮助窗口', () => {
   expect(openWindow).toHaveBeenCalledWith('usage-guide');
 });
 
-it.each(['右键分类', '分类菜单'])('%s只保留分类操作，全局管理入口仍在主菜单', source => {
-  const status = teamFixture();
-  vi.mocked(useTeams).mockReturnValue({ status: { ...status, companyFiles: true, user: { ...status.user!, admin: true } }, version: 1, loaded: true });
-  view();
-  if (source === '右键分类') fireEvent.contextMenu(screen.getByRole('button', { name: /^常用$/ }));
-  else fireEvent.click(screen.getByRole('button', { name: '一级分类菜单' }));
-  for (const name of ['新增话术', '从云文件新建话术', '新增二级分类', '重命名', '删除', '导出该一级分类的话术', '设置一级分类背景色']) expect(screen.getByRole('menuitem', { name })).toBeTruthy();
-  const management = ['账号', '闪云中心', '账号管理', '共享话术管理'];
-  for (const name of management) expect(screen.queryByRole('menuitem', { name: new RegExp(`^${name}$`) })).toBeNull();
+it('两个菜单各显示四项，管理页原位返回，Esc 归还焦点', () => {
+  cloudFixture(); view();
   fireEvent.click(screen.getByRole('button', { name: '主菜单' }));
-  for (const name of management) expect(screen.getByRole('menuitem', { name: new RegExp(`^${name}$`) })).toBeTruthy();
+  const labels = () => screen.getAllByRole('menuitem').map(button => button.textContent);
+  expect(labels()).toEqual(['设置', '闪云中心', '回收站', '使用指引']);
+  fireEvent.click(screen.getByRole('menuitem', { name: '设置' }));
+  expect(openWindow).toHaveBeenLastCalledWith('settings', '', '', '常用设置', 'common', '', '');
+  const top = screen.getByRole('button', { name: '一级分类菜单' });
+  fireEvent.click(top);
+  const home = ['新增话术', '从云文件新建话术', '新增二级分类', '管理当前分类'];
+  expect(labels()).toEqual(home);
+  const position = screen.getByRole('menu').style.cssText;
+  fireEvent.click(screen.getByRole('menuitem', { name: '管理当前分类' }));
+  expect(labels().slice(1)).toEqual(['重命名', '一级分类排序', '复制到…', '移动到…', '复制到共享话术', '导出本分类话术', '移入回收站']);
+  expect(screen.getByRole('menu').style.cssText).toBe(position);
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  expect(labels()).toEqual(home);
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  expect(screen.queryByRole('menu')).toBeNull();
+  expect(document.activeElement).toBe(top);
+});
+
+it('右键直接管理点中的分类，导出预选该分类', () => {
+  view();
+  fireEvent.contextMenu(screen.getByRole('button', { name: '其他' }));
+  expect(screen.getByRole('menuitem', { name: '返回，其他' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('menuitem', { name: '导出本分类话术' }));
+  expect(openWindow).toHaveBeenCalledWith('settings', '', '', '导出数据', 'other', '', '');
+});
+
+it.each(['查看者', '离线编辑者', '编辑者'])('共享分类菜单按%s权限管理，导出始终指向当前库和分类', async role => {
+  const status = teamFixture();
+  const team = status.teams[role === '查看者' ? 0 : 1];
+  if (role === '离线编辑者') status.offline = true;
+  view();
+  fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(team.name) }));
+  fireEvent.contextMenu(await screen.findByRole('button', { name: team.name + '分类' }));
+  for (const name of ['导入数据', '重命名', '移入回收站']) expect((screen.getByRole('menuitem', { name }) as HTMLButtonElement).disabled).toBe(role !== '编辑者');
+  fireEvent.click(screen.getByRole('menuitem', { name: '导出本分类话术' }));
+  expect(openWindow).toHaveBeenCalledWith('settings', '', '', '导出数据', team.teamId + '-root', '', team.teamId);
 });
 
 describe('共享话术入口、独立状态和撤权', () => {
@@ -328,7 +361,9 @@ describe('用户自行创建分类与空库', () => {
     expect(screen.getByText('还没有一级分类')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '新增关联文件' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '主菜单' }));
-    expect((screen.getByRole('menuitem', { name: '新增关联文件' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('menuitem', { name: '新增关联文件' })).toBeNull();
+    fireEvent.contextMenu(screen.getByRole('listbox', { name: '文件列表' }));
+    expect((screen.getByRole('menuitem', { name: '关联文件' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole('menuitem', { name: '新增一级分类' })).toBeNull();
     fireEvent.pointerDown(document.body);
     fireEvent.click(document.querySelector('.category-tabs .add-category')!);
@@ -340,8 +375,9 @@ describe('用户自行创建分类与空库', () => {
   it('最后一个一级分类可删除，保留话术删除仍需要其他目标', () => {
     render(<MainWindow library={{ ...library, categories: library.categories.filter(c => c.id !== 'other') }} refresh={vi.fn(async () => {})} />);
     fireEvent.click(screen.getByRole('button', { name: '一级分类菜单' }));
-    expect((screen.getByRole('menuitem', { name: '删除' }) as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(screen.getByRole('menuitem', { name: '删除' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '管理当前分类' }));
+    expect((screen.getByRole('menuitem', { name: '移入回收站' }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole('menuitem', { name: '移入回收站' }));
     expect(openWindow).toHaveBeenCalledWith('delete-confirm', 'common', '', 'category');
     fireEvent.click(screen.getByRole('button', { name: '主菜单' }));
     for (const name of ['新增话术', '新增一级分类', '新增二级分类', '删除一级分类但保留话术', '退出闪语']) expect(screen.queryByRole('menuitem', { name })).toBeNull();
@@ -406,7 +442,7 @@ describe('右键从云文件新建话术话术', () => {
       document.querySelectorAll('.group-heading').forEach((el, index) => vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ top: 100 + index * 100 } as DOMRect));
       fireEvent.contextMenu(screen.getByRole('listbox', { name: '话术列表' }), { clientY: source === '分组前空白' ? 80 : 400 });
     }
-    else fireEvent.contextMenu(screen.getByRole('button', { name: '其他' }));
+    else { fireEvent.contextMenu(screen.getByRole('button', { name: '其他' })); fireEvent.click(screen.getByRole('menuitem', { name: '返回，其他' })); }
     fireEvent.click(screen.getByRole('menuitem', { name: '从云文件新建话术' })); await nextCloud();
     await waitFor(() => expect(openWindow).toHaveBeenCalledWith('editor', '', '', 'cloud:7:cloud-file', source === '一级分类' ? 'other' : 'common', source === '话术行' ? 'group' : source === '分组后空白' ? 'after' : '', ''));
     expect(vi.mocked(call).mock.calls.some(([name]) => ['save_phrase', 'save_company_private_phrase', 'download_company_file', 'deliver_content'].includes(name))).toBe(false);
@@ -447,7 +483,7 @@ describe('右键从云文件新建话术话术', () => {
 
 
 describe('主窗口四个设置开关独立保存', () => {
-  const names = ['吸附', '置顶', '显示常用短语', '隐藏搜索框'];
+  const names = ['吸附', '置顶', '常用短语', '搜索框'];
   const keys = ['dock', 'pinned', 'showCommon', 'showSearch'] as const;
   function setup() {
     let saved: Library = { ...library, libraryId: 'private-a', settings: { ...library.settings, dock: false, pinned: false } };
@@ -468,7 +504,14 @@ describe('主窗口四个设置开关独立保存', () => {
     const rendered = render(<MainWindow library={saved} refresh={refresh} />);
     return { release, refresh, rendered, saved: () => saved, fail: () => { fail = true; }, switchLibrary: () => { saved = { ...saved, libraryId: 'private-b' }; rendered.rerender(<MainWindow library={saved} refresh={refresh} />); } };
   }
-  const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
+  const button = (name: string) => {
+    if (['常用短语', '搜索框'].includes(name)) {
+      const options = screen.getByRole('button', { name: '显示选项' });
+      if (options.getAttribute('aria-expanded') !== 'true') fireEvent.click(options);
+      return screen.getByRole('menuitemcheckbox', { name }) as HTMLButtonElement;
+    }
+    return screen.getByRole('button', { name }) as HTMLButtonElement;
+  };
   const writes = () => vi.mocked(call).mock.calls.filter(([name]) => name === 'patch_settings');
 
   it.each(names)('点击%s只禁用自身，重复点击不重复写入', async name => {
@@ -478,7 +521,7 @@ describe('主窗口四个设置开关独立保存', () => {
     for (const other of names.filter(n => n !== name)) { expect(button(other).disabled).toBe(false); expect(button(other).getAttribute('aria-busy')).toBe('false'); }
     await act(async () => state.release());
     await waitFor(() => expect(clicked.disabled).toBe(false));
-    expect(clicked.getAttribute('aria-pressed')).toBe(name === '隐藏搜索框' ? 'false' : 'true');
+    expect(clicked.getAttribute(clicked.getAttribute('role') === 'menuitemcheckbox' ? 'aria-checked' : 'aria-pressed')).toBe(name === '搜索框' ? 'false' : 'true');
     expect(writes()).toHaveLength(1);
   });
 
@@ -522,8 +565,8 @@ describe('主窗口四个设置开关独立保存', () => {
   });
 
   it('快捷键展开隐藏搜索和常用短语仍走独立保存，成功后恢复焦点', async () => {
-    const state = setup(); fireEvent.click(button('隐藏搜索框')); await waitFor(() => expect(writes()).toHaveLength(1)); await act(async () => state.release());
-    await waitFor(() => expect(button('显示搜索框').disabled).toBe(false));
+    const state = setup(); fireEvent.click(button('搜索框')); await waitFor(() => expect(writes()).toHaveLength(1)); await act(async () => state.release());
+    await waitFor(() => expect(button('搜索框').disabled).toBe(false));
     await act(async () => callbacks.get('ui-action')?.({ payload: 'search' }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox', { name: '搜索话术、文件' })));
     await act(async () => callbacks.get('ui-action')?.({ payload: 'common' }));
@@ -592,6 +635,7 @@ describe('成员分类混合显示且整类只读', () => {
     fireEvent.click(screen.getByRole('button',{name:'取消'}));
     fireEvent.click(screen.getByRole('button',{name:'常用成员002 · 只读'}));
     fireEvent.contextMenu(screen.getByRole('button',{name:/^其他$/}));
+    fireEvent.click(screen.getByRole('menuitem',{name:'返回，其他'}));
     fireEvent.click(screen.getByRole('menuitem',{name:'新增话术'}));
     await waitFor(()=>expect(openWindow).toHaveBeenCalledWith('editor','','','','other','',''));
   });

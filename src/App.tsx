@@ -1,3 +1,4 @@
+import { FooterNotice } from './FooterNotice';
 import { QuickSearchHost } from './QuickSearch';
 import { orderSearchResults, SearchResults } from './SearchResults';
 import { cloudRenameDialog } from './cloudRename';
@@ -10,7 +11,7 @@ import { Menu as NativeMenu, type MenuItemOptions } from '@tauri-apps/api/menu';
 import { LogicalPosition } from '@tauri-apps/api/dpi';
 import { confirm } from '@tauri-apps/plugin-dialog';
 import { call, openWindow, useLibrary, useTeams, useTeamView } from './api';
-import { Button, IconButton, categoryTextColor, CategoryPicker, Feedback, FormDialog, Icon, useEnterSubmit, type DialogSpec } from './ui';
+import { Button, IconButton, categoryTextColor, CategoryPicker, FormDialog, Icon, useEnterSubmit, type DialogSpec } from './ui';
 import { PhraseRow } from './PhraseRow';
 import { SearchHistoryConfirm } from './SearchHistoryConfirm';
 import { SearchHistoryBar, useSearchHistory, type SearchUsage } from './SearchHistory';
@@ -34,9 +35,10 @@ import { useDeliveryProgress } from './useDeliveryProgress';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
 import { categoryLabel, contentKey, searchHitKey, searchDeliveryKey, labelOf, type CompanyView, type Category, type DeliveryReport, type Library, type LinkedFile, type Phrase, type SearchHit, type TargetContext, type TeamView } from './types';
 
-type MenuItem = { label: string; action: () => unknown; enabled?: boolean } | null;
+type MenuItem = { label: string; action: () => unknown; enabled?: boolean; nextPage?: boolean; danger?: boolean; setting?: never }
+  | { label: string; setting: 'showCommon' | 'showSearch' } | null;
 type MainSetting = 'dock' | 'pinned' | 'showCommon' | 'showSearch';
-interface Menu { x: number; y: number; bottom?: number; items: MenuItem[]; primary?: boolean; search?: boolean }
+interface Menu { x: number; y: number; bottom?: number; items: MenuItem[]; primary?: boolean; search?: boolean; categoryPage?: { title: string; manage: boolean; home: MenuItem[]; actions: MenuItem[] } }
 // 搜索结果的菜单属于同一次搜索交互，获得焦点不能卸载结果；其他菜单仍按离开搜索处理。
 const searchInteractionSelector = '#search-bar,.search-history,.search-panel,[data-search-menu="true"]';
 export function App() {
@@ -85,7 +87,7 @@ function AppContent() {
   useEffect(() => {
     if (route === 'phrase-preview' || route === 'shortcut-candidates') return;
     // 失焦窗口保留的 DOM activeElement 不能覆盖另一窗口的输入状态；OS 切窗也重新同步。
-    const updateInput = () => { const focused = document.hasFocus(); const modal = focused && !!document.querySelector('dialog[open],.context-menu,.team-dropdown'); const input = focused ? document.activeElement?.closest('input,textarea,select,[contenteditable="true"]') : null; const search = !modal && !!input?.hasAttribute('data-shortcut-search'); void call('set_shortcut_input', { active: modal || !!input, search }).catch(() => {}); };
+    const updateInput = () => { const focused = document.hasFocus(); const modal = focused && !!document.querySelector('dialog[open],.context-menu,.team-dropdown,.footer-notice-detail'); const input = focused ? document.activeElement?.closest('input,textarea,select,[contenteditable="true"]') : null; const search = !modal && !!input?.hasAttribute('data-shortcut-search'); void call('set_shortcut_input', { active: modal || !!input, search }).catch(() => {}); };
     const changeFocus = () => queueMicrotask(updateInput);
     document.addEventListener('focusin', changeFocus); document.addEventListener('focusout', changeFocus);
     window.addEventListener('focus', changeFocus); window.addEventListener('blur', changeFocus);
@@ -112,11 +114,11 @@ function AppContent() {
   if (route === 'file-sort') return <FileSort library={library} categoryId={params.get('categoryId') || ''} />;
   if (route === 'recycle-bin') return <RecycleWindow library={library} initialTeamId={params.get('teamId') || ''} />;
   if (route === 'delete-confirm') return <DeletionWindow library={library} id={params.get('id') || ''} kind={params.get('tab') || 'phrase'} />;
-  return <><MainWindow library={library} refresh={refresh} /><Feedback message={guideError} clear={() => setGuideError('')} /></>;
+  return <MainWindow library={library} refresh={refresh} guideError={guideError} consumeGuideError={setGuideError} />;
 }
 
 /** 吸附、置顶与面板开关统一保存设置；快捷键打开搜索时会先展开被隐藏的搜索栏。 */
-export function MainWindow({ library: privateLibrary, refresh }: { library: Library; refresh: () => Promise<void> }) {
+export function MainWindow({ library: privateLibrary, refresh, guideError, consumeGuideError }: { library: Library; refresh: () => Promise<void>; guideError?: string; consumeGuideError?: (value: string) => void }) {
   const { status: teamStatus, version: teamVersion } = useTeams(); const [teamId, setTeamId] = useState('');
   const defaultTeam = useDefaultTeam(teamStatus);
   const { view: teamView, error: teamError } = useTeamView(teamId, teamStatus, teamVersion);
@@ -125,7 +127,7 @@ export function MainWindow({ library: privateLibrary, refresh }: { library: Libr
     const files = privateLibrary.files.filter(f => !f.cloud || (f.cloud.server === teamStatus.server && f.cloud.userId === teamStatus.user?.id));
     return teamId ? { ...privateLibrary, files, categories: [...(teamView?.categories || []), ...privateLibrary.categories.filter(c => c.kind === 'file')], phrases: teamView?.phrases || [] } : { ...privateLibrary, files, categories: [...privateLibrary.categories, ...(members?.categories || [])], phrases: [...privateLibrary.phrases, ...(members?.phrases || [])] };
   }, [privateLibrary, teamId, teamView, members, teamStatus.server, teamStatus.user?.id]);
-  const scopeCanEdit = !teamId || teamView?.team.editable === true;
+  const scopeCanEdit = !teamId || (!!teamView?.team.editable && !teamStatus.offline && !teamStatus.user?.mustChangePassword);
   const writableCategory = (id: string) => scopeCanEdit && library.categories.some(c => c.id === id && !c.readOnly);
   const scopeMemory = useRef(new Map<string, { root: string; collapsed: Set<string>; scroll: number }>());
   const pendingScope = useRef<string | null>(null);
@@ -153,11 +155,14 @@ export function MainWindow({ library: privateLibrary, refresh }: { library: Libr
   const noticeScopeRef = useRef(noticeScope); const previousNoticeScope = useRef(noticeScope); noticeScopeRef.current = noticeScope;
   useEffect(() => { if (previousNoticeScope.current !== noticeScope) { previousNoticeScope.current = noticeScope; notices.clear(); } }, [noticeScope]);
   const pendingDeliveries = usePendingDeliveryNotices(noticeScope, 'main');
+  useEffect(() => {
+    if (guideError) { setMessage(guideError); consumeGuideError?.(''); }
+  }, [guideError, consumeGuideError, setMessage]);
   const pendingDelivery = pendingDeliveries.items[0];
   const showPending = !!pendingDelivery && (pendingDelivery.status === 'interrupted' || (!pendingDeliveries.problem && notices.current?.kind !== 'warning'));
   const showDeliveryProblem = !showPending && !!pendingDeliveries.problem && notices.current?.kind !== 'warning';
   const showProgress = !showPending && !showDeliveryProblem && !!deliveryProgress.waiting && (!notices.current || notices.current.kind === 'success' || notices.current.kind === 'progress');
-  const activeNotice = showPending ? { message: pendingDelivery.message, kind: pendingDelivery.status === 'interrupted' ? 'warning' as const : 'error' as const, title: pendingDelivery.status === 'interrupted' ? '操作已中断，请先检查目标' : undefined } : showDeliveryProblem ? { message: pendingDeliveries.problem, kind: 'warning' as const, title: '请先检查目标，投递结果暂不可用' } : showProgress ? undefined : notices.current;
+  const activeNotice = showPending ? { message: pendingDelivery.message, kind: pendingDelivery.status === 'interrupted' ? 'warning' as const : 'error' as const, title: pendingDelivery.status === 'interrupted' ? '已中断，请核对聊天窗口' : undefined } : showDeliveryProblem ? { message: pendingDeliveries.problem, kind: 'warning' as const, title: '请核对聊天窗口' } : showProgress ? undefined : notices.current;
   // 选择云文件时固定账号、库和分类，后续切换不能把附件保存到另一个目标。
   const [cloudTarget, setCloudTarget] = useState<{ epoch: number; server: string; userId: string; libraryId?: string; teamId: string; lifecycle?: number; categoryId: string; groupId: string } | null>(null);
   const cloudAvailable = !!teamStatus.companyFiles && !!teamStatus.user && !teamStatus.offline && !teamStatus.user.mustChangePassword && scopeCanEdit && (!teamId || teamStatus.teams.some(t => t.teamId === teamId && t.editable));
@@ -170,7 +175,12 @@ export function MainWindow({ library: privateLibrary, refresh }: { library: Libr
   const searchUsage = (): SearchUsage | undefined => privateLibrary.libraryId ? { query, libraryId: privateLibrary.libraryId } : undefined;
   const chooseHistory = (value: string) => { composing.current = false; setQuery(value); setResults([]); setSearchSource(null); setSearchIndex(0); setSearching(true); repeatSearch(v => v + 1); searchRef.current?.focus(); };
   const [shortcutPhrase, setShortcutPhrase] = useState<(Phrase & { shortcutEpoch?: number }) | null>(null);
-  useEffect(() => { if (menu) (menu.primary ? document.querySelector<HTMLElement>('.context-menu') : document.querySelector<HTMLElement>('.context-menu button:not(:disabled)') || document.querySelector<HTMLElement>('.context-menu'))?.focus(); }, [menu]);
+  useEffect(() => {
+    if (!menu) return;
+    const panel = document.querySelector<HTMLElement>('.context-menu');
+    const first = menu.categoryPage?.manage ? panel?.querySelector<HTMLElement>('.category-menu-back') : !menu.primary && panel?.querySelector<HTMLElement>('button:not(:disabled)');
+    (first || panel)?.focus();
+  }, [menu]);
   useEffect(() => { setMenu(null); void nativeMenuRef.current?.close().catch(() => {}); }, [teamStatus.sessionEpoch, teamStatus.server, teamStatus.user?.id, teamStatus.offline, teamStatus.companyFiles, teamStatus.user?.mustChangePassword, scopeCanEdit, cloudAvailable, teamId, privateLibrary.libraryId]);
   const nativeMenuRef = useRef<NativeMenu | null>(null);
   useEffect(() => () => { void nativeMenuRef.current?.close().catch(() => {}); }, []);
@@ -259,8 +269,8 @@ export function MainWindow({ library: privateLibrary, refresh }: { library: Libr
       const report = await call<DeliveryReport>('deliver_content', { id: visibleKey, kind, mode, target, ...(triggerKey ? { triggerKey } : {}) });
       if (scope !== noticeScopeRef.current) return;
       if (report.noticeStored) void pendingDeliveries.refresh();
-      if (report.status === 'submitted') { notices.success(mode === 'send' ? `已向目标提交 ${report.completedSegments} 段话术` : '已向目标提交插入操作'); if (settings.exitSearch) clearSearch(); if (usage) await history.record(usage); }
-      else if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '操作已中断，请先检查目标');
+      if (report.status === 'submitted') { notices.success(mode === 'send' ? `已提交 ${report.completedSegments} 段话术` : '已提交插入操作'); if (settings.exitSearch) clearSearch(); if (usage) await history.record(usage); }
+      else if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '已中断，请核对聊天窗口');
       else if (!report.noticeStored) setMessage(report.error || '操作已停止');
     } catch (e) { if (scope === noticeScopeRef.current) setMessage(String(e)); } finally { busyRef.current = false; setBusy(false); }
   }, [settings.exitSearch, results, history.record, searchScope, searchStamp]);
@@ -268,7 +278,7 @@ export function MainWindow({ library: privateLibrary, refresh }: { library: Libr
     let disposed = false; const unlisteners: (() => void)[] = [];
     const on = <T,>(name: string, fn: (payload: T) => void) => { void listen<T>(name, e => fn(e.payload)).then(un => disposed ? un() : unlisteners.push(un)); };
     on<string>('ui-action', action => { if (action === 'search') { setFocusSearch(true); if (!libraryRef.current.settings.showSearch) void changeSettings('showSearch', true); } if (action === 'show') { clearSearch(); setHistoryActive(false); listRef.current?.focus(); } if (action === 'common') { setHistoryActive(false); setKind('phrase'); setFocusCommon(true); if (!libraryRef.current.settings.showCommon) void changeSettings('showCommon', true); } if (action === 'settings') run(() => openWindow('settings')); });
-    on<DeliveryReport>('shortcut-delivery', report => { if (report.noticeStored) void pendingDeliveries.refresh(); if (report.status === 'submitted') { if (libraryRef.current.settings.exitSearch) clearSearch(); } else if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '快捷键操作已中断，请先检查目标'); else if (!report.noticeStored) setMessage(report.error || '快捷键操作已停止'); });
+    on<DeliveryReport>('shortcut-delivery', report => { if (report.noticeStored) void pendingDeliveries.refresh(); if (report.status === 'submitted') { if (libraryRef.current.settings.exitSearch) clearSearch(); } else if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '已中断，请核对聊天窗口'); else if (!report.noticeStored) setMessage(report.error || '快捷键操作已停止'); });
     void listen<string>('search-history-focus', e => { if (e.payload === libraryRef.current.libraryId) { setQuery(''); setFocusSearch(true); } }).then(un => disposed ? un() : unlisteners.push(un));
     // Windows 切换前台窗口时 WebView 可能仍报告 DOM 有焦点，以原生窗口失焦补齐收起。
     void listen('tauri://blur', () => setHistoryActive(false), { target: { kind: 'Window', label: 'main' } }).then(un => disposed ? un() : unlisteners.push(un));
@@ -289,7 +299,7 @@ export function MainWindow({ library: privateLibrary, refresh }: { library: Libr
     }).catch(e => { if (active) { setSearchSource(previous => previous ? { ...previous, valid: false } : null); setMessage(String(e)); setSearching(false); setSearchFailed(true); } }); }, 100);
     return () => { active = false; clearTimeout(timer); };
   }, [query, searchScope, searchStamp, compositionVersion, searchVersion]);
-  useEffect(() => { const close = (e: globalThis.MouseEvent) => { if (!(e.target as Element).closest('.context-menu')) setMenu(null); }; const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !composing.current && !document.querySelector('dialog[open]')) { if (document.querySelector('.context-menu')) { e.preventDefault(); setMenu(null); menuTrigger.current?.focus(); } else { clearSearch(); setHistoryActive(false); } } }; const blur = () => setMenu(null); window.addEventListener('blur', blur); document.addEventListener('pointerdown', close); document.addEventListener('keydown', escape); return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); window.removeEventListener('blur', blur); }; }, []);
+  useEffect(() => { const close = (e: globalThis.MouseEvent) => { if (!(e.target as Element).closest('.context-menu,.display-options-trigger')) setMenu(null); }; const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !composing.current && !document.querySelector('dialog[open]')) { if (document.querySelector('.context-menu')) { e.preventDefault(); setMenu(null); menuTrigger.current?.focus(); } else { clearSearch(); setHistoryActive(false); } } }; const blur = () => setMenu(null); window.addEventListener('blur', blur); document.addEventListener('pointerdown', close); document.addEventListener('keydown', escape); return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); window.removeEventListener('blur', blur); }; }, []);
   const popup = (items: MenuItem[], x: number, y: number, primary = false, bottom?: number, search = false) => { menuTrigger.current = document.activeElement as HTMLElement; setMenu({ items, primary, bottom, search, x: Math.max(2, Math.min(x, innerWidth - (primary ? 178 : 190))), y: Math.max(2, Math.min(y, innerHeight - items.reduce((n, i) => n + (i ? 32 : 7), 4))) }); };
   // 原生分类菜单可展开到主窗口外，右键动作始终绑定被点击分类，而不是后来切换的选中项。
   async function categoryPopup(items: MenuItemOptions[], e: MouseEvent) {
@@ -355,9 +365,9 @@ export function MainWindow({ library: privateLibrary, refresh }: { library: Libr
   function categoryMenu(c: Category, e: MouseEvent) {
     (e.currentTarget as HTMLElement).focus(); menuTrigger.current = e.currentTarget as HTMLElement;
     if (c.readOnly) { e.preventDefault(); e.stopPropagation(); chooseCategory(c); popup(readOnlyCategoryItems(c), e.clientX, e.clientY); return; }
+    if (c.kind === 'phrase' && !c.parentId) { e.preventDefault(); e.stopPropagation(); chooseCategory(c); showPrimaryCategoryMenu(c, e, true); return; }
     if (teamId && c.kind === 'phrase') { e.preventDefault(); popup([{ label: '新增话术', enabled: canEdit, action: () => newPhrase(c) }, ...cloudItems(c.parentId || c.id, c.parentId ? c.id : ''), { label: '重命名', enabled: canEdit, action: () => categoryDialog(c) }, { label: '移入回收站', enabled: canEdit, action: () => deleteCategory(c) }], e.clientX, e.clientY); return; }
     e.preventDefault(); e.stopPropagation(); chooseCategory(c);
-    if (c.kind === 'phrase' && !c.parentId) { showPrimaryCategoryMenu(c, e); return; }
     if (c.kind === 'file') { popup([
       { label: '关联文件', action: () => openWindow('file-editor', '', '', '', c.id) },
       { label: '新增分类', action: () => categoryDialog(undefined, null, 'file') },
@@ -413,7 +423,7 @@ export function MainWindow({ library: privateLibrary, refresh }: { library: Libr
   ], e.clientX, e.clientY, false, undefined, isSearch); }
   function publishToTeam(id: string, contentKind: 'phrase' | 'category') {
     const phrases = privateLibrary.phrases.filter(p => contentKind === 'phrase' ? p.id === id : p.rootId === id);
-    setDialog({ title: '复制到共享话术', submit: '确认复制', fields: <><p>将{contentKind === 'phrase' ? `「${labelOf(phrases[0])}」` : `该一级分类的 ${phrases.length} 条话术`}连同图片、附件复制到目标共享话术，新建独立分类。成员将可以看到这些内容。</p><label>目标共享话术<select name="team" required>{teamStatus.teams.filter(t => t.editable).map(t => <option key={t.teamId} value={t.teamId}>{t.name}</option>)}</select></label><div className="publish-preview">{phrases.slice(0, 20).map(p => <p key={p.id}>{labelOf(p)} · 图片 {p.segments.flatMap(s => s.blocks).filter(b => b.kind === 'image').length} · 文件 {p.segments.flatMap(s => s.blocks).filter(b => b.kind === 'file').length}</p>)}</div></>, onSubmit: async f => { await call('publish_private_to_team', { teamId: String(f.get('team')), id, kind: contentKind }); notices.success('已复制到共享话术，私人原件独立保留'); } });
+    setDialog({ title: '复制到共享话术', submit: '确认复制', fields: <><p>将{contentKind === 'phrase' ? `「${labelOf(phrases[0])}」` : `该一级分类的 ${phrases.length} 条话术`}连同图片、附件复制到目标共享话术，新建独立分类。成员将可以看到这些内容。</p><label>目标共享话术<select name="team" required>{teamStatus.teams.filter(t => t.editable).map(t => <option key={t.teamId} value={t.teamId}>{t.name}</option>)}</select></label><div className="publish-preview">{phrases.slice(0, 20).map(p => <p key={p.id}>{labelOf(p)} · 图片 {p.segments.flatMap(s => s.blocks).filter(b => b.kind === 'image').length} · 文件 {p.segments.flatMap(s => s.blocks).filter(b => b.kind === 'file').length}</p>)}</div></>, onSubmit: async f => { await call('publish_private_to_team', { teamId: String(f.get('team')), id, kind: contentKind }); notices.success('已复制到共享话术'); } });
   }
   /** 文件右键绑定点击时的主键集合；多选复制、移动与移除均由 Rust 事务处理。 */
   function fileMenu(f: LinkedFile, e: MouseEvent, isSearch = false) {
@@ -423,7 +433,7 @@ export function MainWindow({ library: privateLibrary, refresh }: { library: Libr
     popup([
       { label: '发到输入区（双击）', enabled: single && !busy && !f.missing, action: () => deliver(f.id, 'file', 'insert', undefined, usage) },
       { label: '直接发送', enabled: single && !busy && !f.missing, action: () => deliver(f.id, 'file', 'send', undefined, usage) },
-      { label: '复制文件', enabled: !busy, action: async () => { await call('copy_linked_files', { ids }); notices.success(`已复制${ids.length}个文件，可在目标程序粘贴`); } }, null,
+      { label: '复制文件', enabled: !busy, action: async () => { await call('copy_linked_files', { ids }); notices.success(`已复制 ${ids.length} 个文件`); } }, null,
       { label: '新增', action: () => openWindow('file-editor', '', '', '', f.categoryId) },
       { label: '修改显示名', enabled: single, action: () => setDialog({ title: '修改显示名', fields: <><label>显示名<input type="text" name="name" defaultValue={f.name} maxLength={200} required autoFocus /></label><p>只修改列表显示名，源文件名称保持不变；云端名称也不会修改。</p></>, onSubmit: async form => { await call('rename_linked_file', { id: f.id, name: String(form.get('name')) }); } }) },
       ...(f.cloud && f.canRename ? [{ label: '重命名云文件', enabled: single, action: async () => {
@@ -448,55 +458,73 @@ export function MainWindow({ library: privateLibrary, refresh }: { library: Libr
     else { setSelectedFiles([f.id]); fileAnchor.current = f.id; }
     setSelected(f.id);
   }
-  function exportCategory(c: Category) { void openWindow('settings', '', '', '导出数据', c.id, '', teamId); }
-  const managementMenu = () => [
-    { label: '账号', action: () => openWindow('settings', '', '', '账号') },
-    ...((teamStatus.companyFiles || teamStatus.cloudCommands) ? [{ label: '闪云中心', enabled: !!teamStatus.user && !teamStatus.user.mustChangePassword, action: () => openWindow('company-files') }] : []),
-    ...(teamStatus.user?.admin ? [{ label: '账号管理', enabled: !teamStatus.offline && !teamStatus.user.mustChangePassword, action: () => openWindow('user-management') }] : []),
-    ...(teamStatus.user ? [{ label: '共享话术管理', enabled: !teamStatus.offline && !teamStatus.user.mustChangePassword, action: () => openWindow('team-management', '', '', 'teams', '', '', teamId) }] : []),
-  ];
   const readOnlyCategoryItems = (c: Category): MenuItem[] => [
     { label: `来自${c.sourceLabel} · 分类只读`, enabled: false, action: () => {} },
     { label: '成员话术', action: () => openWindow('settings', '', '', '账号') },
     { label: '新增本人一级分类', action: () => categoryDialog(undefined, null, 'phrase') },
   ];
-  function showPrimaryCategoryMenu(c: Category | undefined, e: MouseEvent) {
-    // 分类菜单只承载分类相关操作，全局账号和管理入口集中在主菜单。
-    (e.currentTarget as HTMLElement).focus();
+  function showPrimaryCategoryMenu(c: Category | undefined, e: MouseEvent, manage = false) {
+    const trigger = e.currentTarget as HTMLElement;
+    trigger.focus();
     if (c?.readOnly) { popup(readOnlyCategoryItems(c), e.clientX, e.clientY); return; }
-    if (teamId) { popup([
-      { label: '新增话术', enabled: canEdit && !!c, action: () => c && newPhrase(c) }, ...cloudItems(c?.id || ''), { label: '新增一级分类', enabled: canEdit, action: () => categoryDialog() }, { label: '新增二级分类', enabled: canEdit && !!c, action: () => c && categoryDialog(undefined, c.id, 'phrase') },
-      { label: '重命名', enabled: canEdit && !!c, action: () => c && categoryDialog(c) }, { label: '移入回收站', enabled: canEdit && !!c, action: () => c && deleteCategory(c) },
-      { label: '回收站', enabled: canEdit, action: () => openWindow('recycle-bin', '', '', '', '', '', teamId) },
-      { label: '导入数据', enabled: canEdit, action: () => openWindow('settings', '', '', '导入数据', '', '', teamId) }, { label: '导出数据', action: () => openWindow('settings', '', '', '导出数据', c?.id || '', '', teamId) },
-    ], e.clientX, e.clientY); return; }
-    const transfer = roots.filter(c => !c.readOnly).length > 1;
-    const anchor = e.currentTarget.getBoundingClientRect();
-    popup([
-      { label: '新增话术', enabled: !!c, action: () => c && newPhrase(c) }, ...cloudItems(c?.id || ''),
-      { label: '新增二级分类', enabled: !!c, action: () => c && categoryDialog(undefined, c.id, 'phrase') },
-      { label: '新增同级分类', action: () => categoryDialog(undefined, null, 'phrase') },
-      { label: '重命名', enabled: !!c, action: () => c && categoryDialog(c) },
-      { label: '删除', enabled: !!c, action: () => c && deleteCategory(c) },
-      { label: '快速排序一级分类', enabled: roots.filter(c => !c.readOnly).length > 1, action: () => categorySort(null) },
-      { label: '复制到', enabled: !!c && transfer, action: () => c && transferCategory(c, true) },
-      { label: '移动到', enabled: !!c && transfer, action: () => c && transferCategory(c, false) },
-      { label: '导出该一级分类的话术', enabled: !!c, action: () => c && exportCategory(c) },
-      { label: '复制到共享话术', enabled: !!c && teamStatus.teams.some(t => t.editable), action: () => c && publishToTeam(c.id, 'category') },
-      { label: '设置一级分类背景色', enabled: !!c, action: () => c && openWindow('settings', '', '', '界面设置', c.id) },
-      { label: '设置一级分类区域高度', action: () => setDialog({ title: '设置一级分类区域高度', fields: <><label>最小高度（31—200像素）<input name="height" type="number" min={31} max={200} defaultValue={settings.categoryHeight} required autoFocus /></label><p>一级分类自动换行，超过200像素可滚动。</p></>, onSubmit: async f => { await call('patch_settings', { patch: { categoryHeight: Number(f.get('height')) } }); } }) },
-    ], e.clientX || anchor.left, e.clientY || anchor.bottom, true);
+    const editable = !!c && writableCategory(c.id);
+    const transfer = roots.filter(category => !category.readOnly).length > 1;
+    const home: MenuItem[] = [
+      { label: '新增话术', enabled: editable, action: () => c && newPhrase(c) },
+      ...cloudItems(c?.id || ''),
+      { label: '新增二级分类', enabled: editable, action: () => c && categoryDialog(undefined, c.id, 'phrase') },
+      { label: '管理当前分类', nextPage: true, enabled: !!c || !!teamId, action: () => switchCategoryPage(true) },
+    ];
+    const actions: MenuItem[] = [
+      { label: '重命名', enabled: editable, action: () => c && categoryDialog(c) },
+      ...(teamId ? [
+        { label: '回收站', enabled: scopeCanEdit, action: () => openWindow('recycle-bin', '', '', '', '', '', teamId) },
+        { label: '导入数据', enabled: scopeCanEdit, action: () => openWindow('settings', '', '', '导入数据', '', '', teamId) },
+      ] : [
+        { label: '一级分类排序', enabled: transfer, action: () => categorySort(null) },
+        { label: '复制到…', enabled: editable && transfer, action: () => c && transferCategory(c, true) },
+        { label: '移动到…', enabled: editable && transfer, action: () => c && transferCategory(c, false) },
+        { label: '复制到共享话术', enabled: editable && !teamStatus.offline && !teamStatus.user?.mustChangePassword && teamStatus.teams.some(t => t.editable), action: () => c && publishToTeam(c.id, 'category') },
+      ]),
+      { label: c ? '导出本分类话术' : '导出数据', enabled: !!c || !!teamId, action: () => openWindow('settings', '', '', '导出数据', c?.id || '', '', teamId) },
+      null,
+      { label: '移入回收站', enabled: editable, danger: true, action: () => c && deleteCategory(c) },
+    ];
+    const anchor = trigger.getBoundingClientRect();
+    const x = manage ? e.clientX : anchor.left, y = manage ? e.clientY : anchor.bottom;
+    // 两页共用一个锚点，预留管理页的高度，窄窗切页时不会跳位或盖到窗口外。
+    const height = actions.reduce((sum, item) => sum + (item ? 32 : 7), 36);
+    menuTrigger.current = trigger;
+    setMenu({ x: Math.max(2, Math.min(x, innerWidth - 178)), y: Math.max(2, Math.min(y, innerHeight - height)), primary: true, items: manage ? actions : home,
+      categoryPage: { title: c ? categoryLabel(c, library.categories) : '共享话术', manage, home, actions } });
+  }
+  function switchCategoryPage(manage: boolean) {
+    setMenu(current => {
+      const page = current?.categoryPage;
+      return current && page ? { ...current, items: manage ? page.actions : page.home, categoryPage: { ...page, manage } } : current;
+    });
   }
   const topCategoryMenu = (e: MouseEvent) => showPrimaryCategoryMenu(roots.find(v => v.id === root), e);
+  const displayOptionsOpen = !!menu?.items[0]?.setting;
+  function displayOptions(e: MouseEvent) {
+    if (displayOptionsOpen) { setMenu(null); return; }
+    const trigger = e.currentTarget as HTMLElement;
+    trigger.focus();
+    const anchor = trigger.getBoundingClientRect();
+    popup([
+      { label: '常用短语', setting: 'showCommon' },
+      { label: '搜索框', setting: 'showSearch' },
+    ], anchor.left, anchor.top, false, innerHeight - anchor.top + 4);
+  }
   function mainMenu(e: MouseEvent) {
-    // 左下菜单固定在触发按钮上方；小窗口缩短可见高度并滚动，始终露出工具栏。
     const anchor = e.currentTarget.getBoundingClientRect();
     popup([
-    ...(kind === 'file' ? [{ label: '新增关联文件', action: newContent, enabled: hasCategory }, { label: '刷新文件关联状态', action: refresh }, null] : []),
-    ...['常用设置', '界面设置', '吸附设置', '导入数据', '导出数据', '快捷键', '缓存管理', '关于'].map(tab => ({ label: tab, action: () => openWindow('settings', '', '', tab, kind === 'phrase' ? root : fileCategory, '', kind === 'phrase' ? teamId : '') })), null,
-    { label: '使用指引', action: () => openWindow('usage-guide') }, null,
-    { label: '回收站', action: () => openWindow('recycle-bin', '', '', '', '', '', teamId) }, null, ...managementMenu(),
-  ], anchor.left, anchor.top, false, innerHeight - anchor.top + 4); }
+      { label: '设置', action: () => openWindow('settings', '', '', '常用设置', kind === 'phrase' ? root : fileCategory, '', kind === 'phrase' ? teamId : '') },
+      ...((teamStatus.companyFiles || teamStatus.cloudCommands) ? [{ label: '闪云中心', enabled: !!teamStatus.user && !teamStatus.user.mustChangePassword, action: () => openWindow('company-files') }] : []),
+      { label: '回收站', action: () => openWindow('recycle-bin', '', '', '', '', '', teamId) },
+      { label: '使用指引', action: () => openWindow('usage-guide') },
+    ], anchor.left, anchor.top, false, innerHeight - anchor.top + 4);
+  }
   const row = (p: Phrase | null, f: LinkedFile | null, index: number, isSearch = false, hit?: SearchHit) => {
     const id = (p?.id || f?.id)!;
     return <PhraseRow key={hit ? searchHitKey(hit) : id} phrase={p || undefined} file={f || undefined} index={index} settings={settings} selected={isSearch ? index === searchIndex : f ? selectedFiles.includes(id) : selected === id} query={isSearch ? query : undefined} busy={busy || (isSearch && searchPending)}
@@ -557,16 +585,30 @@ export function MainWindow({ library: privateLibrary, refresh }: { library: Libr
     </div>}
     </div>
     </div>
-    <footer className="main-footer"><IconButton aria-label="主菜单" onClick={mainMenu}><Icon name="menu" /></IconButton><IconButton aria-label={settings.showCommon ? '隐藏常用短语' : '显示常用短语'} title={settings.showCommon ? '隐藏常用短语' : '显示常用短语'} aria-pressed={settings.showCommon} disabled={settingsSave.busy('showCommon')} aria-busy={settingsSave.busy('showCommon')} onClick={() => changeSettings('showCommon')}><Icon name={settings.showCommon ? 'eye' : 'eye-off'} /></IconButton><IconButton aria-label={settings.showSearch ? '隐藏搜索框' : '显示搜索框'} title={settings.showSearch ? '隐藏搜索框' : '显示搜索框'} aria-controls="search-bar" aria-expanded={settings.showSearch} aria-pressed={settings.showSearch} disabled={settingsSave.busy('showSearch')} aria-busy={settingsSave.busy('showSearch')} onClick={() => changeSettings('showSearch')}><Icon name={settings.showSearch ? 'eye' : 'eye-off'} /></IconButton>{busy && <Button variant="ghost" className="stop-delivery" onClick={() => run(() => call('cancel_delivery'))}>停止</Button>}<span className="footer-spacer" data-tauri-drag-region /><UpdateBadge /><IconButton aria-label="设置" title="设置" className="settings-button" onClick={() => run(() => openWindow('settings'))}><Icon name="settings" /></IconButton></footer>
+    <footer className="main-footer"><IconButton aria-label="主菜单" onClick={mainMenu}><Icon name="menu" /></IconButton><IconButton className="display-options-trigger" aria-label="显示选项" title="显示选项" aria-haspopup="menu" aria-expanded={displayOptionsOpen} onClick={displayOptions}><Icon name={settings.showCommon || settings.showSearch ? 'eye' : 'eye-off'} /></IconButton>
+      {activeNotice || showProgress ? <FooterNotice
+        key={showPending ? `pending-${pendingDelivery!.id}` : showDeliveryProblem ? 'delivery-problem' : showProgress ? `progress-${deliveryProgress.waiting!.operation}` : `notice-${notices.current!.id}`}
+        message={activeNotice?.message || '等待剪贴板释放'} title={activeNotice?.title} kind={activeNotice?.kind || 'progress'}
+        count={pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0)}
+        dismiss={() => {
+          if (showPending) void pendingDeliveries.dismiss(pendingDelivery!.id).catch(e => setMessage(String(e)));
+          else if (showDeliveryProblem) pendingDeliveries.dismissProblem();
+          else if (showProgress) deliveryProgress.dismissWaiting();
+          else if (notices.current) notices.dismiss(notices.current.id);
+        }} /> : <span className="footer-spacer" data-tauri-drag-region />}
+      {(busy || deliveryProgress.waiting) && <Button variant="ghost" className="stop-delivery" onClick={() => run(() => deliveryProgress.waiting ? call('cancel_delivery', { operationId: deliveryProgress.waiting.operation }) : call('cancel_delivery'))}>停止</Button>}
+      <UpdateBadge /><IconButton aria-label="设置" title="设置" className="settings-button" onClick={() => run(() => openWindow('settings'))}><Icon name="settings" /></IconButton></footer>
     {menu && <div className={`context-menu${menu.primary ? ' category-context-menu' : ''}`} data-search-menu={menu.search} role="menu" tabIndex={-1} style={menu.bottom === undefined ? { left: menu.x, top: menu.y } : { left: menu.x, bottom: menu.bottom, maxHeight: Math.max(0, innerHeight - menu.bottom - 2) }} onKeyDown={e => {
+      if (menu.categoryPage?.manage && (e.key === 'Escape' || e.key === 'ArrowLeft')) { e.preventDefault(); switchCategoryPage(false); return; }
       if (e.key === 'Tab') { setMenu(null); return; }
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
       e.preventDefault();
       const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]; const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
       const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : e.key === 'ArrowDown' ? (index + 1) % buttons.length : index < 0 ? buttons.length - 1 : (index - 1 + buttons.length) % buttons.length;
       buttons[next]?.focus();
-    }}>{menu.items.map((item, i) => item ? <Button variant="ghost" key={i} role="menuitem" disabled={item.enabled === false} onClick={() => { setMenu(null); run(item.action); }}>{item.label}</Button> : <div className="menu-separator" key={i} />)}</div>}
+    }}>{menu.categoryPage?.manage && <Button variant="ghost" role="menuitem" aria-label={`返回，${menu.categoryPage.title}`} title={menu.categoryPage.title} className="category-menu-back" onClick={() => switchCategoryPage(false)}><span aria-hidden="true">‹</span>{menu.categoryPage.title}</Button>}
+      {menu.items.map((item, i) => item?.setting ? <Button variant="ghost" key={item.setting} role="menuitemcheckbox" aria-checked={!!settings[item.setting]} disabled={settingsSave.busy(item.setting)} aria-busy={settingsSave.busy(item.setting)} onClick={() => changeSettings(item.setting!)}>{item.label}</Button> : item ? <Button variant="ghost" key={i} role="menuitem" danger={item.danger} className={item.nextPage ? 'category-menu-next' : undefined} disabled={item.enabled === false} onClick={() => { if (!item.nextPage) setMenu(null); run(item.action); }}>{item.label}</Button> : <div className="menu-separator" key={i} />)}</div>}
     {cloudTarget && <CompanyFilePicker limit={1} confirmLabel="下一步" close={() => { setCloudTarget(null); menuTrigger.current?.focus(); }} onConfirm={(files, epoch) => { const target = cloudTarget; setCloudTarget(null); run(async () => { if (epoch !== target.epoch || !validCloudTarget(target)) throw new Error('账号、分类或编辑权限已变化，请重新选择云文件。'); await openWindow('editor', '', '', `cloud:${epoch}:${files[0].assetId}`, target.categoryId, target.groupId, target.teamId); }); }} />}{dialog && <FormDialog key={dialog.title} spec={dialog} close={() => setDialog(null)} />}{shortcutPhrase && <ShortcutDialog id={shortcutPhrase.id} value={shortcutPhrase.shortcut} onConfirm={async shortcut => { const latest = [...privateLibrary.phrases, ...(members?.phrases || [])].find(p => p.id === shortcutPhrase.id); if (!latest) throw new Error('话术已被删除，无法设置快捷键。'); if (shortcutPhrase.id.startsWith('member:')) await call('save_member_shortcut', { id: shortcutPhrase.id, shortcut, sessionEpoch: shortcutPhrase.shortcutEpoch }); else await call('save_phrase', { phrase: { ...latest, shortcut }, afterId: null }); }} close={() => setShortcutPhrase(null)} />}
-    <Feedback message={activeNotice?.message || (deliveryProgress.waiting ? '正在等待剪贴板释放…' : '')} kind={activeNotice?.kind || 'progress'} title={activeNotice?.title} count={pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0)} clear={() => showPending ? void pendingDeliveries.dismiss(pendingDelivery!.id).catch(e => setMessage(String(e))) : showDeliveryProblem ? pendingDeliveries.dismissProblem() : showProgress ? deliveryProgress.dismissWaiting() : notices.current ? notices.dismiss(notices.current.id) : deliveryProgress.dismissWaiting()} stop={!activeNotice && deliveryProgress.waiting ? () => run(() => call('cancel_delivery', { operationId: deliveryProgress.waiting!.operation })) : undefined} />
+
   </section>;
 }

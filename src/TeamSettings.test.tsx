@@ -103,7 +103,7 @@ it('未登录以连接表单为主，密码显示切换不改变值，提交期�
   let complete!: () => void;
   vi.mocked(call).mockImplementation(async () => new Promise<void>(resolve => { complete = resolve; }));
   render(<TeamSettings />);
-  expect(screen.getByRole('heading', { name: '账号' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: '账号与团队' })).toBeTruthy();
   expect(screen.getByLabelText('服务地址')).toBeTruthy();
   expect(screen.queryByText('闪云')).toBeNull();
   const password = screen.getByLabelText('密码') as HTMLInputElement;

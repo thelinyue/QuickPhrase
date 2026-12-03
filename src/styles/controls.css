@@ -93,6 +93,10 @@ input:is([type="checkbox"], [type="radio"], [type="range"]):focus-visible { filt
 /* 一级分类菜单按参考图固定宽度与32像素行高；边缘位置在弹出前钳制，直角且可滚动。 */
 .category-context-menu { width: 176px; min-width: 0; padding: 0; max-height: calc(100vh - 4px); overflow-y: auto; z-index: 60; }
 .category-context-menu button { padding: 0 23px; }
+.category-menu-next::after { content: '›' / ''; position: absolute; right: 12px; }
+.category-context-menu .category-menu-back { position: relative; font-weight: 600; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--theme-line); border-radius: 0; }
+.category-menu-back span { position: absolute; left: 9px; }
+.category-context-menu button.ui-button--danger:not(:disabled) { color: var(--theme-danger); }
 .category-context-menu button:disabled { color: var(--theme-muted); }
 .category-context-menu button:focus-visible { background: var(--theme-hover); }
 .small-dialog { border: 1px solid var(--theme-line); padding: 18px; background: var(--theme-surface); width: min(350px, calc(100vw - 16px)); max-height: calc(100vh - 30px); color: var(--theme-text); border-radius: var(--radius-popover); box-shadow: var(--shadow-popover); }

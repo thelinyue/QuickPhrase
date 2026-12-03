@@ -164,7 +164,7 @@ describe.each([false])('主窗口搜索记录入口', dock => {
     const base = vi.mocked(call).getMockImplementation()!;
     vi.mocked(call).mockImplementation(async (name, args) => name === 'deliver_content' ? { status, completedSegments: 0, completedBlocks: 0, error: '操作已停止' } : base(name, args));
     view(dock); await search(dock, '未完成'); fireEvent.keyDown(input(dock), { key: 'Enter' });
-    expect((await screen.findByRole('alert')).textContent).toContain('操作已停止'); expect(recorded()).toHaveLength(0);
+    expect((await screen.findByRole('alert')).textContent).toContain(!dock && status === 'interrupted' ? '请核对聊天窗口' : '操作已停止'); expect(recorded()).toHaveLength(0);
   });
 
   it('清空记录不清空搜索，清空搜索不删除记录，隐藏搜索不占记录空间', async () => {

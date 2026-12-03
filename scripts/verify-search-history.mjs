@@ -72,8 +72,12 @@ async function start() {
   await invoke('mark_usage_guide_shown');
   await page.locator('.search-bar input').waitFor(); await dock.locator('.search-bar input').waitFor(); await dock.locator('.search-bar input').focus();
   // 本机其他客户端可能占用默认快捷键，关闭启动提示后再检查隔离投递回执。
-  for (const target of [page, dock]) for (let i = 0; i < 10 && await target.locator('.feedback-close').count(); i++) {
-    await click(target.locator('.feedback-close')); await target.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  for (const target of [page, dock]) for (let i = 0; i < 10; i++) {
+    const summary = target.locator('.footer-notice-line button[aria-expanded="false"]');
+    if (await summary.count()) await click(summary);
+    const close = target.locator('.feedback-close, .footer-notice-actions button').first();
+    if (!await close.count()) break;
+    await click(close); await target.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
   }
 }
 async function stop() {

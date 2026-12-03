@@ -218,6 +218,11 @@ pub fn execute(
             None => error,
         });
     }
+    if report.completed_segments > 0 {
+        if let Some(message) = &mut report.error {
+            message.push_str(&format!(" 已完成 {} 段。", report.completed_segments));
+        }
+    }
     crate::diagnostics::record(crate::diagnostics::Event::Delivery {
         stage,
         ok: report.error.is_none(),

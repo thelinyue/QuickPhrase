@@ -31,8 +31,8 @@ function SequenceBinding({ index, value, disabled, save, error }: { index: numbe
   }} /><IconButton size="compact" aria-label={`清除序号${index + 1}快捷键`} title="清除快捷键" disabled={disabled || !(draft ?? value)} onClick={() => void record('')}><Icon name="close" /></IconButton></div>;
 }
 
-const tabs = ['常用设置', '界面设置', '吸附设置', '账号', 'AI 连接', '导入数据', '导出数据', '快捷键', '缓存管理', '问题诊断', '关于'];
-const accountTab = (tab: string) => ['共享话术', '账号与同步', '账号与共享'].includes(tab) ? '账号' : tab;
+const tabs = ['常用设置', '界面设置', '吸附设置', '账号与团队', 'AI 连接', '导入数据', '导出数据', '快捷键', '缓存管理', '问题诊断', '关于'];
+const accountTab = (tab: string) => ['账号', '共享话术', '账号与同步', '账号与共享'].includes(tab) ? '账号与团队' : tab;
 const FieldErrors = createContext<Record<string, string>>({});
 function Row({ label, children, hint }: { label: ReactNode; children: ReactNode; hint?: string }) {
   const errors = useContext(FieldErrors), ref = useRef<HTMLDivElement>(null); const [message, setMessage] = useState('');
@@ -125,7 +125,7 @@ function SettingsContent({ library, initialTab, initialCategoryId = '', initialT
     void listen<{ tab: string; categoryId: string; teamId?: string }>('settings-navigation', e => {
       if (tabs.includes(accountTab(e.payload.tab))) void navigateRef.current(accountTab(e.payload.tab), () => {
         if (e.payload.categoryId) setColorCategory(e.payload.categoryId);
-        if (['导入数据', '导出数据'].includes(e.payload.tab)) { setTransferTeam(e.payload.teamId || ''); setTransferCategory(e.payload.categoryId || ''); }
+        if (['常用设置', '导入数据', '导出数据'].includes(e.payload.tab)) { setTransferTeam(e.payload.teamId || ''); setTransferCategory(e.payload.categoryId || ''); }
       });
     }).then(fn => disposed ? fn() : unlisten = fn).catch(e => setMessage(String(e)));
     return () => { disposed = true; unlisten?.(); };
@@ -209,7 +209,7 @@ function SettingsContent({ library, initialTab, initialCategoryId = '', initialT
     <section className="setting-block"><h2 className="settings-heading">删除内容</h2><div className="setting-buttons"><Button danger disabled={!library.phrases.length && !phraseCategories.length} onClick={() => deleteLocal('phrase')}>删除个人话术</Button><Button danger disabled={!library.commonPhrases.length} onClick={() => deleteLocal('common')}>删除常用短语</Button></div></section>
   </div>;
   else content = <><div className="about-brand"><img src="/shanyu.png" width="72" height="72" alt="" draggable={false} /><div><h2 className="settings-heading">闪语 QuickPhrase</h2><p>Windows 本地话术工具{appVersion && ` · v${appVersion}`}</p></div></div><UpdateSettings /><section className="setting-block"><div className="settings-section-heading"><h2 className="settings-heading">本地数据目录</h2><div className="setting-buttons"><Button variant="text" onClick={() => folder('data')}>打开数据文件夹</Button><Button disabled={!dataDirectory?.path || choosingDirectory || saving || pending} onClick={() => void chooseDataDirectory()}>{choosingDirectory ? '选择中…' : '更换目录'}</Button></div></div><p className="data-path">{dataDirectory?.path || '正在读取…'}</p>{dataDirectory?.message && <p role="status">{dataDirectory.message}</p>}<p className="settings-hint">升级与卸载会保留本地数据。</p></section></>;
-  if (tab === '账号') content = <TeamSettings />;
+  if (tab === '账号与团队') content = <TeamSettings />;
   if (tab === 'AI 连接') content = <McpSettings library={library} />;
   if (tab === '问题诊断') content = <Diagnostics />;
   return <FieldErrors.Provider value={errors}><section className="client-window settings-window"><Titlebar title="设置" minimize /><div className="settings-layout"><aside className="settings-sidebar"><nav>{tabs.map(t => <Button variant="ghost" key={t} className={tab === t ? 'active' : ''} onClick={() => { if (tab !== t) void navigate(t); }}>{t}</Button>)}</nav><div className="settings-brand"><span>闪语</span>{appVersion && <small>{appVersion}</small>}</div></aside><div key={`${tab}:${library.libraryId || ''}`} className="settings-content">{content}{[...new Set(Object.entries(errors).filter(([key]) => ['sequenceBindings', 'sequenceDirectSend', 'sequenceHotkeys', 'customHotkeys', 'globalPhraseHotkeys'].includes(key)).map(([, error]) => error))].map(error => <p key={error} role="alert" className="validation-error">{error}</p>)}</div></div>{dialog && <FormDialog spec={dialog} close={() => setDialog(null)} />}<Feedback message={notices.current?.message || ''} kind={notices.current?.kind} title={notices.current?.title} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} /></section></FieldErrors.Provider>;

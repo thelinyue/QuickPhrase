@@ -119,10 +119,10 @@
 .search-group-title { padding: 7px 16px 5px; color: var(--theme-muted); font-size: var(--font-small); line-height: 18px; }
 .search-result-group + .search-result-group { margin-top: 6px; border-top: 1px solid var(--theme-line); }
 .no-results { color: var(--theme-muted); padding: 24px 14px; }
-.main-footer { display: flex; align-items: center; height: 34px; padding: 0 7px; gap: var(--space-1); background: var(--blue); color: #fff; border-top: 1px solid var(--blue); flex-shrink: 0; user-select: none; }
-.main-footer button { display: grid; place-items: center; width: 26px; height: 28px; border: 0; background: transparent; color: #fff; padding: 0; }
-.main-footer button:is(:hover:not(:disabled), :focus-visible) { background: var(--theme-accent-hover); }
-.main-footer button svg { width: 18px; height: 18px; }
+.main-footer { position: relative; display: flex; align-items: center; height: 34px; padding: 0 7px; gap: var(--space-1); background: var(--blue); color: #fff; border-top: 1px solid var(--blue); flex-shrink: 0; user-select: none; }
+.main-footer button:where(:not(.footer-notice *)) { display: grid; place-items: center; width: 26px; height: 28px; border: 0; background: transparent; color: #fff; padding: 0; }
+.main-footer button:where(:not(.footer-notice *)):is(:hover:not(:disabled), :focus-visible) { background: var(--theme-accent-hover); }
+.main-footer button:where(:not(.footer-notice *)) svg { width: 18px; height: 18px; }
 .main-footer .settings-button svg { width: 20px; height: 20px; stroke-width: 1.5; }
 /* 短语和新增按钮共用换行布局，空列表仅一行；设置限制最大高度，超出后整栏滚动。 */
 .common-phrases { display: flex; flex-wrap: wrap; align-items: center; align-content: start; gap: 5px; flex-shrink: 0; background: var(--theme-surface); border-top: 1px solid var(--line); padding: 4px 8px; overflow-y: auto; scrollbar-width: thin; user-select: none; }
@@ -152,7 +152,19 @@
 .dock-notice-row button { flex: none; border: 0; padding: 2px 4px; background: transparent; color: var(--theme-accent); }
 .dock-notice-row button:is(:hover:not(:disabled), :focus-visible) { background: var(--theme-hover); }
 .dock-notice-detail { padding: 2px 9px 8px 21px; overflow-wrap: anywhere; line-height: 1.6; }
-.footer-spacer { flex: 1; }
+.context-menu button[role="menuitemcheckbox"][aria-checked="true"]::before { content: '✓' / ''; position: absolute; left: 8px; }
+.footer-spacer, .footer-notice { flex: 1; min-width: 0; align-self: stretch; }
+.footer-notice { display: flex; align-items: center; }
+.footer-notice-line { max-width: 100%; min-width: 0; }
+.footer-notice-line button { max-width: 100%; display: flex; gap: 4px; align-items: center; padding: 0 3px; height: 28px; color: inherit; font-size: var(--font-small); }
+.footer-notice-line button:is(:hover, :focus-visible) { background: var(--theme-accent-hover); color: #fff; }
+.footer-notice-summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.footer-notice-mark { flex: none; }
+.footer-notice-detail { position: absolute; bottom: calc(100% + 4px); left: 6px; right: 6px; max-width: 380px; margin-inline: auto; z-index: 50; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; max-height: min(40vh, 220px); border: 1px solid var(--theme-line); border-radius: var(--radius-popover); background: var(--theme-surface); color: var(--theme-text); box-shadow: var(--shadow-popover); font-size: var(--font-small); }
+.footer-notice-message { overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.footer-notice-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+.footer-notice-actions small { margin-right: auto; color: var(--theme-muted); }
+
 .titlebar-spacer { flex: 1; }
 .toolbar-spacer { flex: 1; }
 .brand-name { font-size: var(--font-caption); padding: 0 6px; }

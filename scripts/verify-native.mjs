@@ -77,6 +77,11 @@ const prepare = async (draft = '', ctrlEnter = false) => {
   assert.equal(target.focus, hostInfo.focus);
   return target;
 };
+const toggleDisplay = async label => {
+  await page.getByRole('button', { name: '显示选项' }).click();
+  await page.getByRole('menuitemcheckbox', { name: label }).click();
+  await page.keyboard.press('Escape');
+};
 const test = async (name, fn) => {
   if (filter && !name.includes(filter)) return;
   if (dockOnly && !name.startsWith('吸附代表宿主') && !name.startsWith('底部短语')) return;
@@ -168,9 +173,9 @@ try {
     await page.getByRole('button', { name: '吸附', exact: true }).click(); await poll(async () => !(await invoke('get_library')).settings.dock, '关闭吸附');
     await page.getByRole('button', { name: '置顶', exact: true }).click(); await poll(async () => (await native(['-Handle', mainHandle])).topmost, '实际窗口置顶');
     await page.getByRole('button', { name: '置顶', exact: true }).click(); await poll(async () => !(await native(['-Handle', mainHandle])).topmost, '取消置顶');
-    await page.getByRole('button', { name: '隐藏搜索框', exact: true }).click(); await poll(async () => !(await invoke('get_library')).settings.showSearch, '保存搜索隐藏');
+    await toggleDisplay('搜索框'); await poll(async () => !(await invoke('get_library')).settings.showSearch, '保存搜索隐藏');
     await page.reload(); await page.locator('.main-window').waitFor(); assert.equal(await page.locator('.search-bar').count(), 0);
-    await page.getByRole('button', { name: '显示搜索框', exact: true }).click(); await page.locator('.search-bar input').waitFor();
+    await toggleDisplay('搜索框'); await page.locator('.search-bar input').waitFor();
     await page.evaluate(() => document.addEventListener('contextmenu', e => { window.__qaMenuPrevented = e.defaultPrevented; }));
     const list = page.locator('.content-list'); const rect = await list.boundingBox();
     await list.click({ button: 'right', position: { x: 15, y: rect.height - 20 } });
@@ -232,7 +237,7 @@ try {
     await common(deleted).waitFor(); await common(deleted).click({ button: 'right' }); await menuSelect(3);
     await poll(async () => (await native(['-ProcessId', String(app.pid), '-Title', '删除常用短语']).catch(() => null))?.visible, '短语删除确认');
     await native(['-Action', 'key', '-Key', '13']); await poll(async () => !(await invoke('get_library')).commonPhrases.some(p => p.id === deleted), '删除短语');
-    await page.getByRole('button', { name: '隐藏常用短语', exact: true }).click(); await poll(async () => await page.locator('.common-phrases').count() === 0, '隐藏主面板');
+    await toggleDisplay('常用短语'); await poll(async () => await page.locator('.common-phrases').count() === 0, '隐藏主面板');
     assert.deepEqual(await commonIds(commonDock), ids); await native(['-Action', 'key', '-Key', '48', '-Alt']); await page.locator('.common-phrases').waitFor();
     assert.equal(await page.locator('[data-common]').first().evaluate(button => button === document.activeElement), true, '常用短语快捷键聚焦第一个短语');
     await common(shortId).click({ button: 'right' }); await menuSelect(5); let sorting = await routeWindow('common-sort');
@@ -306,10 +311,10 @@ try {
       const target = await prepare('等待提示草稿：');
       await control('hold', { milliseconds: cancel ? 2500 : 1600 });
       const task = deliver(b, 'insert', target);
-      await page.locator('.feedback-progress').getByText('正在等待剪贴板释放…').waitFor();
-      if (cancel) await page.locator('.feedback-progress').getByRole('button', { name: '停止' }).evaluate(button => button.click());
+      await page.getByText('等待剪贴板释放', { exact: true }).waitFor();
+      if (cancel) await page.locator('.main-footer').getByRole('button', { name: '停止' }).evaluate(button => button.click());
       const report = await task;
-      await page.locator('.feedback-progress').waitFor({ state: 'detached' });
+      await page.getByText('等待剪贴板释放', { exact: true }).waitFor({ state: 'detached' });
       assert.equal(report.status, cancel ? 'failed' : 'submitted', JSON.stringify(report));
       assert.equal((await receipt()).events.filter(e => e.kind === 'paste-text').length, cancel ? 0 : 1);
       assert.equal((await sent()).length, 0);
@@ -387,6 +392,7 @@ try {
       const report = await task;
       assert.equal(report.status, 'interrupted', JSON.stringify(report));
       assert.equal(report.completedSegments, 1);
+      assert.match(report.error, /已完成 1 段/);
       assert.equal(report.completedBlocks, 1);
       assert.match(report.error, /已提交1块内容，请先检查/);
       assert.equal((await sent()).length, 1);
@@ -441,49 +447,32 @@ try {
     await commonDock.screenshot({ path: path.join(root, 'delivery-dock-notice.png') });
     await invoke('save_settings', { settings: { ...dockSettings, dockCommon: false } });
     await poll(async () => !(await native(['-Handle', commonHandle])).visible, '隐藏来源底栏');
-    await page.locator('.feedback-error').getByText(/取消/).waitFor();
+    await page.locator('.footer-notice-line[role=alert]').getByText(/取消/).waitFor();
     const mainRect = (await native(['-Handle', mainHandle])).rect;
     await native(['-Action', 'move', '-Handle', mainHandle, '-X', String(mainRect.left), '-Y', String(mainRect.top), '-Width', '300', '-Height', '400']);
     await delay(250);
-    const text = page.locator('.feedback-message'); const originalText = await text.textContent();
-    await text.evaluate(element => { element.textContent = '需要检查目标输入区后再试。'.repeat(3); window.dispatchEvent(new Event('resize')); });
-    await page.getByRole('button', { name: '查看详情' }).waitFor();
-    await native(['-Action', 'move', '-Handle', mainHandle, '-X', String(mainRect.left), '-Y', String(mainRect.top), '-Width', '600', '-Height', '400']);
-    await poll(async () => await page.evaluate(() => innerWidth) > 500, '扩大提示窗口');
-    await page.getByRole('button', { name: '查看详情' }).waitFor({ state: 'detached' });
-    const wideNotice = await page.locator('.feedback').boundingBox();
-    assert.ok(wideNotice.width <= 381, '宽窗口中的提示不应铺满整行');
-    await native(['-Action', 'move', '-Handle', mainHandle, '-X', String(mainRect.left), '-Y', String(mainRect.top), '-Width', '300', '-Height', '400']);
-    await poll(async () => await page.evaluate(() => innerWidth) < 350, '缩小提示窗口');
-    await page.getByRole('button', { name: '查看详情' }).waitFor();
-    await text.evaluate(element => { element.textContent = '测试长提示：' + '需要检查目标输入区。'.repeat(60); window.dispatchEvent(new Event('resize')); });
-    await page.getByRole('button', { name: '查看详情' }).waitFor();
+    const trigger = page.locator('.footer-notice-line button');
+    const footer = page.locator('.main-footer');
+    const geometry = () => footer.evaluate(el => ({
+      height: el.getBoundingClientRect().height,
+      positions: [...el.querySelectorAll(':scope > button, .brand-update')].map(b => b.getBoundingClientRect().x),
+    }));
+    const beforeExpand = await geometry();
+    assert.equal(beforeExpand.height, 34);
     for (const theme of ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange']) {
       await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
-      const dimensions = await page.locator('.feedback').evaluate(element => {
-        const rect = element.getBoundingClientRect(); const button = element.querySelector('.feedback-close').getBoundingClientRect();
-        const message = element.querySelector('.feedback-message');
-        return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, noticeWidth: rect.width, noticeHeight: rect.height, width: innerWidth, height: innerHeight, buttonTop: button.top, buttonBottom: button.bottom, truncated: message.scrollHeight > message.clientHeight };
-      });
-      assert.ok(dimensions.left >= 0 && dimensions.top >= 0 && dimensions.right <= dimensions.width + 1 && dimensions.bottom <= dimensions.height + 1, `${theme} 提示应在最小窗口内`);
-      assert.ok(dimensions.noticeWidth <= Math.min(380, dimensions.width * 0.9) + 1 && dimensions.noticeHeight <= 75 && dimensions.truncated, `${theme} 长提示默认应保持紧凑并显示摘要`);
-      assert.ok(dimensions.buttonTop >= dimensions.top && dimensions.buttonBottom <= dimensions.bottom, `${theme} 关闭按钮应可见`);
+      await trigger.focus(); await page.keyboard.press('Enter');
+      const detail = page.getByRole('region', { name: '提示详情' });
+      await detail.waitFor(); assert.match(await detail.textContent(), /取消/);
+      const panel = await detail.boundingBox(); const toolbar = await footer.boundingBox();
+      assert.ok(panel.x >= 0 && panel.y >= 0 && panel.y + panel.height <= toolbar.y);
+      assert.deepEqual(await geometry(), beforeExpand);
+      await page.keyboard.press('Escape'); await detail.waitFor({ state: 'detached' });
+      assert.ok(await trigger.evaluate(el => document.activeElement === el));
     }
     await page.screenshot({ path: path.join(root, 'delivery-main-compact-notice.png') });
-    await page.getByRole('button', { name: '查看详情' }).evaluate(button => button.click());
-    const expandedNotice = await page.locator('.feedback').evaluate(element => {
-      const rect = element.getBoundingClientRect(); const button = element.querySelector('.feedback-close').getBoundingClientRect();
-      const message = element.querySelector('.feedback-message');
-      message.scrollTop = message.scrollHeight;
-      return { height: rect.height, limit: Math.min(innerHeight * 0.4, 220), scroll: message.scrollHeight > message.clientHeight, focusable: message.tabIndex === 0, buttonTop: button.top, buttonBottom: button.bottom, top: rect.top, bottom: rect.bottom };
-    });
-    assert.ok(expandedNotice.height <= expandedNotice.limit + 1 && expandedNotice.scroll && expandedNotice.focusable && expandedNotice.buttonTop >= expandedNotice.top && expandedNotice.buttonBottom <= expandedNotice.bottom, '展开长提示应可用键盘聚焦、滚动且关闭按钮保持可见');
-    await page.screenshot({ path: path.join(root, 'delivery-main-expanded-notice.png') });
-    await page.getByRole('button', { name: '收起详情' }).evaluate(button => button.click());
-    await page.getByRole('button', { name: '查看详情' }).evaluate(button => button.click());
-    assert.equal(await text.evaluate(element => element.scrollTop), 0, '重新展开应从提示开头阅读');
-    await page.getByRole('button', { name: '收起详情' }).evaluate(button => button.click());
-    await text.evaluate((element, value) => { element.textContent = value; window.dispatchEvent(new Event('resize')); }, originalText);
+    await trigger.click(); await page.screenshot({ path: path.join(root, 'delivery-main-expanded-notice.png') });
+    await page.keyboard.press('Escape');
     await page.evaluate(() => { document.documentElement.dataset.theme = 'default'; });
     for (const containerClass of ['company-content', 'cloud-selection']) {
       const layout = await page.evaluate(containerClass => {
@@ -503,7 +492,7 @@ try {
     await invoke('save_settings', { settings: dockSettings });
     await poll(async () => (await native(['-Handle', commonHandle])).visible, '无激活重新显示底栏');
     await commonDock.locator('.dock-notice-row').getByText(/取消/).waitFor();
-    await poll(async () => await page.locator('.feedback-error').filter({hasText:/取消/}).count() === 0, '回执返回底栏');
+    await poll(async () => await page.locator('.footer-notice-line[role=alert]').filter({hasText:/取消/}).count() === 0, '回执返回底栏');
     assert.equal((await native(['-Handle', commonHandle])).foreground, info.hwnd, '重新显示底栏不抢焦点');
     await commonDock.getByRole('button', { name: '关闭提示' }).evaluate(button => button.click());
     await poll(async () => (await invoke('pending_delivery_notices')).length === 0, '逐条确认回执');
@@ -573,7 +562,7 @@ try {
     assert.equal((await fs.readdir(path.join(root, 'data', 'images'))).length, imageCount); await fs.access(filePath);
   });
   await test('全局快捷键显示隐藏与搜索定位', async () => {
-    await page.getByRole('button', { name: '隐藏搜索框', exact: true }).click(); await poll(async () => !(await invoke('get_library')).settings.showSearch, '快捷键前隐藏搜索');
+    await toggleDisplay('搜索框'); await poll(async () => !(await invoke('get_library')).settings.showSearch, '快捷键前隐藏搜索');
     await invoke('window_action', { action: 'hide' }); await native(['-Action', 'key', '-Key', '56', '-Alt']); await delay(200);
     assert.equal((await native(['-Handle', mainHandle])).visible, true); assert.equal(await page.locator('.search-bar input').evaluate(input => input === document.activeElement), true);
     assert.equal((await invoke('get_library')).settings.showSearch, true);

@@ -63,8 +63,15 @@ try {
   await until(async () => (await fetch(base + '/health')).ok);
   await startClient();
   let teamA, teamB, privateId, employeePrivateId, shared, externalAsset, employee, recipient, ownTeam, ownSnapshot, managementView, userView;
+  const openAccountAction = async label => {
+    await click(page.getByRole('button', { name: '主菜单', exact: true }));
+    await click(page.getByRole('menuitem', { name: '设置', exact: true }));
+    const settings = await view('settings'); await settings.locator('.general-settings').waitFor();
+    await hideDynamicWindows(settings); await click(settings.getByRole('button', { name: '账号与团队', exact: true }));
+    await click(settings.getByRole('button', { name: label, exact: true }));
+  };
   await check('HTTP登录、环境变量管理员首次改密和字符串账号管理', async () => {
-    await click(page.getByRole('button', { name: '设置', exact: true })); const accountView = await view('settings'); await accountView.locator('.settings-sidebar').waitFor(); await hideDynamicWindows(accountView); await click(accountView.getByRole('button', { name: '账号', exact: true }));
+    await click(page.getByRole('button', { name: '设置', exact: true })); const accountView = await view('settings'); await accountView.locator('.settings-sidebar').waitFor(); await hideDynamicWindows(accountView); await click(accountView.getByRole('button', { name: '账号与团队', exact: true }));
     await accountView.getByLabel('服务地址', { exact: true }).fill(base); await accountView.getByLabel('用户名', { exact: true }).fill('qa-admin');
     await accountView.screenshot({ path: path.join(evidence, 'account-login.png') });
     await accountView.getByLabel('密码', { exact: true }).fill(initialPassword); await accountView.locator('.team-connection').evaluate(el => el.requestSubmit());
@@ -318,7 +325,7 @@ try {
     assert.ok(!(await api('GET', 'asset-cleanup')).some(t => t.teamId === ownTeam));
   });
   await check('用户名与共享话术双窗口并存、分别复用，资料卡与创建共享话术授权', async () => {
-    await click(page.getByRole('button', { name: '主菜单', exact: true })); await click(page.getByRole('menuitem', { name: '账号管理', exact: true }));
+    await openAccountAction('账号管理');
     userView = await view('user-management'); await userView.locator('.user-management').waitFor(); await hideDynamicWindows(userView);
     assert.deepEqual(await userView.evaluate(() => ({ width: innerWidth, height: innerHeight })), { width: 620, height: 620 });
     assert.deepEqual(await managementView.evaluate(() => ({ width: innerWidth, height: innerHeight })), { width: 680, height: 600 });
@@ -336,7 +343,7 @@ try {
     await click(permission); await until(() => api('GET', 'users'), users => users.some(u => u.username === '0003' && u.canCreateTeams)); await until(() => permission.isChecked());
     await userView.getByRole('searchbox', { name: '搜索用户名', exact: true }).fill('客服丙'); assert.ok(await userView.getByRole('button', { name: '修改0003的联系方式', exact: true }).count());
     await userView.screenshot({ path: path.join(evidence, 'employee-management.png') });
-    for (const menu of ['共享话术管理', '账号管理']) { await click(page.getByRole('button', { name: '主菜单', exact: true })); await click(page.getByRole('menuitem', { name: menu, exact: true })); }
+    for (const label of ['管理话术', '账号管理']) await openAccountAction(label);
     await managementView.getByRole('searchbox', { name: '搜索共享话术', exact: true }).waitFor();
     for (const route of ['team-management', 'user-management']) assert.equal(context.pages().filter(p => !p.isClosed() && p.url().includes('#' + route)).length, 1);
     await managementView.screenshot({ path: path.join(evidence, 'group-list.png') });
@@ -426,11 +433,11 @@ try {
     await delay(100); assert.equal(managementView.isClosed(), false); assert.equal(await role.inputValue(), 'member');
     assert.equal((await api('GET', `teams/${teamB}/members`)).members.find(m => m.username === 'UI0004').role, 'editor');
     await managementView.getByRole('button', { name: '关闭窗口', exact: true }).click(); await until(() => managementView.isClosed());
-    await click(page.getByRole('button', { name: '主菜单', exact: true })); await click(page.getByRole('menuitem', { name: '共享话术管理', exact: true }));
+    await openAccountAction('管理话术');
     managementView = await view('team-management'); await managementView.locator('.management-groups').waitFor(); await hideDynamicWindows(managementView);
   });
   await check('设置保留连接与管理入口；退出清理凭据与缓存', async () => {
-    await click(page.getByRole('button', { name: '设置', exact: true })); const settings = await view('settings'); await settings.locator('.settings-sidebar').waitFor(); await hideDynamicWindows(settings); await click(settings.getByRole('button', { name: '账号', exact: true }));
+    await click(page.getByRole('button', { name: '设置', exact: true })); const settings = await view('settings'); await settings.locator('.settings-sidebar').waitFor(); await hideDynamicWindows(settings); await click(settings.getByRole('button', { name: '账号与团队', exact: true }));
     await settings.locator('.team-settings').waitFor(); await settings.screenshot({ path: path.join(evidence, 'team-settings.png') });
     const identityLayout = await settings.locator('.account-user').evaluate(el => { const name = el.querySelector('.account-user-name').getBoundingClientRect(), role = el.querySelector('small').getBoundingClientRect(); return { delta: Math.abs(name.top - role.top), overlap: name.right > role.left, title: el.querySelector('.account-user-name').title }; });
     assert.ok(identityLayout.delta < 4); assert.equal(identityLayout.overlap, false); assert.ok(identityLayout.title);

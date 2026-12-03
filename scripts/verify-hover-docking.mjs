@@ -210,7 +210,8 @@ try {
   await check('主窗口最大化限制不影响独立排序窗口的最大化和还原', async () => {
     await invoke('save_category', { category: { id: '', name: '最大化验收', kind: 'phrase', parentId: null, position: 1, background: '' } });
     await page.getByRole('button', { name: '一级分类菜单', exact: true }).click();
-    await page.getByRole('menuitem', { name: '快速排序一级分类', exact: true }).click();
+    await page.getByRole('menuitem', { name: '管理当前分类', exact: true }).click();
+    await page.getByRole('menuitem', { name: '一级分类排序', exact: true }).click();
     const sort = await poll(() => context.pages().find(p => p.url().includes('#category-sort')), '独立排序窗口');
     await sort.locator('.common-sort').waitFor();
     assert.equal(await invoke('plugin:window|is_maximizable', {}, sort), true);

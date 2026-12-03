@@ -1,6 +1,6 @@
 {
   "name": "quickphrase",
-  "version": "0.2.16",
+  "version": "0.2.17",
   "private": true,
   "type": "module",
   "engines": { "node": "^22.22.2 || ^24.15.0 || >=26.0.0" },
