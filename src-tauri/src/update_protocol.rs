@@ -116,6 +116,7 @@ pub struct Release {
     pub manifest: Manifest,
     pub hash: String,
     pub store: Option<String>,
+    pub download_name: Option<String>,
 }
 pub fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -166,6 +167,7 @@ pub fn verify_metadata(
         manifest,
         hash,
         store: None,
+        download_name: None,
     })
 }
 
@@ -286,13 +288,25 @@ pub async fn fixed_release(client: &Client, config: &Config, version: &str) -> R
 pub async fn download(
     config: &Config,
     release: &Release,
-    path: &Path,
+    directory: &Path,
     cancel: &CancellationToken,
     mut progress: impl FnMut(u64, Option<u64>),
-) -> Result<()> {
+) -> Result<std::path::PathBuf> {
+    let path = directory.join(release.manifest.installer());
     if let Some(root) = &release.store {
-        match store::download(root, release, path, cancel, &mut progress).await {
-            Ok(()) => return Ok(()),
+        match store::download(root, release, &path, cancel, &mut progress).await {
+            Ok(()) => {
+                if let Some(name) = &release.download_name {
+                    let named = directory.join(name);
+                    if named != path {
+                        tokio::fs::rename(&path, &named)
+                            .await
+                            .map_err(|_| "无法保存已验证的更新安装包。")?;
+                    }
+                    return Ok(named);
+                }
+                return Ok(path);
+            }
             Err(error) if error.retryable && !cancel.is_cancelled() => {
                 let verified = fixed_release(&client()?, config, &release.manifest.version).await?;
                 if verified.hash != release.hash {
@@ -313,7 +327,8 @@ pub async fn download(
         .map_err(network_error)?
         .error_for_status()
         .map_err(network_error)?;
-    save_download(response, path, cancel, &release.hash, &mut progress).await
+    save_download(response, &path, cancel, &release.hash, &mut progress).await?;
+    Ok(path)
 }
 
 pub async fn refresh(config: &Config, release: &Release) -> Result<Release> {

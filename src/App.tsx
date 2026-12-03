@@ -597,7 +597,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
           else if (notices.current) notices.dismiss(notices.current.id);
         }} /> : <span className="footer-spacer" data-tauri-drag-region />}
       {(busy || deliveryProgress.waiting) && <Button variant="ghost" className="stop-delivery" onClick={() => run(() => deliveryProgress.waiting ? call('cancel_delivery', { operationId: deliveryProgress.waiting.operation }) : call('cancel_delivery'))}>停止</Button>}
-      <UpdateBadge /><IconButton aria-label="设置" title="设置" className="settings-button" onClick={() => run(() => openWindow('settings'))}><Icon name="settings" /></IconButton></footer>
+      <UpdateBadge allowStartupPrompt={!busy && !dialog && !shortcutPhrase && !cloudTarget && !menu} /><IconButton aria-label="设置" title="设置" className="settings-button" onClick={() => run(() => openWindow('settings'))}><Icon name="settings" /></IconButton></footer>
     {menu && <div className={`context-menu${menu.primary ? ' category-context-menu' : ''}`} data-search-menu={menu.search} role="menu" tabIndex={-1} style={menu.bottom === undefined ? { left: menu.x, top: menu.y } : { left: menu.x, bottom: menu.bottom, maxHeight: Math.max(0, innerHeight - menu.bottom - 2) }} onKeyDown={e => {
       if (menu.categoryPage?.manage && (e.key === 'Escape' || e.key === 'ArrowLeft')) { e.preventDefault(); switchCategoryPage(false); return; }
       if (e.key === 'Tab') { setMenu(null); return; }

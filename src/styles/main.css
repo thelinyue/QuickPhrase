@@ -169,6 +169,11 @@
 .toolbar-spacer { flex: 1; }
 .brand-name { font-size: var(--font-caption); padding: 0 6px; }
 .brand-update { display: inline-flex; flex-shrink: 0; }
+.startup-update-dialog[open] { display: flex; flex-direction: column; }
+.startup-update-dialog > p { flex-shrink: 0; margin: 0 0 var(--space-3); overflow-wrap: anywhere; }
+.startup-update-dialog .update-notes { min-height: 48px; margin-bottom: var(--space-3); }
+.startup-update-dialog .dialog-actions { flex: 0 0 auto; flex-wrap: wrap; margin-top: var(--space-2); }
+.startup-update-dialog progress { width: 100%; margin-top: var(--space-3); }
 .main-footer .brand-update-button { position: relative; width: auto; padding: 0 17px 0 6px; font-size: var(--font-caption); }
 .brand-update-badge { position: absolute; top: 1px; right: 0; min-width: 15px; height: 15px; padding: 0 2px; border-radius: var(--radius-popover); background: #c93225; color: #fff; font-size: 10px; line-height: 15px; font-weight: 600; }
 #phrase-title::placeholder { color: var(--theme-muted); }

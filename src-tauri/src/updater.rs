@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
+    path::PathBuf,
     sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -19,7 +20,6 @@ use tauri::{Emitter, Manager, State};
 use tokio_util::sync::CancellationToken;
 
 const META: &str = "githubUpdater";
-const DAY: u64 = 24 * 60 * 60;
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Preferences {
@@ -38,13 +38,18 @@ pub struct Status {
     last_check: u64,
     revision: u64,
     manual_install_available: bool,
+    startup_release: bool,
+}
+struct ReadyPackage {
+    directory: tempfile::TempDir,
+    path: PathBuf,
 }
 struct Inner {
     preferences: Preferences,
     status: Status,
     release: Option<Release>,
-    ready: Option<tempfile::TempDir>,
-    manual_path: Option<std::path::PathBuf>,
+    ready: Option<ReadyPackage>,
+    manual_path: Option<PathBuf>,
     cancel: CancellationToken,
 }
 /// 每次状态变化在同一把锁内递增序号，前端丢弃迟到的快照，避免进度倒退。
@@ -90,6 +95,7 @@ impl Updater {
                 last_check: preferences.last_check,
                 revision: 0,
                 manual_install_available: false,
+                startup_release: false,
             },
             preferences,
             release: None,
@@ -121,10 +127,6 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-fn due(last: u64, time: u64) -> bool {
-    last == 0 || time < last || time - last >= DAY
-}
-
 #[tauri::command]
 pub fn get_update_status(state: State<AppState>) -> Status {
     state.updater.0.lock().unwrap().status.clone()
@@ -153,6 +155,7 @@ pub fn save_update_config(
     inner.ready = None;
     inner.manual_path = None;
     inner.status.manual_install_available = false;
+    inner.status.startup_release = false;
     inner.status.release = None;
     inner.status.phase = "idle".into();
     inner.status.message.clear();
@@ -166,11 +169,7 @@ pub fn check_update(app: tauri::AppHandle) -> Result<Status> {
 fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
     let state = app.state::<AppState>();
     let mut inner = state.updater.0.lock().unwrap();
-    if inner.busy()
-        || (automatic
-            && (!inner.preferences.config.automatic
-                || !due(inner.preferences.last_check, now())
-                || inner.ready.is_some()))
+    if inner.busy() || (automatic && (!inner.preferences.config.automatic || inner.ready.is_some()))
     {
         return Ok(inner.status.clone());
     }
@@ -184,6 +183,7 @@ fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
     inner.ready = None;
     inner.manual_path = None;
     inner.status.manual_install_available = false;
+    inner.status.startup_release = false;
     inner.release = None;
     inner.status.release = None;
     inner.status.message.clear();
@@ -201,6 +201,7 @@ fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
             Ok(Some(release)) => {
                 inner.status.release = Some(release.manifest.clone());
                 inner.release = Some(release);
+                inner.status.startup_release = automatic;
                 inner.status.phase = "available".into();
                 inner.status.message = "发现新版本。".into();
             }
@@ -225,18 +226,17 @@ pub fn start_background(app: tauri::AppHandle) {
         return;
     }
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(30)).await;
-        loop {
-            if let Err(e) = start_check(&app, true) {
-                log::warn!("自动更新检查暂时无法启动：{e}");
-            }
-            tokio::time::sleep(Duration::from_secs(60)).await;
+        if let Err(e) = start_check(&app, true) {
+            log::warn!("自动更新检查暂时无法启动：{e}");
         }
     });
 }
 
 #[tauri::command]
-pub fn download_update(app: tauri::AppHandle) -> Result<Status> {
+pub fn download_update(
+    app: tauri::AppHandle,
+    install_after_download: Option<bool>,
+) -> Result<Status> {
     let state = app.state::<AppState>();
     let mut inner = state.updater.0.lock().unwrap();
     if inner.busy() || inner.ready.is_some() || inner.manual_path.is_some() {
@@ -266,12 +266,8 @@ pub fn download_update(app: tauri::AppHandle) -> Result<Status> {
                 .tempdir()
                 .map_err(|_| "无法创建更新临时目录。".to_string())?;
             let mut tick = std::time::Instant::now();
-            protocol::download(
-                &config,
-                &verified,
-                &dir.path().join(verified.manifest.installer()),
-                &cancel,
-                |done, total| {
+            let path =
+                protocol::download(&config, &verified, dir.path(), &cancel, |done, total| {
                     if tick.elapsed() < Duration::from_millis(150) && Some(done) != total {
                         return;
                     }
@@ -281,31 +277,57 @@ pub fn download_update(app: tauri::AppHandle) -> Result<Status> {
                     inner.status.downloaded = done;
                     inner.status.total = total;
                     inner.publish(&app);
-                },
-            )
-            .await?;
-            Ok::<_, String>(dir)
+                })
+                .await?;
+            Ok::<_, String>(ReadyPackage {
+                directory: dir,
+                path,
+            })
         };
         let result = download.await;
-        let state = app.state::<AppState>();
-        let mut inner = state.updater.0.lock().unwrap();
-        match result {
-            Ok(dir) => {
-                inner.ready = Some(dir);
-                inner.status.phase = "ready".into();
-                inner.status.message = "下载及签名验证完成，可以退出并安装。".into();
-            }
-            Err(e) => {
-                inner.status.phase = if cancel.is_cancelled() {
-                    "available"
-                } else {
-                    "error"
+        let auto_install = {
+            let state = app.state::<AppState>();
+            let mut inner = state.updater.0.lock().unwrap();
+            // 取消和安装交接用同一把锁决定先后。交接一旦开始，下载按钮不能再取消安装。
+            let mut auto_install = false;
+            if cancel.is_cancelled() {
+                inner.status.phase = "available".into();
+                inner.status.message = "下载已取消。".into();
+            } else {
+                match result {
+                    Ok(package) => {
+                        inner.ready = Some(package);
+                        auto_install = install_after_download == Some(true);
+                        inner.status.phase =
+                            if auto_install { "installing" } else { "ready" }.into();
+                        inner.status.message = if auto_install {
+                            "正在验证并启动安装向导。"
+                        } else {
+                            "下载及签名验证完成，可以退出并安装。"
+                        }
+                        .into();
+                    }
+                    Err(e) => {
+                        inner.status.phase = "error".into();
+                        inner.status.message = e;
+                    }
                 }
-                .into();
-                inner.status.message = e;
+            }
+            inner.publish(&app);
+            auto_install
+        };
+        if auto_install {
+            if let Err(error) = install_ready(&app, true).await {
+                let state = app.state::<AppState>();
+                let mut inner = state.updater.0.lock().unwrap();
+                // 安装开始前遇到业务占用时保留安装包，用户处理完后可手动继续。
+                if inner.status.phase == "installing" {
+                    inner.status.phase = "ready".into();
+                    inner.status.message = error;
+                    inner.publish(&app);
+                }
             }
         }
-        inner.publish(&app);
     });
     Ok(status)
 }
@@ -408,7 +430,10 @@ pub fn qa_load_update(app: tauri::AppHandle, state: State<AppState>) -> Result<S
     let _file = verified_installer(&path, &release.hash)?;
     inner.status.release = Some(release.manifest.clone());
     inner.release = Some(release);
-    inner.ready = Some(dir);
+    inner.ready = Some(ReadyPackage {
+        directory: dir,
+        path,
+    });
     inner.manual_path = None;
     inner.status.manual_install_available = false;
     inner.status.phase = "ready".into();
@@ -444,25 +469,27 @@ pub fn open_update_download_directory(app: tauri::AppHandle, state: State<AppSta
 
 #[tauri::command]
 pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
+    install_ready(&app, false).await
+}
+
+async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
     let handoff = update_activity::InstallHandoff::begin()?;
-    check_windows(&app)?;
+    check_windows(app)?;
     let (path, hash) = {
         let state = app.state::<AppState>();
         let mut inner = state.updater.0.lock().unwrap();
+        if inner.status.phase != if automatic { "installing" } else { "ready" } {
+            return Err("请等待更新下载及校验完成。".into());
+        }
         let release = inner.release.as_ref().ok_or("请先下载更新。")?;
         let path = inner
             .manual_path
             .clone()
-            .or_else(|| {
-                inner
-                    .ready
-                    .as_ref()
-                    .map(|dir| dir.path().join(release.manifest.installer()))
-            })
+            .or_else(|| inner.ready.as_ref().map(|package| package.path.clone()))
             .ok_or("请先下载更新。")?;
         let hash = release.hash.clone();
         inner.status.phase = "installing".into();
-        inner.publish(&app);
+        inner.publish(app);
         (path, hash)
     };
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -500,8 +527,8 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
     match result {
         Ok(()) => {
             // 安装器仍需要源文件，不能随 Rust 状态析构删除；系统临时目录由系统后续回收。
-            if let Some(dir) = inner.ready.take() {
-                let _ = dir.keep();
+            if let Some(package) = inner.ready.take() {
+                let _ = package.directory.keep();
             }
             handoff.commit();
             state
@@ -515,9 +542,9 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
             inner.status.phase = "ready".into();
             inner.status.message = e.clone();
             if launch_failed.load(std::sync::atomic::Ordering::Acquire) {
-                if let Some(dir) = inner.ready.take() {
-                    let name = inner.release.as_ref().unwrap().manifest.installer();
-                    inner.manual_path = Some(dir.keep().join(name));
+                if let Some(package) = inner.ready.take() {
+                    let _ = package.directory.keep();
+                    inner.manual_path = Some(package.path);
                 }
                 inner.status.manual_install_available = inner.manual_path.is_some();
                 if let Some(path) = &inner.manual_path {
@@ -537,7 +564,7 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
                 inner.status.manual_install_available = false;
                 inner.status.phase = "error".into();
             }
-            inner.publish(&app);
+            inner.publish(app);
             Err(e)
         }
     }
@@ -546,13 +573,6 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn schedule_handles_restart_and_clock_change() {
-        assert!(due(0, 10));
-        assert!(!due(100, 101));
-        assert!(due(100, 100 + DAY));
-        assert!(due(100, 50));
-    }
     #[test]
     fn preference_roundtrip_is_device_local_and_failed_package_cannot_execute() {
         let dir = tempfile::tempdir().unwrap();

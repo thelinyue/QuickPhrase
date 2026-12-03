@@ -71,7 +71,7 @@ impl DeliveryState {
 pub trait DeliveryDriver {
     fn prepare(&mut self) -> Result<()>;
     fn ensure_target(&mut self) -> Result<()>;
-    fn paste(&mut self, block: &Block) -> Result<()>;
+    fn paste(&mut self, block: &Block, single_text_send: bool) -> Result<()>;
     fn send_key(&mut self, ctrl: bool) -> Result<()>;
     fn pause(&mut self, millis: u64, cancel: &AtomicBool) -> Result<()>;
     fn pause_after_text(&mut self, cancel: &AtomicBool) -> Result<()> {
@@ -138,9 +138,12 @@ pub fn execute(
                 stage = 2;
                 driver.ensure_target()?;
                 stage = 3;
-                driver.paste(&Block::Text {
-                    text: "\r\n".into(),
-                })?;
+                driver.paste(
+                    &Block::Text {
+                        text: "\r\n".into(),
+                    },
+                    false,
+                )?;
                 stage = 4;
                 driver.pause(100, cancel)?;
             }
@@ -156,14 +159,14 @@ pub fn execute(
                 stage = 2;
                 driver.ensure_target()?;
                 stage = 3;
-                driver.paste(block)?;
-                report.completed_blocks += 1;
-                stage = 4;
-                if mode == Mode::Send
+                let single_text_send = mode == Mode::Send
                     && segments.len() == 1
                     && segment.blocks.len() == 1
-                    && matches!(block, Block::Text { .. })
-                {
+                    && matches!(block, Block::Text { .. });
+                driver.paste(block, single_text_send)?;
+                report.completed_blocks += 1;
+                stage = 4;
+                if single_text_send {
                     driver.pause_after_text(cancel)?;
                 } else if mode == Mode::Send || blocks.peek().is_some() || si + 1 < segments.len() {
                     driver.pause(120, cancel)?;
@@ -329,7 +332,7 @@ mod tests {
                 Ok(())
             }
         }
-        fn paste(&mut self, b: &Block) -> Result<()> {
+        fn paste(&mut self, b: &Block, _: bool) -> Result<()> {
             self.calls.push(match b {
                 Block::Text { text } => text.clone(),
                 Block::Image { .. } => "图片".into(),

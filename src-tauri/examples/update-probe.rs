@@ -97,13 +97,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         manifest,
         hash,
         store: None,
+        download_name: None,
     };
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join(release.manifest.installer());
-    download(
+    let path = download(
         &config,
         &release,
-        &path,
+        dir.path(),
         &tokio_util::sync::CancellationToken::new(),
         |_, _| {},
     )

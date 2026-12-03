@@ -532,10 +532,18 @@ impl DeliveryDriver for WindowsDriver {
         self.ensure_focus()?;
         self.check_clipboard()
     }
-    fn paste(&mut self, block: &Block) -> Result<()> {
+    fn paste(&mut self, block: &Block, single_text_send: bool) -> Result<()> {
         self.write_block(block)?;
         let mut ime: Option<super::trigger_input::ImeSession> = None;
         let quick_text = self.preparation_window.is_some() && matches!(block, Block::Text { .. });
+        let confirm_paste = single_text_send
+            && quick_text
+            && self
+                .trigger_input
+                .as_ref()
+                .is_some_and(|input| input.search_punctuation)
+            && unsafe { super::dock_target::supports_keyboard_replacement(hwnd(self.target.hwnd)) };
+        let focus = hwnd(self.target.focus);
         let mut before_paste = None;
         let pasted = keys(VK_V, true, || {
             self.ensure_target()?;
@@ -551,7 +559,9 @@ impl DeliveryDriver for WindowsDriver {
                 self.trigger_progress = progress;
                 result?;
             }
-            if quick_text {
+            if confirm_paste {
+                before_paste = unsafe { super::trigger_input::caret_position(focus).ok() };
+            } else if quick_text {
                 before_paste = ime.as_ref().and_then(|session| session.paste_caret());
             }
             self.ensure_target()
@@ -560,19 +570,26 @@ impl DeliveryDriver for WindowsDriver {
             self.trigger_progress = Some("本次快捷键清理与首块粘贴已提交");
         }
         let paste_at = Instant::now();
-        let restored = ime.map_or(Ok(()), |session| {
-            session
-                .restore(before_paste.filter(|_| pasted.is_ok()), || {
-                    self.ensure_target()
-                })
-                .map(|stable| {
-                    self.verified_paste_at = stable.then_some(paste_at);
-                })
-        });
+        let restored = if let Some(session) = ime {
+            session.restore(before_paste.filter(|_| pasted.is_ok()), || {
+                self.ensure_target()
+            })
+        } else if confirm_paste && pasted.is_ok() {
+            super::trigger_input::wait_for_paste(focus, before_paste, || self.ensure_target())
+        } else {
+            Ok(None)
+        };
         match (pasted, restored) {
             (Err(error), Err(restore)) => Err(format!("{error}；{restore}")),
-            (result, Ok(())) => result,
+            (Err(error), Ok(_)) => Err(error),
             (Ok(()), Err(error)) => Err(error),
+            (Ok(()), Ok(None)) if confirm_paste => {
+                Err("无法确认话术已粘贴，请检查企微输入框。".into())
+            }
+            (Ok(()), Ok(observed)) => {
+                self.verified_paste_at = (observed == Some(1)).then_some(paste_at);
+                Ok(())
+            }
         }
     }
     fn pause_after_text(&mut self, cancel: &AtomicBool) -> Result<()> {

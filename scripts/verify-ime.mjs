@@ -108,6 +108,32 @@ try {
     await settings({ searchHotkey: '8', quickSearchHotkey: '' });
     await control('buffer-events', { enabled: false });
   });
+  await check('斜杠搜索连续投递与空白粘贴', async () => {
+    assert.ok(keyboard, '请使用自绘输入宿主');
+    await prepare(false); await key(78);
+    assert.ok((await status('真实中文组字对照')).compositionBytes > 0);
+    await key(27); await settings({ quickSearchHotkey: 'Slash' });
+    const original = await native(['-Handle', String(info.hwnd)]);
+    await native(['-Action', 'move', '-Handle', String(info.hwnd), '-X', String(original.workArea.left + 100), '-Y', String(original.workArea.top + 380), '-Width', '600', '-Height', '450']);
+    for (const ignore of [false, true]) {
+      await control('reset', { draft: '' }); await focus(); await control('ime-native');
+      await key(191);
+      const quick = await until(async () => browser.contexts()[0].pages().find(p => p.url().includes('#quick-search')));
+      await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill('测试话术');
+      await quick.getByRole('option').waitFor();
+      if (ignore) await control('ignore-next-paste');
+      await native(['-Action', 'key', '-Key', '13']);
+      await until(receipt, value => value.events.some(e => e.kind === (ignore ? 'paste-ignored' : 'send')));
+      await until(async () => !quick.url().includes('#quick-search'));
+      const value = await receipt();
+      const sent = value.events.filter(event => event.kind === 'send');
+      assert.deepEqual(sent.map(event => event.value.text), ignore ? [] : ['测试话术']);
+      if (ignore) {
+        await until(() => invoke('pending_delivery_notices'), notices =>
+          notices.some(notice => notice.status === 'interrupted' && notice.message.includes('无法确认话术已粘贴')));
+      }
+    }
+  });
   await check('快捷搜索粘贴等待与保守恢复', async () => {
     await prepare(false); await key(78);
     assert.ok((await status('等待专项真实组字对照')).compositionBytes > 0);
@@ -116,7 +142,7 @@ try {
     await native(['-Action', 'move', '-Handle', String(info.hwnd), '-X', String(original.workArea.left + 100), '-Y', String(original.workArea.top + 380), '-Width', '600', '-Height', '450']);
     await invoke('save_phrase', { phrase: { id: '', title: '多行验收', rootId, groupId: null, shortcut: '', color: '', background: '', position: 2, segments: [{ blocks: [{ kind: 'text', text: '第一行\r\n第二行' }] }] } });
     const waits = [];
-    for (const mode of ['normal', 'multiline', 'delayed', 'slow-copy', 'unchanged', 'unavailable']) {
+    for (const mode of ['normal', 'multiline', 'delayed', 'slow-copy', 'blur', 'new-copy', 'cancel', 'unchanged', 'unavailable']) {
       await control('reset', { draft: '等待验收：/原稿/' }); await focus(); await control('ime-native');
       await key(191);
       const quick = await until(async () => browser.contexts()[0].pages().find(p => p.url().includes('#quick-search')));
@@ -124,17 +150,50 @@ try {
       await quick.getByRole('option').waitFor();
       if (mode === 'delayed') await control('paste-delay', { milliseconds: 180 });
       if (mode === 'slow-copy') await control('trigger-copy', { mode: 'slow-valid' });
-      if (['unchanged', 'unavailable'].includes(mode)) await control('paste-caret', { mode });
-      await native(['-Action', 'key', '-Key', '13', '-Repeats', mode === 'normal' ? '30' : '3', '-HoldMilliseconds', mode === 'normal' ? '200' : '80']);
-      const value = await until(receipt, value => value.events.some(e => e.kind === 'send'));
+      const unconfirmed = ['unchanged', 'unavailable'].includes(mode);
+      const interrupted = ['blur', 'new-copy', 'cancel'].includes(mode);
+      if (unconfirmed || interrupted) {
+        await control('paste-caret', { mode: unconfirmed ? mode : 'unchanged' });
+        // 故障夹具直接等待命令回执，避免前一个中断提示影响下一轮回车派发。
+        const delivery = quick.evaluate(async () => {
+          const api = window.__TAURI_INTERNALS__;
+          const sessionId = new URLSearchParams(location.hash.split('?')[1]).get('sessionId');
+          const hits = await api.invoke('search_scoped_content', { query: '测试话术', scope: 'phrases' });
+          return api.invoke('deliver_quick_search', { sessionId, id: hits[0].privateKey, query: '粘贴未确认' });
+        }).then(report => ({ report }), error => ({ error }));
+        if (interrupted) {
+          await until(receipt, value => value.events.some(e => e.kind === 'paste-caret'));
+          if (mode === 'blur') await control('blur');
+          if (mode === 'new-copy') await control('copy', { text: '中断验收的新复制' });
+          if (mode === 'cancel') await invoke('cancel_delivery');
+        }
+        const { report, error } = await delivery;
+        if (error) throw error;
+        assert.equal(report.status, 'interrupted');
+        if (unconfirmed) assert.match(report.error, /无法确认话术已粘贴/);
+        if (interrupted) assert.doesNotMatch(report.error, /无法确认话术已粘贴/, `必须在粘贴等待超时前执行 ${mode}`);
+        if (mode === 'new-copy') assert.equal((await native(['-ClipboardExpected', '中断验收的新复制'])).clipboardMatches, true);
+        const { libraryId } = await invoke('get_library');
+        assert.ok(!(await invoke('get_search_history', { libraryId })).includes('粘贴未确认'));
+      } else {
+        await native(['-Action', 'key', '-Key', '13', '-Repeats', mode === 'normal' ? '30' : '3', '-HoldMilliseconds', mode === 'normal' ? '200' : '80']);
+      }
+      const shouldSend = !unconfirmed && !interrupted;
+      const value = shouldSend ? await until(receipt, value => value.events.some(e => e.kind === 'send')) : await receipt();
       const sent = value.events.filter(e => e.kind === 'send'), pasted = value.events.filter(e => e.kind === 'paste-text');
-      assert.equal(sent.length, 1); assert.equal(pasted.length, 1);
-      assert.equal(sent[0].value.text, '等待验收：/原稿/' + (mode === 'multiline' ? '第一行\r\n第二行' : '测试话术'));
+      assert.equal(sent.length, shouldSend ? 1 : 0); assert.equal(pasted.length, 1);
+      const expected = '等待验收：/原稿/' + (mode === 'multiline' ? '第一行\r\n第二行' : '测试话术');
+      assert.equal(shouldSend ? sent[0].value.text : value.draft, expected);
+      if (interrupted) {
+        waits.push({ mode, pasteToSend: null });
+        await until(async () => !quick.url().includes('#quick-search'));
+        continue;
+      }
       const restored = value.events.find(e => e.kind === 'ime-message' && e.at >= pasted[0].at && e.value.state.open && (e.value.state.conversion & 1));
       assert.ok(restored, '粘贴后恢复中文模式');
-      if (['unchanged', 'unavailable'].includes(mode)) assert.ok(restored.at - pasted[0].at >= 450, '缺少可靠光标变化时保留原有等待');
-      if (['delayed', 'unchanged', 'unavailable'].includes(mode)) assert.ok(sent[0].at - restored.at >= 115, '慢路径在输入法恢复后仍保留兼容间隔');
-      waits.push({ mode, pasteToRestore: restored.at - pasted[0].at, pasteToSend: sent[0].at - pasted[0].at });
+      if (unconfirmed) assert.ok(restored.at - pasted[0].at >= 450, '缺少可靠光标变化时保留原有等待');
+      if (mode === 'delayed') assert.ok(sent[0].at - restored.at >= 115, '慢路径在输入法恢复后仍保留兼容间隔');
+      waits.push({ mode, pasteToRestore: restored.at - pasted[0].at, pasteToSend: sent.length ? sent[0].at - pasted[0].at : null });
       await until(async () => !quick.url().includes('#quick-search'));
     }
     await fs.writeFile(path.join(evidence, 'paste-waits.json'), JSON.stringify(waits, null, 2));

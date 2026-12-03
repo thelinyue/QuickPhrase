@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { getVersion } from '@tauri-apps/api/app';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { call, openWindow } from './api';
-import { Button, FormDialog, HelpPopover } from './ui';
+import { Button, DialogHeader, FormDialog, HelpPopover } from './ui';
+import { useModalClose } from './close';
 import { SettingInput, useSettingsCommit, useSettingsPreparation } from './settingsAutosave';
 
 export interface UpdateConfig { automatic: boolean; route: 'default' | 'backup' | 'custom' | 'direct'; customProxy: string; storeUrl?: string }
 export interface UpdateStatus {
-  manualInstallAvailable?: boolean;
+  manualInstallAvailable?: boolean; startupRelease?: boolean;
   config: UpdateConfig; phase: 'idle' | 'checking' | 'available' | 'current' | 'downloading' | 'ready' | 'installing' | 'error';
   release: { version: string; notes: string } | null; downloaded: number; total: number | null; message: string; lastCheck: number; revision: number;
 }
@@ -96,7 +99,7 @@ export function UpdateSettings() {
   return <section className="setting-block update-settings" aria-label="软件更新">
     <h2 className="settings-heading">软件更新<HelpPopover name="下载说明"><p>公共代理暂时不可用时，可更换线路或直连重试。</p></HelpPopover></h2>
     {config && <fieldset disabled={busy} className="update-config">
-      <label><input type="checkbox" checked={config.automatic} onChange={e => { void edit({ automatic: e.target.checked }); }} />自动检查更新，手动下载安装</label>
+      <label><input type="checkbox" checked={config.automatic} onChange={e => { void edit({ automatic: e.target.checked }); }} />启动时自动检查更新</label>
       <label>工具商店<SettingInput type="url" label="工具商店" value={config.storeUrl ?? ''} placeholder="http://192.168.101.104:9863" onEdit={value => { void mark({ storeUrl: value }); }} save={value => edit({ storeUrl: value })}/></label>
       <label>下载线路<select aria-label="下载线路" value={config.route} onChange={e => { void edit({ route: e.target.value as UpdateConfig['route'] }); }}>
         <option value="default">默认代理 · gh-proxy.com</option><option value="backup">备用代理 · ghfast.top</option><option value="custom">自定义代理</option><option value="direct">不使用 GitHub 代理</option>
@@ -118,11 +121,83 @@ export function UpdateSettings() {
   </section>;
 }
 
-/** 更新仅在底栏显示角标，悬停展示版本信息；复用已验证状态，点击只打开更新页。 */
-export function UpdateBadge() {
-  const { status } = useUpdateStatus();
+function StartupUpdateDialog({ status, current, close, accept }: { status: UpdateStatus; current: string; close: () => void; accept: (next: UpdateStatus) => void }) {
+  const titleId = useId();
+  const [pending, setPending] = useState(false);
+  const submitting = useRef(false);
+  const [error, setError] = useState('');
+  const downloading = status.phase === 'downloading';
+  const installing = status.phase === 'installing';
+  const modal = useModalClose({ close, busy: () => submitting.current || installing || downloading });
+  const run = async (action: () => Promise<void>) => {
+    if (submitting.current) return;
+    submitting.current = true;
+    setPending(true);
+    setError('');
+    try { await action(); }
+    catch (failure) { setError(String(failure)); }
+    finally { submitting.current = false; setPending(false); }
+  };
+  return createPortal(<dialog ref={modal.ref} className="small-dialog startup-update-dialog" aria-labelledby={titleId} onCancel={modal.onCancel} onKeyDown={modal.onKeyDown}>
+    <DialogHeader title="发现新版本" id={titleId} busy={pending || downloading || installing} close={() => void modal.requestClose()} />
+    <p>当前版本 {current} · 新版 v{status.release?.version}</p>
+    {status.release?.notes && <div className="update-notes" tabIndex={0} aria-label="更新说明">{status.release.notes}</div>}
+    {downloading && <>
+      <progress aria-label="更新下载进度" value={status.total ? status.downloaded : undefined} max={status.total || undefined} />
+      <p role="status">{(status.downloaded / 1024 / 1024).toFixed(1)} MB{status.total ? ` / ${(status.total / 1024 / 1024).toFixed(1)} MB` : ''}</p>
+    </>}
+    {!downloading && status.message && (status.phase !== 'available' || status.message === '下载已取消。')
+      && <p role={status.phase === 'error' || status.phase === 'ready' ? 'alert' : 'status'}>{status.message}</p>}
+    {(error || modal.error) && <p className="validation-error" role="alert">{error || modal.error}</p>}
+    {(status.phase === 'available' || status.phase === 'error') && <p>下载并校验完成后，闪语将退出并启动安装向导。</p>}
+    <div className="dialog-actions">
+      {downloading ? <Button disabled={pending} onClick={() => void run(() => call('cancel_update'))}>取消下载</Button>
+        : !installing && <Button disabled={pending} onClick={() => void modal.requestClose()}>稍后</Button>}
+      {status.manualInstallAvailable && <Button disabled={pending || installing} onClick={() => void run(() => call('open_update_download_directory'))}>打开下载目录</Button>}
+      {status.phase === 'ready' && <Button variant="primary" busy={pending} onClick={() => void run(() => call('install_update'))}>退出并安装</Button>}
+      {(status.phase === 'available' || status.phase === 'error') && <Button variant="primary" busy={pending} onClick={() => void run(async () => {
+        accept(await call<UpdateStatus>('download_update', { installAfterDownload: true }));
+      })}>{status.phase === 'error' ? '重试下载并安装' : '下载并安装'}</Button>}
+    </div>
+  </dialog>, document.body);
+}
+
+/** 主窗口共享版本快照。启动提示只消费一次，底栏角标提供后续查看入口。 */
+export function UpdateBadge({ allowStartupPrompt = false }: { allowStartupPrompt?: boolean }) {
+  const { status, accept } = useUpdateStatus();
   const [current, setCurrent] = useState('读取中…');
   const [error, setError] = useState('');
+  const [prompt, setPrompt] = useState(false);
+  const prompted = useRef(false);
+  const canPrompt = allowStartupPrompt && status?.startupRelease && status.phase === 'available' && !!status.release;
+  useEffect(() => {
+    if (!canPrompt || prompted.current) return;
+    const main = getCurrentWindow();
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    const show = () => {
+      if (disposed || prompted.current || document.querySelector('dialog[open]')) return;
+      // WebView2 可在窗口隐藏时仍报告文档有焦点，启动提示以原生窗口状态为准。
+      void Promise.all([main.isVisible(), main.isFocused(), call<{ pending: boolean }>('get_usage_guide_state')]).then(([visible, focused, guide]) => {
+        if (disposed || prompted.current || !visible || !focused || guide.pending || document.querySelector('dialog[open]')) return;
+        prompted.current = true;
+        setPrompt(true);
+      }).catch(() => {});
+    };
+    void main.onFocusChanged(event => { if (event.payload) show(); }).then(unlisten => {
+      if (disposed) unlisten();
+      else { stop = unlisten; show(); }
+    }).catch(() => {});
+    show();
+    window.addEventListener('focus', show);
+    document.addEventListener('visibilitychange', show);
+    return () => {
+      disposed = true;
+      stop?.();
+      window.removeEventListener('focus', show);
+      document.removeEventListener('visibilitychange', show);
+    };
+  }, [canPrompt]);
   useEffect(() => {
     let disposed = false;
     void getVersion().then(version => { if (!disposed) setCurrent(`v${version}`); }).catch(() => { if (!disposed) setCurrent('读取失败'); });
@@ -130,5 +205,8 @@ export function UpdateBadge() {
   }, []);
   if (!status?.release) return <span className="brand-name">闪语</span>;
   const hint = `当前版本 ${current}\n最新版本 v${status.release.version}\n点击查看并升级`;
-  return <span className="brand-update" role="status"><Button variant="ghost" className="brand-name brand-update-button" title={error || hint} aria-label={error || hint} onClick={() => { setError(''); void openWindow('settings', '', '', '关于').catch(e => setError(String(e))); }}>闪语<span className="brand-update-badge" aria-hidden="true">新</span></Button></span>;
+  return <>
+    <span className="brand-update" role="status"><Button variant="ghost" className="brand-name brand-update-button" title={error || hint} aria-label={error || hint} onClick={() => { setError(''); void openWindow('settings', '', '', '关于').catch(e => setError(String(e))); }}>闪语<span className="brand-update-badge" aria-hidden="true">新</span></Button></span>
+    {prompt && status.startupRelease && <StartupUpdateDialog status={status} current={current} accept={accept} close={() => setPrompt(false)} />}
+  </>;
 }

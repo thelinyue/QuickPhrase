@@ -90,6 +90,7 @@ public static class ShanyuTestHost {
     static bool selectionCaretAtEnd;
     static string collapsedCaretFault;
     static int pasteDelay;
+    static bool ignoreNextPaste;
     static string pasteCaretMode;
     static Point pasteCaret;
     static bool pasteCaretActive;
@@ -150,6 +151,7 @@ public static class ShanyuTestHost {
                 if(action=="buffer-events") {bufferEvents=(bool)command["enabled"];}
                 if(action=="ignore-backspace") {ignoreBackspace=true;}
                 if(action=="paste-delay") {pasteDelay=Convert.ToInt32(command["milliseconds"]);}
+                if(action=="ignore-next-paste") {ignoreNextPaste=true;}
                 if(action=="paste-caret") {pasteCaretMode=(string)command["mode"];}
                 if(action=="trigger-copy") {triggerCopy=(string)command["mode"];}
                 if(action=="selection-caret-end") {selectionCaretAtEnd=(bool)command["enabled"];}
@@ -303,6 +305,7 @@ public static class ShanyuTestHost {
                 Record("trigger-copy-test",mode);return true;
             }
             if(key==(Keys.Control|Keys.V)) {
+                if(ignoreNextPaste) {ignoreNextPaste=false;Record("paste-ignored",null);return true;}
                 if(pasteDelay>0)System.Threading.Thread.Sleep(pasteDelay);
                 if(pasteCaretMode!=null)GetCaretPos(out pasteCaret);
                 if(Clipboard.ContainsFileDropList()) {var paths=Clipboard.GetFileDropList();var values=new string[paths.Count];paths.CopyTo(values,0);Record("paste-files",values);}

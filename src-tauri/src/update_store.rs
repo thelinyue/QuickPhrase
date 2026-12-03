@@ -105,6 +105,7 @@ struct File {
 #[derive(Deserialize)]
 struct Installer {
     name: String,
+    download_name: Option<String>,
     url: String,
     size: u64,
     sha256: String,
@@ -215,6 +216,10 @@ async fn read_release(
     {
         return Err("工具商店安装器与原始签名材料不一致。".to_string().into());
     }
+    // 本地名称仅允许正式文件名及商店前缀形式；URL 和摘要仍使用原始签名材料。
+    release.download_name = metadata.installer.download_name.filter(|name| {
+        name == &metadata.installer.name || name == &format!("ugreen_{}", metadata.installer.name)
+    });
     release.store = Some(store.to_string());
     Ok(release)
 }
