@@ -224,6 +224,8 @@ pub struct WindowsDriver {
     trigger_progress: Option<&'static str>,
     wait_feedback: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     preparation_window: Option<i64>,
+    target_handed_off: bool,
+    verified_paste_at: Option<Instant>,
 }
 impl WindowsDriver {
     pub fn new(owner: i64, target: TargetContext, cancelled: Arc<AtomicBool>) -> Self {
@@ -237,6 +239,8 @@ impl WindowsDriver {
             trigger_progress: None,
             wait_feedback: None,
             preparation_window: None,
+            target_handed_off: false,
+            verified_paste_at: None,
         }
     }
     pub(crate) fn set_wait_feedback(&mut self, feedback: Arc<dyn Fn(bool) + Send + Sync>) {
@@ -251,8 +255,17 @@ impl WindowsDriver {
     pub(crate) fn restrict_preparation_to(&mut self, window: i64) {
         self.preparation_window = Some(window);
     }
+    pub(crate) fn handoff_to_target(&mut self) -> Result<()> {
+        self.prepare()?;
+        self.target_handed_off = true;
+        Ok(())
+    }
     /// 素材等待期间允许闪语保有焦点，但切到其他目标、新复制或停止后不能恢复旧窗口继续发送。
     pub(crate) fn check_preparation(&self) -> Result<()> {
+        if self.target_handed_off {
+            self.ensure_focus()?;
+            return self.check_clipboard();
+        }
         if self.cancelled.load(Ordering::Acquire) {
             return Err("操作已停止，未投递的话术不会自动发送。".into());
         }
@@ -483,6 +496,9 @@ impl Drop for WaitFeedback {
 }
 impl DeliveryDriver for WindowsDriver {
     fn prepare(&mut self) -> Result<()> {
+        if self.target_handed_off {
+            return self.ensure_target();
+        }
         self.check_preparation()?;
         unsafe {
             // 替换候选不能先恢复一个已经变化的焦点，再删除那个输入区的文字。
@@ -543,16 +559,29 @@ impl DeliveryDriver for WindowsDriver {
         if pasted.is_ok() && self.trigger_progress.is_some() {
             self.trigger_progress = Some("本次快捷键清理与首块粘贴已提交");
         }
+        let paste_at = Instant::now();
         let restored = ime.map_or(Ok(()), |session| {
-            session.restore(before_paste.filter(|_| pasted.is_ok()), || {
-                self.ensure_target()
-            })
+            session
+                .restore(before_paste.filter(|_| pasted.is_ok()), || {
+                    self.ensure_target()
+                })
+                .map(|stable| {
+                    self.verified_paste_at = stable.then_some(paste_at);
+                })
         });
         match (pasted, restored) {
             (Err(error), Err(restore)) => Err(format!("{error}；{restore}")),
             (result, Ok(())) => result,
             (Ok(()), Err(error)) => Err(error),
         }
+    }
+    fn pause_after_text(&mut self, cancel: &AtomicBool) -> Result<()> {
+        // 仅在目标光标稳定且中文模式已核验恢复后，计入粘贴提交后的已用时间。
+        let elapsed = self
+            .verified_paste_at
+            .take()
+            .map_or(0, |t| t.elapsed().as_millis() as u64);
+        self.pause(120_u64.saturating_sub(elapsed), cancel)
     }
     fn send_key(&mut self, ctrl: bool) -> Result<()> {
         keys(VK_RETURN, ctrl, || self.ensure_target())

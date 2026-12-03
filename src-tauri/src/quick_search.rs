@@ -42,6 +42,8 @@ struct Session {
     window: i64,
     busy: bool,
     ready: bool,
+    operation: Option<u64>,
+    handed_off_at: Option<u32>,
     replacement: Option<crate::native::TriggerInput>,
     height: f64,
 }
@@ -349,7 +351,7 @@ fn open(
     let snapshot = Snapshot {
         session_id: NEXT.fetch_add(1, Ordering::Relaxed).to_string(),
         library_id: crate::private_local::identity(&state.store.lock().unwrap())?,
-        epoch: state.teams.status().session_epoch,
+        epoch: state.teams.session_epoch(),
         punctuation: replacement.is_some(),
     };
     *state.native.target.lock().unwrap() = Some(anchor.target.clone());
@@ -362,6 +364,8 @@ fn open(
         window,
         busy: false,
         ready: false,
+        operation: None,
+        handed_off_at: None,
         replacement,
         height: 48.0,
     });
@@ -518,7 +522,7 @@ fn current(state: &AppState, window: &tauri::Window, id: &str) -> Result<Session
         .clone()
         .filter(|s| s.snapshot.session_id == id)
         .ok_or("搜索会话已失效，请重新呼出。")?;
-    if state.teams.status().session_epoch != session.snapshot.epoch {
+    if state.teams.session_epoch() != session.snapshot.epoch {
         return Err("账号已变化，请重新呼出搜索。".into());
     }
     drop(private_commands::active_store(
@@ -544,19 +548,66 @@ pub fn check_preview_source(state: &AppState, window: &tauri::Window) -> Result<
     }
     Ok(())
 }
-pub fn delivery_active(state: &AppState, target: &TargetContext) -> bool {
-    delivery_source(state, target).is_some()
+/// 只有取得全局发送锁的原会话可以交还焦点。隐藏只结束交互，原会话继续负责取消与身份核验。
+pub fn accept_delivery(
+    state: &AppState,
+    session_id: &str,
+    operation: u64,
+    driver: &mut crate::native::WindowsDriver,
+) -> Result<()> {
+    if !crate::native::observes_focus_changes() {
+        return Err("无法监听目标焦点，请重新启动闪语后再发送。".into());
+    }
+    let window = {
+        let mut quick = state.native.quick_search.lock().unwrap();
+        let session = quick
+            .session
+            .as_mut()
+            .filter(|s| s.snapshot.session_id == session_id && s.busy && s.operation.is_none())
+            .ok_or("搜索会话已失效，请重新呼出。")?;
+        session.operation = Some(operation);
+        session.window
+    };
+    driver.restrict_preparation_to(window);
+    driver.handoff_to_target()?;
+    {
+        let mut quick = state.native.quick_search.lock().unwrap();
+        let session = quick
+            .session
+            .as_mut()
+            .filter(|s| s.operation == Some(operation))
+            .ok_or("发送已取消。")?;
+        session.handed_off_at =
+            Some(unsafe { windows::Win32::System::SystemInformation::GetTickCount() });
+    }
+    driver.check_preparation()?;
+    unsafe {
+        let _ = ShowWindow(handle(window), SW_HIDE);
+    }
+    state.native.hide_preview(None);
+    Ok(())
 }
-pub fn delivery_source(state: &AppState, target: &TargetContext) -> Option<i64> {
-    state
-        .native
-        .quick_search
-        .lock()
-        .unwrap()
-        .session
-        .as_ref()
-        .filter(|s| s.busy && s.anchor.target == *target)
-        .map(|s| s.window)
+/// WinEvent 保留切走再切回的事件顺序，避免只采样当前前台时漏掉短暂的目标变化。
+pub fn focus_cancel_operation(
+    native: &NativeState,
+    event: u32,
+    window: HWND,
+    time: u32,
+) -> Option<u64> {
+    let quick = native.quick_search.lock().unwrap();
+    let session = quick.session.as_ref()?;
+    let start = session.handed_off_at?;
+    if (time.wrapping_sub(start) as i32) < 0 {
+        return None;
+    }
+    let target = &session.anchor.target;
+    let changed = if event == EVENT_SYSTEM_FOREGROUND {
+        window != handle(target.hwnd)
+    } else {
+        window != handle(target.focus)
+            && unsafe { GetAncestor(window, GA_ROOT) == handle(target.hwnd) }
+    };
+    session.operation.filter(|_| changed)
 }
 fn finish(app: &tauri::AppHandle, state: &AppState, restore: bool, expected: Option<&str>) {
     let session = {
@@ -575,8 +626,8 @@ fn finish(app: &tauri::AppHandle, state: &AppState, restore: bool, expected: Opt
         return;
     };
     state.native.hide_preview(None);
-    if session.busy {
-        state.delivery.cancelled.store(true, Ordering::Release);
+    if let Some(operation) = session.operation {
+        state.delivery.cancel(Some(operation));
     }
     if let Some(input) = session.replacement.as_ref() {
         input.invalidate();
@@ -656,7 +707,7 @@ pub fn poll(app: &tauri::AppHandle, native: &NativeState) {
             let queued = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let state = queued.state::<AppState>();
-                let invalid = state.teams.status().session_epoch != session.snapshot.epoch
+                let invalid = state.teams.session_epoch() != session.snapshot.epoch
                     || private_commands::active_store(&state, Some(&session.snapshot.library_id))
                         .is_err();
                 if invalid {
@@ -686,8 +737,11 @@ pub fn poll(app: &tauri::AppHandle, native: &NativeState) {
             let session = state.native.quick_search.lock().unwrap().session.clone();
             if let Some(session) = session {
                 let foreground = unsafe { GetForegroundWindow().0 as i64 };
-                let valid = foreground == session.window
-                    || (session.busy && foreground == session.anchor.target.hwnd);
+                let valid = if session.handed_off_at.is_some() {
+                    foreground == session.anchor.target.hwnd
+                } else {
+                    foreground == session.window || (session.busy && foreground == session.anchor.target.hwnd)
+                };
                 let mut pid = 0;
                 let mut gui = GUITHREADINFO {
                     cbSize: size_of::<GUITHREADINFO>() as u32,
@@ -708,7 +762,7 @@ pub fn poll(app: &tauri::AppHandle, native: &NativeState) {
                     || unsafe {
                         IsIconic(handle(session.anchor.target.hwnd)).as_bool()
                             || !IsWindowVisible(handle(session.anchor.target.hwnd)).as_bool()
-                            || place(handle(session.window), &session.anchor, session.height).is_err()
+                            || (session.operation.is_none() && place(handle(session.window), &session.anchor, session.height).is_err())
                     }
                 {
                     log::info!("快捷搜索会话 {} 失效：前台={}，搜索={}，原目标={}，原焦点={}，当前焦点={}，焦点变化={focus_changed}", session.snapshot.session_id, foreground, session.window, session.anchor.target.hwnd, session.anchor.target.focus, gui.hwndFocus.0 as i64);
@@ -856,6 +910,15 @@ pub async fn deliver_quick_search(
     if unsafe { GetForegroundWindow().0 as i64 != session.window } {
         return Err("搜索窗口已失焦，请重新呼出。".into());
     }
+    // 缓存中的当前修订先核验，素材下载与服务端授权仍由统一投递流程完成。
+    if id.starts_with("member:") {
+        state.teams.member_phrase(&id, false)?;
+    } else if id.starts_with("private:") {
+        let store = state.store.lock().unwrap();
+        crate::private_local::resolve_key(&store, &id, "phrase")?;
+    } else {
+        state.teams.phrase(&id, false)?;
+    }
     {
         let mut quick = state.native.quick_search.lock().unwrap();
         let active = quick
@@ -879,20 +942,29 @@ pub async fn deliver_quick_search(
             trigger_key,
             Some(session.snapshot.epoch),
             session.replacement,
-            LABEL.into(),
+            crate::DeliveryOrigin::QuickSearch {
+                session: &session_id,
+                library: &session.snapshot.library_id,
+            },
         ),
     )
     .await;
-    if let Some(active) = state
-        .native
-        .quick_search
-        .lock()
-        .unwrap()
-        .session
-        .as_mut()
-        .filter(|s| s.snapshot.session_id == session_id)
-    {
-        active.busy = false;
+    let accepted = {
+        let mut quick = state.native.quick_search.lock().unwrap();
+        if let Some(active) = quick
+            .session
+            .as_mut()
+            .filter(|s| s.snapshot.session_id == session_id)
+        {
+            active.busy = false;
+            active.operation = None;
+            active.handed_off_at.is_some()
+        } else {
+            false
+        }
+    };
+    if accepted {
+        finish(&app, &state, false, Some(&session_id));
     }
     if result
         .as_ref()
@@ -906,7 +978,6 @@ pub async fn deliver_quick_search(
         ) {
             error(&app, format!("已提交发送操作，但搜索记录未保存：{e}"));
         }
-        finish(&app, &state, false, Some(&session_id));
     }
     result
 }

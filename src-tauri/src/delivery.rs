@@ -74,6 +74,9 @@ pub trait DeliveryDriver {
     fn paste(&mut self, block: &Block) -> Result<()>;
     fn send_key(&mut self, ctrl: bool) -> Result<()>;
     fn pause(&mut self, millis: u64, cancel: &AtomicBool) -> Result<()>;
+    fn pause_after_text(&mut self, cancel: &AtomicBool) -> Result<()> {
+        self.pause(120, cancel)
+    }
     /// 最后一次插入已提交，只等待目标读取剪贴板；保留发送锁，不再因用户接管输入而报中断。
     fn settle(&mut self, millis: u64);
     fn finish(&mut self) -> Result<()>;
@@ -156,7 +159,13 @@ pub fn execute(
                 driver.paste(block)?;
                 report.completed_blocks += 1;
                 stage = 4;
-                if mode == Mode::Send || blocks.peek().is_some() || si + 1 < segments.len() {
+                if mode == Mode::Send
+                    && segments.len() == 1
+                    && segment.blocks.len() == 1
+                    && matches!(block, Block::Text { .. })
+                {
+                    driver.pause_after_text(cancel)?;
+                } else if mode == Mode::Send || blocks.peek().is_some() || si + 1 < segments.len() {
                     driver.pause(120, cancel)?;
                 } else {
                     driver.settle(120);

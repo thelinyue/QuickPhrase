@@ -107,6 +107,42 @@ try {
   const references=new Map([...ids,solo].map(id=>[id,`private:${library.libraryId}:phrase:${id}:${library.privateRevisions[`phrase:${id}`]}`]));
   const targetContext={hwnd:hostInfo.hwnd,focus:hostInfo.focus,pid:hostInfo.pid};
 
+  await test('快捷发送收尾：历史写入失败只提示一次，多段中断保留已提交部分',async()=>{
+    const {DatabaseSync}=await import('node:sqlite');
+    const db=new DatabaseSync(path.join(root,'data','shanyu.sqlite3'));
+    const original=await native(['-Handle',String(hostInfo.hwnd)]);
+    await native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(original.workArea.left+80),'-Y',String(original.workArea.top+300),'-Width','600','-Height','450']);
+    await settings({quickSearchHotkey:'F8',interval:1800});
+    await page.evaluate(async()=>{
+      const api=window.__TAURI_INTERNALS__;window.__historyErrors=[];
+      await api.invoke('plugin:event|listen',{event:'native-error',target:{kind:'Any'},handler:api.transformCallback(e=>window.__historyErrors.push(e.payload))});
+    });
+    await invoke('save_phrase',{phrase:{id:'',rootId:phraseRoot,groupId:null,title:'收尾验收',shortcut:'',position:0,color:'',background:'',segments:['第一段','第二段'].map(text=>({blocks:[{kind:'text',text}]}))}});
+    try {
+      for(const title of ['单候选','收尾验收']){
+        await prepare('');await key(119);
+        await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'打开收尾验收浮窗');
+        const quick=context.pages().find(p=>p.url().includes('#quick-search'));
+        await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill(title);
+        await quick.getByRole('option').waitFor();
+        if(title==='单候选')db.exec("CREATE TRIGGER refuse_history BEFORE INSERT ON sync_meta WHEN NEW.key='searchHistory' BEGIN SELECT RAISE(ABORT,'验收写入失败'); END");
+        await key(13);
+        await poll(async()=>(await receipt()).events.some(e=>e.kind==='send'),'首段提交');
+        if(title==='单候选'){
+          await poll(async()=>page.evaluate(()=>window.__historyErrors.some(s=>s.includes('搜索记录未保存'))),'历史写入失败提示');
+          assert.equal(await page.evaluate(()=>window.__historyErrors.filter(s=>s.includes('搜索记录未保存')).length),1);
+          db.exec('DROP TRIGGER refuse_history');
+        }else{
+          await control('focus-roundtrip');
+          await poll(async()=>(await invoke('pending_delivery_notices')).some(n=>n.status==='interrupted'),'部分提交回执');
+        }
+        await poll(async()=>!quick.url().includes('#quick-search'),'会话结束');
+        assert.equal((await receipt()).events.filter(e=>e.kind==='send').length,1);
+        assert.ok(!(await invoke('get_search_history',{libraryId:library.libraryId})).includes(title));
+      }
+    } finally {db.close();}
+  });
+
   await test('快捷搜索：后台通知保持窗口和选择稳定',async()=>{
     await settings({quickSearchHotkey:'Slash',customHotkeys:false,sequenceHotkeys:false});
     await prepare('稳定性草稿：');await key(191);
@@ -394,7 +430,7 @@ try {
     try {
       await settings({quickSearchHotkey:'Slash',customHotkeys:false});
       await native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(original.workArea.left+80),'-Y',String(original.workArea.top+300),'-Width',String(original.rect.right-original.rect.left),'-Height',String(original.rect.bottom-original.rect.top)]);
-      for(const action of ['close','focus','pointer']) {
+      for(const action of ['close','escape','focus','roundtrip','pointer']) {
         await prepare('等待草稿：');await key(191);await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'等待场景呼出');
         const quick=context.pages().find(p=>p.url().includes('#quick-search'));await quick.getByRole('textbox',{name:'搜索话术',exact:true}).waitFor();
         const sessionId=new URLSearchParams(quick.url().split('?')[1]).get('sessionId');
@@ -406,8 +442,13 @@ try {
         await control('hold',{milliseconds:3000});
         const first=invoke('deliver_quick_search',args,quick).then(report=>({report}),error=>({error:String(error)}));
         await poll(async()=>page.evaluate(()=>window.__quickWaiting===true),'实际进入剪贴板等待');
+        const popup=await native(['-ProcessId',String(app.pid),'-Title','搜索话术']);
+        assert.ok(popup.handle && !popup.visible);
+        assert.equal(popup.foreground,hostInfo.hwnd);
         await assert.rejects(invoke('deliver_quick_search',args,quick),/正在发送|失焦/);
         if(action==='close')await invoke('close_quick_search',{sessionId},quick).catch(error=>{if(!String(error).includes('closed'))throw error;});
+        else if(action==='escape')await key(27);
+        else if(action==='roundtrip')await control('focus-roundtrip');
         else if(action==='pointer')await native(['-Action','focus','-Handle',String(hostInfo.hwnd),'-X','200','-Y','10']);
         else await control('blur');
         const result=await first;assert.notEqual(result.report?.status,'submitted');

@@ -472,14 +472,15 @@ mod windows_input {
             self,
             before_paste: Option<(i32, i32)>,
             mut check: impl FnMut() -> Result<()>,
-        ) -> Result<()> {
+        ) -> Result<bool> {
             if self.closed_conversion.is_none() {
-                return Ok(());
+                return Ok(false);
             }
             // 只有文字快捷搜索可用光标变化提前结束等待；这不是目标已发送的回执。
             // 连续两次观察同一新位置才恢复中文，无位置或无变化仍等待原有 500ms。
             let mut last = None;
-            for _ in 0..25 {
+            let mut stable = false;
+            for observation in 0..25 {
                 std::thread::sleep(Duration::from_millis(20));
                 check()
                     .and_then(|_| self.input.ensure_valid())
@@ -487,6 +488,8 @@ mod windows_input {
                 if let Some(before) = before_paste {
                     let current = unsafe { caret_position(hwnd(self.input.context.1)).ok() };
                     if current.is_some_and(|position| position != before) && current == last {
+                        // 仅最早两次观察就稳定的粘贴可抵扣兼容间隔，延迟粘贴仍完整等待。
+                        stable = observation == 1;
                         break;
                     }
                     last = current;
@@ -510,7 +513,7 @@ mod windows_input {
                         && message(self.window, WM_IME_CONTROL, 1, 0)? & IME_MODE_MASK
                             == self.conversion & IME_MODE_MASK
                     {
-                        return Ok(());
+                        return Ok(stable);
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }

@@ -562,6 +562,9 @@ impl TeamClient {
             .get(&ctx.team)
             .is_some_and(|s| s.generation == ctx.generation && !s.cancel.is_cancelled())
     }
+    pub fn session_epoch(&self) -> u64 {
+        self.inner.lock().unwrap().epoch
+    }
     pub fn status(&self) -> Status {
         let inner = self.inner.lock().unwrap();
         if let Some(active) = &inner.active {

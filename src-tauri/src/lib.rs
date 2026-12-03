@@ -388,7 +388,7 @@ async fn submit_shortcut_candidate(
             None,
             payload.member_epoch,
             payload.replacement,
-            "shortcut".into(),
+            DeliveryOrigin::Window("shortcut"),
         ),
     )
     .await
@@ -414,7 +414,7 @@ pub(crate) fn queue_shortcut_delivery(
             "phrase".into(),
             mode,
             target,
-            (None, None, None, "shortcut".into()),
+            (None, None, None, DeliveryOrigin::Window("shortcut")),
         )
         .await;
         shortcut_delivery_result(&app, result);
@@ -1004,10 +1004,20 @@ async fn deliver_content(
         kind,
         mode,
         target,
-        (trigger_key, None, None, window.label().into()),
+        (
+            trigger_key,
+            None,
+            None,
+            DeliveryOrigin::Window(window.label()),
+        ),
     )
     .await
 }
+enum DeliveryOrigin<'a> {
+    Window(&'a str),
+    QuickSearch { session: &'a str, library: &'a str },
+}
+
 /// 内部候选携带触发时的账号；普通点击沿用既有接口，投递仍统一取得发送锁并核验目标。
 async fn deliver_content_checked(
     app: tauri::AppHandle,
@@ -1020,15 +1030,18 @@ async fn deliver_content_checked(
         Option<u32>,
         Option<u64>,
         Option<native::TriggerInput>,
-        String,
+        DeliveryOrigin<'_>,
     ),
 ) -> Result<DeliveryReport> {
     let (trigger_key, member_epoch, replacement, origin) = trigger;
     let guard = state.delivery.acquire()?;
     let notice_library = private_local::identity(&state.store.lock().unwrap()).ok();
-    let notice_epoch = state.teams.status().session_epoch;
+    let notice_epoch = state.teams.session_epoch();
     native::consume_delivery_key(trigger_key);
-    if state.native.target.lock().unwrap().as_ref() != Some(&target) {
+    // 快捷搜索使用会话在触发时固定的窗口和控件；主窗口巡检的最近目标可能是过渡窗口。
+    // 实际还焦、等待和每次投递均由驱动核验该会话的 HWND、PID 和真实输入焦点。
+    let quick = matches!(origin, DeliveryOrigin::QuickSearch { .. });
+    if !quick && state.native.target.lock().unwrap().as_ref() != Some(&target) {
         return Err("目标上下文已变化，请重新聚焦输入区后返回闪语。".into());
     }
     let owner = app
@@ -1040,13 +1053,18 @@ async fn deliver_content_checked(
     let cancelled = state.delivery.cancelled.clone();
     // 在网络等待前固定剪贴板序号与候选输入，不能把等待期间的新复制当成投递前的初始状态。
     let mut driver = native::WindowsDriver::new(owner, target.clone(), cancelled.clone());
-    if origin == quick_search::LABEL {
-        driver.restrict_preparation_to(
-            quick_search::delivery_source(&state, &target)
-                .ok_or("搜索会话已关闭，本次投递已停止。")?,
-        );
-    }
     driver.set_trigger_input(replacement);
+    let origin = match origin {
+        DeliveryOrigin::Window(label) => label,
+        DeliveryOrigin::QuickSearch { session, library } => {
+            if notice_library.as_deref() != Some(library) || member_epoch != Some(notice_epoch) {
+                return Err("账号或个人库已切换，请重新呼出搜索。".into());
+            }
+            quick_search::accept_delivery(&state, session, guard.operation(), &mut driver)?;
+            quick_search::LABEL
+        }
+    }
+    .to_owned();
     let _ = app.emit("delivery-busy", true);
     let prepared = delivery::await_preparation(
         async {
@@ -1105,14 +1123,11 @@ async fn deliver_content_checked(
             Ok((settings, segments))
         },
         || {
-            if state.teams.status().session_epoch != notice_epoch {
+            if state.teams.session_epoch() != notice_epoch {
                 return Err("账号已变化，本次投递已停止，请重新选择话术。".into());
             }
-            if state.native.target.lock().unwrap().as_ref() != Some(&target) {
+            if !quick && state.native.target.lock().unwrap().as_ref() != Some(&target) {
                 return Err("目标上下文已变化，请重新聚焦输入区后返回闪语。".into());
-            }
-            if origin == quick_search::LABEL && !quick_search::delivery_active(&state, &target) {
-                return Err("搜索会话已关闭，本次投递已停止。".into());
             }
             driver.check_preparation()
         },
@@ -1123,6 +1138,19 @@ async fn deliver_content_checked(
         Err(error) => {
             state.teams.end_delivery();
             let _ = app.emit("delivery-busy", false);
+            if quick {
+                if let Some(library_id) = notice_library {
+                    state.delivery_notices.push(delivery_notice::Pending {
+                        id: guard.operation(),
+                        library_id,
+                        session_epoch: notice_epoch,
+                        origin,
+                        status: "failed".into(),
+                        message: error.clone(),
+                    });
+                    let _ = app.emit("delivery-notices-changed", ());
+                }
+            }
             return Err(error);
         }
     };
@@ -1132,7 +1160,6 @@ async fn deliver_content_checked(
     let progress_app = app.clone();
     let event_app = app.clone();
     let mut result = tauri::async_runtime::spawn_blocking(move || {
-        let _guard = guard;
         driver.set_wait_feedback(Arc::new(move |waiting| {
             let recipient = delivery_feedback_window(&progress_app, &progress_origin);
             let _ = progress_app.emit(
@@ -1151,20 +1178,33 @@ async fn deliver_content_checked(
     .map_err(|e| format!("发送任务无法完成：{e}"));
     let _ = event_app.emit("delivery-busy", false);
     state.teams.end_delivery();
-    if let (Ok(report), Some(library_id)) = (&mut result, notice_library) {
-        if report.status != "submitted" {
+    if let Some(library_id) = notice_library {
+        let notice = match &mut result {
+            Ok(report) if report.status != "submitted" => {
+                report.notice_stored = true;
+                Some((
+                    report.status.clone(),
+                    report
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "操作已停止。".into()),
+                ))
+            }
+            Err(error) if quick => Some((
+                "interrupted".into(),
+                format!("{error}。请检查目标输入区后再操作。"),
+            )),
+            _ => None,
+        };
+        if let Some((status, message)) = notice {
             state.delivery_notices.push(delivery_notice::Pending {
                 id: operation,
                 library_id,
                 session_epoch: notice_epoch,
                 origin,
-                status: report.status.clone(),
-                message: report
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "操作已停止。".into()),
+                status,
+                message,
             });
-            report.notice_stored = true;
             let _ = event_app.emit("delivery-notices-changed", ());
         }
     }

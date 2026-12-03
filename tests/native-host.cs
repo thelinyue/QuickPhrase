@@ -163,6 +163,7 @@ public static class ShanyuTestHost {
                 if(action=="reserve-hotkey") {Record("hotkey-reserved",RegisterHotKey(form.Handle,0x5351,Convert.ToUInt32(command["modifiers"]),Convert.ToUInt32(command["key"])));}
                 if(action=="release-hotkey") {UnregisterHotKey(form.Handle,0x5351);}
                 if(action=="blur") {alternate.Focus();Record("focus-changed",true);}
+                if(action=="focus-roundtrip") {alternate.Focus();input.Focus();Record("focus-roundtrip",true);}
                 if(action=="ime-on" && imeEnabled) {EnableInputMethod();}
                 if(action=="ime-native" && imeEnabled) {NativeImeMode();}
                 if(action=="ime-fullwidth" && imeEnabled) {NativeImeMode(true);}

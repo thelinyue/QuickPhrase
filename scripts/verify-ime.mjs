@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { capturePreparation, measureDeliveryEntries } from './measure-delivery-entries.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
@@ -56,6 +57,7 @@ try {
   const rootId = await invoke('save_category', { category: { id: '', name: '输入法验收', kind: 'phrase', parentId: null, position: 0, background: '' } });
   await invoke('save_phrase', { phrase: { id: '', title: '测试话术', rootId, groupId: null, shortcut: 'Y+C', color: '', background: '', position: 0, segments: [{ blocks: [{ kind: 'text', text: '测试话术' }] }] } });
   await invoke('save_phrase', { phrase: { id: '', title: '数字触发话术', rootId, groupId: null, shortcut: '1+1', color: '', background: '', position: 1, segments: [{ blocks: [{ kind: 'text', text: '数字触发话术' }] }] } });
+  await check('全局话术发送耗时', () => measureDeliveryEntries({ page, native, appPid: app.pid, rootId, evidence, invoke, settings, key, control, focus, receipt, until, delay, prepare, status }));
   await check('快捷搜索纯文字耗时', async () => {
     await control('buffer-events', { enabled: process.env.SHANYU_TEST_SYNC_EVENTS !== '1' });
     await prepare(false); await key(78);
@@ -65,6 +67,11 @@ try {
     await native(['-Action', 'move', '-Handle', String(info.hwnd), '-X', String(original.workArea.left + 100), '-Y', String(original.workArea.top + 380), '-Width', '600', '-Height', '450']);
     await control('selection-caret-end', { enabled: keyboard });
     const timings = [];
+    await invoke('diagnostics_start', {categories:['input']});
+    await page.evaluate(async () => {
+      const api = window.__TAURI_INTERNALS__;
+      await api.invoke('plugin:event|listen', {event:'delivery-busy',target:{kind:'Any'},handler:api.transformCallback(e=>{if(e.payload)window.__acceptedAt=Date.now();})});
+    });
     for (let round = 0; round < 30; round++) {
       await control('reset', { draft: '耗时验收：/保留/' }); await focus(); await control('ime-native');
       await key(191);
@@ -75,7 +82,7 @@ try {
         window.__sendEnterAt = 0;
         document.addEventListener('keydown', event => { if (event.key === 'Enter') window.__sendEnterAt ||= Date.now(); }, { capture: true, once: true });
       });
-      await native(['-Action', 'key', '-Key', '13']);
+      const visibility = await native(['-Action', 'key', '-Key', '13', '-MeasureHide']);
       const value = await until(receipt, value => value.events.some(e => e.kind === 'send'));
       const entered = await quick.evaluate(() => window.__sendEnterAt);
       assert.ok(entered > 0);
@@ -86,14 +93,18 @@ try {
       const clearedAt = value.events.find(e => e.kind === 'trigger-backspace' && e.at >= entered)?.at;
       const restoredAt = value.events.find(e => e.kind === 'ime-message' && e.at >= pasted[0].at && e.value.state.open && (e.value.state.conversion & 1))?.at;
       assert.ok(focusAt && clearedAt && restoredAt, '必须记录实际目标恢复、清理与输入法恢复');
-      timings.push({ round: round + 1, focus: focusAt - entered, cleared: clearedAt - entered, pasted: pasted[0].at - entered, imeRestored: restoredAt - entered, sent: sent[0].at - entered, recordingMs: value.recordingMs });
+      assert.ok(visibility.hiddenAt >= entered, '必须观测到原生浮窗已隐藏');
+      const accepted = await page.evaluate(() => window.__acceptedAt);
+      assert.ok(accepted >= entered);
+      timings.push({ round: round + 1, started: entered, accepted: accepted-entered, hidden: visibility.hiddenAt - entered, focus: focusAt - entered, cleared: clearedAt - entered, pasted: pasted[0].at - entered, imeRestored: restoredAt - entered, sent: sent[0].at - entered, recordingMs: value.recordingMs });
       if (round === 0) await fs.writeFile(path.join(evidence, 'send-event-sample.json'), JSON.stringify(value, null, 2));
       await fs.writeFile(path.join(evidence, 'send-timings.json'), JSON.stringify({ timings }, null, 2));
       await until(async () => !quick.url().includes('#quick-search'));
       console.log(`耗时采样 ${round + 1}/30：${timings.at(-1).sent}ms`);
     }
     const summarize = key => { const sorted = timings.map(t => t[key]).sort((a, b) => a - b); return { median: (sorted[14] + sorted[15]) / 2, p95: sorted[28], min: sorted[0], max: sorted[29] }; };
-    await fs.writeFile(path.join(evidence, 'send-timings.json'), JSON.stringify({ timings, summary: Object.fromEntries(['focus', 'cleared', 'pasted', 'imeRestored', 'sent'].map(key => [key, summarize(key)])) }, null, 2));
+    await capturePreparation({invoke,evidence}, timings);
+    await fs.writeFile(path.join(evidence, 'send-timings.json'), JSON.stringify({ timings, summary: Object.fromEntries(['accepted','ready','hidden', 'focus', 'cleared', 'pasted', 'imeRestored', 'sent'].map(key => [key, summarize(key)])) }, null, 2));
     await settings({ searchHotkey: '8', quickSearchHotkey: '' });
     await control('buffer-events', { enabled: false });
   });
@@ -122,6 +133,7 @@ try {
       const restored = value.events.find(e => e.kind === 'ime-message' && e.at >= pasted[0].at && e.value.state.open && (e.value.state.conversion & 1));
       assert.ok(restored, '粘贴后恢复中文模式');
       if (['unchanged', 'unavailable'].includes(mode)) assert.ok(restored.at - pasted[0].at >= 450, '缺少可靠光标变化时保留原有等待');
+      if (['delayed', 'unchanged', 'unavailable'].includes(mode)) assert.ok(sent[0].at - restored.at >= 115, '慢路径在输入法恢复后仍保留兼容间隔');
       waits.push({ mode, pasteToRestore: restored.at - pasted[0].at, pasteToSend: sent[0].at - pasted[0].at });
       await until(async () => !quick.url().includes('#quick-search'));
     }

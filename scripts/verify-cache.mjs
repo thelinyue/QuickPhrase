@@ -144,6 +144,69 @@ try {
     assertNoDelivery(await snapshot()); assert.equal((await snapshot()).clipboardSequence, clipboardBefore); assert.ok(maxDownloads <= 2);
   });
   const category = await invoke('save_category', { category: { id: '', name: '云文件关联', kind: 'file', parentId: null, position: 0, background: '' } });
+  await check('图片、文件和多段及本机首次下载按宿主回执分别计时', async () => {
+    const metrics=[], own=await privateRow();
+    const images=await invoke('import_images',{paths:[path.join(repo,'src-tauri','icons','icon.png')]});
+    const formats=[
+      ['文件', [{blocks:[{kind:'file',path:file,name:'缓存附件.txt'}]}]],
+      ['图片', [{blocks:[images[0]]}]],
+      ['两段文字', ['第一段','第二段'].map(text=>({blocks:[{kind:'text',text}]}))],
+    ];
+    const cases=[];
+    for(const [label,segments] of formats){
+      const id=await invoke('save_phrase',{phrase:{...draft(own.phrase.rootId,[]),title:label,segments},libraryId:own.library.libraryId});
+      cases.push([label,id]);
+    }
+    for(const [label,id] of [...cases,['文字与附件首次下载',own.key],['文字与附件命中缓存',own.key]]){
+      await focus();
+      if(label==='文字与附件首次下载')await removeCache(own.phrase.segments[0].blocks[1].path);
+      const before=downloads, target=await invoke('get_target'), started=Date.now();
+      const report=await invoke('deliver_content',{id,kind:'phrase',mode:'send',target});
+      assert.equal(report.status,'submitted',JSON.stringify(report));
+      const value=await until(snapshot,v=>v.events.filter(e=>e.kind==='send').length===report.completedSegments);
+      const events=value.events.filter(e=>e.kind.startsWith('paste-')||e.kind==='send').map(e=>({kind:e.kind,ms:e.at-started}));
+      assert.equal(downloads-before,label==='文字与附件首次下载'?1:0);
+      metrics.push({label,downloads:downloads-before,events});
+    }
+    await fs.writeFile(path.join(evidence,'material-timings.json'),JSON.stringify(metrics,null,2));
+  });
+  await check('快捷搜索受理后先隐藏，下载期间取消及切回原输入框均停止', async () => {
+    const own = await privateRow(), hostInfo = await snapshot();
+    await invoke('save_settings', {settings: {...own.library.settings, quickSearchHotkey:'F8'}});
+    const original = await native(['-Handle',String(hostInfo.hwnd)]);
+    await native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(original.workArea.left+80),'-Y',String(original.workArea.top+320),'-Width','600','-Height','400']);
+    for (const action of ['Esc','新输入','新复制','切回原输入框','完成']) {
+      await focus();
+      await removeCache(own.phrase.segments[0].blocks[1].path);
+      holdDownloads = true;
+      await native(['-Action','key','-Handle',String(hostInfo.hwnd),'-Key','119']);
+      const quick = await until(async () => browser.contexts()[0].pages().find(p=>p.url().includes('#quick-search')));
+      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('缓存验收');
+      const row = quick.getByRole('option').filter({hasText:'缓存正文'}).first();
+      await row.click();
+      await native(['-Action','key','-Key','13']);
+      await until(async () => held.size > 0);
+      const popup = await native(['-ProcessId',String(app.pid),'-Title','搜索话术']);
+      assert.equal(popup.visible,false);assert.equal(popup.foreground,hostInfo.hwnd);
+      assertNoDelivery(await snapshot());
+      if (action==='切回原输入框') await control('focus-roundtrip');
+      if (action==='新复制') await control('copy',{text:'缓存等待期间的新复制'});
+      if (action==='Esc' || action==='新输入') await native(['-Action','key','-Handle',String(hostInfo.hwnd),'-Key',action==='Esc'?'27':'66']);
+      if (action!=='完成') {
+        await until(async()=>!quick.url().includes('#quick-search'));
+        assert.ok((await invoke('pending_delivery_notices')).some(n=>n.status==='failed'||n.status==='interrupted'));
+      }
+      releaseDownloads();
+      await until(async()=>!quick.url().includes('#quick-search'));
+      const history = await invoke('get_search_history',{libraryId:own.library.libraryId});
+      if(action==='完成') {
+        assert.equal((await snapshot()).events.filter(e=>e.kind==='send').length,1);
+        await until(()=>invoke('get_search_history',{libraryId:own.library.libraryId}),items=>items.includes('缓存验收'));
+      } else {
+        assertNoDelivery(await snapshot());assert.ok(!history.includes('缓存验收'));
+      }
+    }
+  });
   await invoke('add_cloud_files', { sessionEpoch: epoch, categoryId: category, assetIds: [cloud.assetId] });
   linkedId = (await invoke('get_library')).files[0].id;
   for (const source of ['个人', '共享', '云文件']) {
@@ -178,11 +241,19 @@ try {
       await delay(250); assertNoDelivery(await snapshot());
     });
   }
-  await check('下载期间退出账号停止投递，迟到响应不写入旧缓存', async () => {
+  await check('快捷搜索已收起时退出账号停止投递，迟到响应不写入旧缓存', async () => {
     await focus(); const own = await privateRow(), file = own.phrase.segments[0].blocks[1].path;
     await removeCache(file); holdDownloads = true;
-    const pending = outcome(deliver(own.key)); await until(async () => held.size > 0);
-    await invoke('team_logout'); assert.ok((await pending).error); releaseDownloads();
+    await native(['-Action','key','-Handle',String((await snapshot()).hwnd),'-Key','119']);
+    const quick=await until(async()=>browser.contexts()[0].pages().find(p=>p.url().includes('#quick-search')));
+    await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill(own.phrase.title);
+    await quick.getByRole('option').first().waitFor();
+    await native(['-Action','key','-Key','13']);
+    await until(async () => held.size > 0);
+    assert.equal((await native(['-ProcessId',String(app.pid),'-Title','搜索话术'])).visible,false);
+    await invoke('team_logout');
+    await until(async()=>!quick.url().includes('#quick-search'));
+    releaseDownloads();
     await delay(250); assertNoDelivery(await snapshot()); assert.equal(await fs.access(file).then(() => true, () => false), false);
   });
   await check('成员话术同步后自动缓存，缺失时首次插入自动补齐', async () => {
@@ -191,9 +262,9 @@ try {
     await invoke('team_change_password', { request: { currentPassword: workerInitial, password: randomUUID() } });
     const overview = await invoke('get_member_overview', { sessionEpoch: epoch });
     await invoke('set_member_subscription', { sessionEpoch: epoch, request: { grantId: grant.id, expectedVersion: overview.subscription.version } });
-    const member = await until(() => invoke('get_member_view'), value => value.phrases[0]?.ready);
-    await focus(); await removeCache(member.phrases[0].segments[0].blocks[1].path);
-    const report = await deliver(member.phrases[0].id, 'phrase', 'insert'); assert.equal(report.status, 'submitted'); assert.equal(report.completedBlocks, 2);
+    const member = await until(async () => (await invoke('get_member_view')).phrases.find(p=>p.title==='更新后的话术' && p.ready));
+    await focus(); await removeCache(member.segments[0].blocks[1].path);
+    const report = await deliver(member.id, 'phrase', 'insert'); assert.equal(report.status, 'submitted'); assert.equal(report.completedBlocks, 2);
     const info = await snapshot(); assert.equal(info.events.filter(event => event.kind === 'paste-files').length, 1); assert.ok(!info.events.some(event => event.kind === 'send'));
   });
   await fs.writeFile(path.join(evidence, 'report.json'), JSON.stringify({ checks, downloads, maxDownloads, isolatedHost: true, realWeCom: false }, null, 2));

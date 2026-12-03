@@ -1,4 +1,4 @@
-﻿param([ValidateSet('focus','inspect','move','minimize','restore','key','menu','pointer')][string]$Action = 'inspect', [long]$Handle = 0, [int]$X = 0, [int]$Y = 0, [int]$Width = 0, [int]$Height = 0, [int]$Key = 0, [switch]$Ctrl, [switch]$Alt, [switch]$Shift, [int]$Repeats = 1, [int]$HoldMilliseconds = 0, [string]$Keys, [switch]$Overlap, [string]$ClipboardExpected, [string]$ClipboardImageSnapshot, [string]$ClipboardFileExpected, [int]$ProcessId = 0, [string]$Title, [string]$WindowClass, [string]$Screenshot, [int]$MenuIndex = -1)
+﻿param([ValidateSet('focus','inspect','move','minimize','restore','key','menu','pointer')][string]$Action = 'inspect', [long]$Handle = 0, [int]$X = 0, [int]$Y = 0, [int]$Width = 0, [int]$Height = 0, [int]$Key = 0, [switch]$Ctrl, [switch]$Alt, [switch]$Shift, [int]$Repeats = 1, [int]$HoldMilliseconds = 0, [string]$Keys, [switch]$Overlap, [string]$ClipboardExpected, [string]$ClipboardImageSnapshot, [string]$ClipboardFileExpected, [int]$ProcessId = 0, [string]$Title, [string]$WindowClass, [string]$Screenshot, [int]$MenuIndex = -1, [switch]$MeasureHide)
 $ErrorActionPreference = 'Stop'
 # 仅用于本机验收：原生鼠标和按键确保焦点流程经过真实 Windows 输入队列。
 Add-Type -TypeDefinition @'
@@ -45,6 +45,13 @@ public static class ShanyuQaWindows {
  [DllImport("user32.dll",SetLastError=true)] static extern uint SendInput(uint count,TestInput[] inputs,int size);
  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code,uint type);
  // 验收宿主与客户端均为 x64；SendInput 走与产品相同的系统输入队列。
+ public static System.Threading.Tasks.Task<long> WatchHide(IntPtr h) {
+  return System.Threading.Tasks.Task.Run<long>(() => {
+   var watch=System.Diagnostics.Stopwatch.StartNew();
+   while(IsWindowVisible(h) && watch.ElapsedMilliseconds<5000)System.Threading.Thread.Sleep(1);
+   return IsWindowVisible(h)?0:DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+  });
+ }
  public static void keybd_event(byte key,byte scan,uint flags,UIntPtr extra) {
   // 验收按键同时提供扫描码，减少仅提供虚拟键码与实体键盘输入的差异。
   var input=new TestInput{type=1,key=key,scan=scan==0?(ushort)MapVirtualKey(key,0):scan,flags=flags,extra=extra};
@@ -118,6 +125,7 @@ if ($Action -eq 'key') {
     if ($Handle -ne 0 -and [ShanyuQaWindows]::GetForegroundWindow() -ne $nativeHandle) { throw '目标已失去前台焦点，停止提交测试按键。' }
   }
   Assert-KeyTarget
+  if ($MeasureHide) { $hideTime = [ShanyuQaWindows]::WatchHide([ShanyuQaWindows]::GetForegroundWindow()) }
   # 只有隔离 Debug 客户端识别此标记，产品回放与发送事件仍被原生监听忽略。
   $testMarker = [UIntPtr]::new([uint32]0x53595141)
   $heldTestKeys = [Collections.Generic.HashSet[int]]::new()
@@ -158,6 +166,7 @@ $clipboardOwnerProcess = [uint32]0
 [ShanyuQaWindows]::GetWindowThreadProcessId([ShanyuQaWindows]::GetClipboardOwner(),[ref]$clipboardOwnerProcess) | Out-Null
 $result.clipboardOwnerPid = $clipboardOwnerProcess
 if ($Action -eq 'key') { $result.keyStartedAt = $keyStartedAt }
+if ($MeasureHide) { $result.hiddenAt = $hideTime.Result }
 $clientRect = New-Object ShanyuQaWindows+Rect
 [ShanyuQaWindows]::GetClientRect($nativeHandle,[ref]$clientRect) | Out-Null
 $result.clientRect = $clientRect

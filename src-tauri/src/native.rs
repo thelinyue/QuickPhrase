@@ -564,6 +564,7 @@ impl NativeState {
 mod clipboard;
 #[cfg(windows)]
 pub use clipboard::{copy_files, copy_text, copy_text_exact, WindowsDriver};
+pub(crate) use platform::observes_focus_changes;
 #[cfg(windows)]
 pub use platform::{consume_delivery_key, file_icon, install_webview_shortcuts, open_file};
 #[cfg(windows)]
@@ -595,6 +596,10 @@ mod platform {
         },
     };
     static HOOK_STATE: OnceLock<Arc<NativeState>> = OnceLock::new();
+    static FOCUS_HOOKS_READY: AtomicBool = AtomicBool::new(false);
+    pub(crate) fn observes_focus_changes() -> bool {
+        FOCUS_HOOKS_READY.load(Ordering::Acquire)
+    }
     static MATCHER: OnceLock<Mutex<ShortcutMatcher>> = OnceLock::new();
     // 仅表示主窗口已经进入目标吸附；开关开启但独立显示时仍可自由拖动。
     // 子类回调只读原子状态，不等待跟随线程或设置锁，避免系统移动消息相互阻塞。
@@ -1166,11 +1171,27 @@ mod platform {
     /// 点击取消候选仍走原有检查，不能为了响应速度去掉外部交互的发送保护。
     fn listen_mouse(state: Arc<NativeState>) {
         unsafe {
+            use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
             let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
             let Ok(mouse) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), module, 0) else {
                 state.notify_error("无法安装候选外部点击监听，请检查系统权限。".into());
                 return;
             };
+            let focus_hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_FOCUS].map(|event| {
+                SetWinEventHook(
+                    event,
+                    event,
+                    None,
+                    Some(focus_event),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                )
+            });
+            FOCUS_HOOKS_READY.store(
+                focus_hooks.iter().all(|h| !h.is_invalid()),
+                Ordering::Release,
+            );
             let mut msg = MSG::default();
             while state.running.load(Ordering::Acquire) {
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -1179,7 +1200,29 @@ mod platform {
                 }
                 MsgWaitForMultipleObjectsEx(None, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
+            FOCUS_HOOKS_READY.store(false, Ordering::Release);
+            for hook in focus_hooks.into_iter().filter(|hook| !hook.is_invalid()) {
+                let _ = UnhookWinEvent(hook);
+            }
             let _ = UnhookWindowsHookEx(mouse);
+        }
+    }
+    unsafe extern "system" fn focus_event(
+        _: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+        event: u32,
+        window: HWND,
+        _: i32,
+        _: i32,
+        _: u32,
+        time: u32,
+    ) {
+        if let Some(state) = HOOK_STATE.get().filter(|s| s.busy.load(Ordering::Acquire)) {
+            if let (Some(id), Some(app)) = (
+                crate::quick_search::focus_cancel_operation(state, event, window, time),
+                state.app.get(),
+            ) {
+                app.state::<crate::AppState>().delivery.cancel(Some(id));
+            }
         }
     }
     /// 与鼠标监听相同，键盘钩子独占消息泵，避免窗口巡检／定位阻塞每一个按键。
@@ -1394,7 +1437,15 @@ mod platform {
                 let foreground = GetForegroundWindow();
                 let owned = pid(foreground) == std::process::id();
                 dock.refresh_target(foreground);
-                if owned && !was_owned {
+                // 快捷搜索在显示前已核验并固定目标，不能用上一轮巡检的外部窗口覆盖它。
+                if owned
+                    && !was_owned
+                    && state
+                        .management_windows
+                        .quick_search
+                        .load(Ordering::Acquire)
+                        == 0
+                {
                     *state.target.lock().unwrap() = last_external.clone();
                 }
                 if let Some(external) = capture() {
