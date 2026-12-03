@@ -30,7 +30,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         download(
             &config,
             &verified,
-            &directory.path().join(verified.manifest.installer()),
+            directory.path(),
             &tokio_util::sync::CancellationToken::new(),
             |_, _| {},
         )
