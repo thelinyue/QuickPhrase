@@ -357,10 +357,34 @@ pub fn search_scoped_content(
         let hits = if scope == "team" {
             vec![]
         } else {
-            store.search_phrases_matching(&query)?.into_iter().filter(|_|scope=="all"||scope=="private"||scope=="phrases").map(|h|{let content_key=crate::private_local::content_key(&store,"phrase",&h.id).ok();
-let mut phrase = serde_json::to_value(&h.phrase).unwrap_or_default();
-phrase["contentRef"] = serde_json::json!({"source":"private","libraryId":crate::private_local::identity(&store).ok(),"id":h.id,"revision":crate::private_local::revision(&store,"phrase",&h.id).unwrap_or(0)});
-serde_json::json!({"id":h.id,"kind":h.kind,"phrase":phrase,"file":h.file,"privateKey":content_key,"sourceLabel":"个人话术"})}).collect::<Vec<_>>()
+            let matches = store.search_phrases_matching(&query)?;
+            let mut hits = Vec::new();
+            if !matches.is_empty() && matches!(scope.as_str(), "all" | "private" | "phrases") {
+                // 同一把库锁内复用库身份，并让两个引用使用同一次修订读取。
+                // 仍逐条携带精确修订，投递前的原生校验不变。
+                let library_id = crate::private_local::identity(&store).ok();
+                hits.reserve(matches.len());
+                for hit in matches {
+                    let revision = crate::private_local::revision(&store, "phrase", &hit.id).ok();
+                    let content_key =
+                        library_id
+                            .as_ref()
+                            .zip(revision)
+                            .map(|(library_id, revision)| {
+                                format!("private:{library_id}:phrase:{}:{revision}", hit.id)
+                            });
+                    let mut phrase = serde_json::to_value(&hit.phrase).unwrap_or_default();
+                    phrase["contentRef"] = serde_json::json!({
+                        "source": "private", "libraryId": library_id,
+                        "id": hit.id, "revision": revision.unwrap_or(0)
+                    });
+                    hits.push(serde_json::json!({
+                        "id": hit.id, "kind": hit.kind, "phrase": phrase, "file": hit.file,
+                        "privateKey": content_key, "sourceLabel": "个人话术"
+                    }));
+                }
+            }
+            hits
         };
         (query, hits)
     };

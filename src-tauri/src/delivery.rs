@@ -171,7 +171,7 @@ pub fn execute(
                 report.completed_blocks += 1;
                 stage = 4;
                 driver.confirm_paste()?;
-                if single_text_send {
+                if mode == Mode::Send && matches!(block, Block::Text { .. }) {
                     driver.pause_after_text(cancel)?;
                 } else if mode == Mode::Send || blocks.peek().is_some() || si + 1 < segments.len() {
                     driver.pause(120, cancel)?;

@@ -228,6 +228,7 @@ pub struct WindowsDriver {
     verified_paste_at: Option<Instant>,
     checked_chat_send: bool,
     pending_text_caret: Option<(i32, i32)>,
+    pending_text_at: Option<Instant>,
 }
 impl WindowsDriver {
     pub fn new(owner: i64, target: TargetContext, cancelled: Arc<AtomicBool>) -> Self {
@@ -245,6 +246,7 @@ impl WindowsDriver {
             verified_paste_at: None,
             checked_chat_send: false,
             pending_text_caret: None,
+            pending_text_at: None,
         }
     }
     /// 主窗向已识别的企微聊天窗口发送时，不强制改写目标焦点，并逐块核验文字粘贴。
@@ -640,6 +642,9 @@ impl DeliveryDriver for WindowsDriver {
             self.trigger_progress = Some("本次快捷键清理与首块粘贴已提交");
         }
         let paste_at = Instant::now();
+        if checked_text && pasted.is_ok() {
+            self.pending_text_at = Some(paste_at);
+        }
         let restored = if let Some(session) = ime {
             session.restore(before_paste.filter(|_| pasted.is_ok()), || {
                 self.ensure_target()
@@ -657,7 +662,8 @@ impl DeliveryDriver for WindowsDriver {
                 Err("无法确认话术已粘贴，请检查企微输入框。".into())
             }
             (Ok(()), Ok(observed)) => {
-                self.verified_paste_at = (observed == Some(1)).then_some(paste_at);
+                self.verified_paste_at =
+                    (single_text_send && observed == Some(1)).then_some(paste_at);
                 Ok(())
             }
         }
@@ -672,10 +678,11 @@ impl DeliveryDriver for WindowsDriver {
         if observed.is_none() {
             return Err("未能确认文字已粘贴，已停止，未提交本段发送键。".into());
         }
+        self.verified_paste_at = self.pending_text_at.take();
         Ok(())
     }
     fn pause_after_text(&mut self, cancel: &AtomicBool) -> Result<()> {
-        // 仅在目标光标稳定且中文模式已核验恢复后，计入粘贴提交后的已用时间。
+        // 仅在光标稳定、文字粘贴已核验后，将观察耗时计入提交后的 120ms；媒体不抵扣。
         let elapsed = self
             .verified_paste_at
             .take()
