@@ -23,6 +23,7 @@ const clipboardMarker = '闪语本机验收剪贴板';
 const dockOnly = process.argv.includes('--dock-only');
 const noticesOnly = process.argv.includes('--notices-only');
 const filter = process.argv.find(arg => arg.startsWith('--filter='))?.slice(9);
+const mainSendOnly = filter === 'MainSend';
 const read = async filename => {
   for (let i = 0; i < 1000; i++) {
     try { return JSON.parse(await fs.readFile(filename, 'utf8')); }
@@ -60,9 +61,10 @@ const prepare = async (draft = '', ctrlEnter = false) => {
     await native(['-Action', 'focus', '-Handle', String(hostInfo.hwnd)]);
     await control('focus'); // 原生点击取得前台权限后，将光标放回草稿末尾。
     foreground = await native(['-Handle', String(hostInfo.hwnd)]);
-    if (foreground.foreground === hostInfo.hwnd) break;
+    if (foreground.foreground === hostInfo.hwnd && foreground.focus === hostInfo.focus) break;
   }
   assert.equal(foreground.foreground, hostInfo.hwnd, `插入前必须激活独立输入宿主（当前进程 ${foreground.pid}）`);
+  assert.equal(foreground.focus, hostInfo.focus, '准备阶段必须聚焦验收输入框');
   await invoke('window_action', { action: 'show' });
   // 页面重载后用非拖动区域的真实点击返回客户端，避免标题栏拖动占用系统鼠标捕获。
   const tab = await page.locator('.content-tabs button.active').boundingBox();
@@ -128,7 +130,16 @@ try {
   // Debug 的隔离数据模式有独立单实例标识，可以保留用户正在使用的正式客户端。
   const existing = (await powershell(['-Command', `$qaExecutable = '${executable.replace(/'/g, "''")}'; Get-CimInstance Win32_Process -Filter \"Name='QuickPhrase.exe'\" | Where-Object { $_.ExecutablePath -eq $qaExecutable } | Select-Object -ExpandProperty ProcessId`])).stdout.trim();
   if (existing) throw new Error('已有 Debug 验收实例正在运行，请先结束该实例。');
-  host = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(repo, 'tests', 'native-host.ps1'), '-EventsPath', eventsPath, '-ControlPath', controlPath], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  if (mainSendOnly) {
+    const desktop = await native([]);
+    assert.match(desktop.desktop, /^ShanyuShortcutsQA-/);
+    assert.equal(desktop.desktop, desktop.inputDesktop);
+    const fixture = path.join(root, 'ShanyuDockHost.exe');
+    await powershell(['-File', path.join(repo, 'tests', 'build-dock-host.ps1'), '-OutputPath', fixture]);
+    host = spawn(fixture, [eventsPath, controlPath, 'WeWorkWindow'], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  } else {
+    host = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(repo, 'tests', 'native-host.ps1'), '-EventsPath', eventsPath, '-ControlPath', controlPath], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  }
   host.stderr.on('data', bytes => console.error(bytes.toString()));
   hostInfo = await read(eventsPath);
   app = spawn(executable, ['--autostart'], { cwd: repo, windowsHide: true, stdio: 'ignore', env: { ...process.env, SHANYU_TEST_DATA_DIR: path.join(root, 'data'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9332' } });
@@ -160,6 +171,182 @@ try {
   const savePhrase = changes => invoke('save_phrase', { phrase: { ...phrase, ...changes }, afterId: null });
   const a = await savePhrase({ title: '选中项 A', segments: [{ blocks: [{ kind: 'text', text: '这是 A' }] }] });
   const b = await savePhrase({ title: '发送项 B', segments: [{ blocks: [{ kind: 'text', text: '这是 B' }] }] });
+
+  const verifyMainSend = async () => {
+    const rounds = Number(process.env.SHANYU_TEST_SEND_ROUNDS || 3);
+    const image = (await invoke('import_images', { paths: [path.join(repo, 'src-tauri', 'icons', 'icon.png')] }))[0];
+    const text = value => ({ kind: 'text', text: value });
+    const fixtures = {
+      pure: await savePhrase({ title: '验收纯文', segments: [{ blocks: [text('甲')] }] }),
+      imageLast: await savePhrase({ title: '验收图片在末尾', segments: [{ blocks: [text('甲'), image] }] }),
+      mixed: await savePhrase({ title: '验收图文', segments: [{ blocks: [text('甲'), image, text('乙')] }] }),
+      multi: await savePhrase({ title: '验收多段', segments: [{ blocks: [text('甲'), image, text('乙')] }, { blocks: [text('丙')] }] }),
+    };
+    const cases = [
+      ['纯文 Enter', 'pure', ['甲', '发送:草稿甲:Enter']],
+      ['文字后接图片', 'imageLast', ['甲', '图:256x256', '发送:草稿甲:Enter'], 'delay'],
+      ['图文异步读取', 'mixed', ['甲', '图:256x256', '乙', '发送:草稿甲乙:Enter'], 'delay'],
+      ['多段 Ctrl+Enter', 'multi', ['甲', '图:256x256', '乙', '发送:草稿甲乙:Ctrl+Enter', '丙', '发送:丙:Ctrl+Enter'], 'delay', true],
+      ['忽略粘贴', 'pure', [], 'ignore'],
+      ['发送前目标输入位置已变化', 'pure', [], 'stale'],
+      ['部分执行后新复制', 'multi', ['甲', '图:256x256', '乙', '发送:草稿甲乙:Enter'], 'copy'],
+      ['部分执行后输入焦点变化', 'multi', ['甲', '图:256x256', '乙', '发送:草稿甲乙:Enter'], 'blur'],
+      ['点击停止', 'pure', [], 'cancel'],
+      ['剪贴板释放', 'pure', ['甲', '发送:草稿甲:Enter'], 'release'],
+      ['剪贴板超时', 'pure', [], 'timeout'],
+    ];
+    const output = events => events.flatMap(e => {
+      if (e.kind === 'paste-text') return [e.value];
+      if (e.kind === 'paste-image') return [`图:${e.value.join('x')}`];
+      if (e.kind === 'send') return [`发送:${e.value.text}:${e.value.key}`];
+      return [];
+    });
+    const client = await native(['-Handle', mainHandle]);
+    const clickNative = async button => {
+      const box = await button.boundingBox();
+      assert.ok(box);
+      const dpi = client.dpi / 96;
+      await native(['-Action', 'focus', '-Handle', mainHandle,
+        '-X', String(Math.round(client.clientOrigin.x - client.rect.left + (box.x + box.width / 2) * dpi)),
+        '-Y', String(Math.round(client.clientOrigin.y - client.rect.top + (box.y + box.height / 2) * dpi))]);
+    };
+    await page.evaluate(() => {
+      window.qaSendTrace = [];
+      document.addEventListener('click', event => {
+        if (event.target.closest('.row-send')) window.qaSendTrace.push({ click: Date.now(), trusted: event.isTrusted });
+        if (event.target.closest('.stop-delivery')) window.qaSendTrace.push({ stopClick: Date.now(), trusted: event.isTrusted });
+      }, true);
+      let previous;
+      new MutationObserver(() => {
+        const footer = document.querySelector('.main-footer');
+        const summary = footer?.querySelector('[role=status],[role=alert]')?.textContent;
+        const stop = !!footer?.querySelector('.stop-delivery');
+        const state = JSON.stringify({ summary, stop });
+        if (state !== previous) window.qaSendTrace.push({ at: Date.now(), summary, stop });
+        previous = state;
+      }).observe(document.querySelector('.main-footer'), { subtree: true, childList: true, characterData: true });
+    });
+    for (const [name, fixture, expected, fault, ctrlEnter] of cases) {
+      for (let round = 1; round <= rounds; round++) {
+        const entry = { name, round };
+        try {
+          await invoke('save_settings', { settings: { ...settings, enter: ctrlEnter ? 'ctrl-enter' : 'enter', interval: 900 } });
+          await prepare('草稿', ctrlEnter);
+          if (fault === 'delay') await control('defer-text-paste', { milliseconds: 260 });
+          if (fault === 'ignore') await control('ignore-next-paste');
+          if (fault === 'stale') await control('blur');
+          // 原生发送鼠标驱动有独立进程启动耗时；保持占用直到停止用例触发 WebView 按钮。
+          if (['cancel', 'release', 'timeout'].includes(fault)) await control('hold', { milliseconds: fault === 'release' ? 2200 : 4500 });
+          const button = row(fixtures[fixture]).locator('.row-send');
+          await button.evaluate(el => el.scrollIntoView({ block: 'nearest' }));
+          await page.evaluate(() => { window.qaSendTrace = []; });
+          await clickNative(button);
+          if (fault === 'cancel') {
+            const stop = page.getByRole('button', { name: '停止', exact: true });
+            await page.getByText('等待剪贴板释放', { exact: true }).waitFor({ timeout: 2000 });
+            // 原生按下鼠标会先切走目标焦点，可能在 click 到达前中断；此处单独检验按钮的取消请求。
+            await stop.evaluate(button => button.click());
+          }
+          if (fault === 'copy' || fault === 'blur') {
+            await poll(async () => (await sent()).length === 1, '首段已发送');
+            await control(fault, fault === 'copy' ? { text: '验收新复制' } : {});
+          }
+          await poll(async () => !(await button.isDisabled()), '主窗口发送操作结束', 150);
+          // 等待可能迟到的目标处理，不能把过早收到回车当作完成。
+          await delay(400);
+          const observed = await receipt();
+          const trace = await page.evaluate(() => window.qaSendTrace);
+          const clicks = trace.filter(event => event.click);
+          const start = clicks[0]?.click;
+          entry.trace = trace;
+          entry.events = observed.events;
+          entry.draft = observed.draft;
+          entry.actual = output(observed.events);
+          entry.expected = expected;
+          entry.feedbackMs = trace.find(event => event.at >= start && event.summary && event.stop)?.at - start;
+          entry.endMs = trace.find(event => event.at >= start && !event.stop)?.at - start;
+          entry.clipboardWaitMs = trace.find(event => event.at >= start && event.summary === '等待剪贴板释放')?.at - start;
+          entry.sendMs = observed.events.filter(e => e.kind === 'send').map(e => e.at - start);
+          entry.notices = await invoke('pending_delivery_notices');
+          if (fault === 'copy') assert.equal((await native(['-ClipboardExpected', '验收新复制'])).clipboardMatches, true);
+          assert.deepEqual(clicks.map(event => event.trusted), [true], '真实按钮仅点击一次');
+          if (fault === 'cancel') {
+            const stopClicks = trace.filter(event => event.stopClick);
+            assert.equal(stopClicks.length, 1, '停止按钮必须收到一次 WebView 点击');
+            const released = observed.events.find(e => e.kind === 'clipboard-released');
+            assert.ok(!released || stopClicks[0].stopClick < released.at, '停止点击必须先于剪贴板释放');
+            assert.match(entry.notices[0]?.message || '', /取消|停止/);
+          }
+          assert.deepEqual(entry.actual, expected, '宿主收到的内容、顺序与次数');
+          const interrupted = ['ignore', 'stale', 'copy', 'blur', 'cancel', 'timeout'].includes(fault);
+          const finalSummary = trace.filter(event => event.at >= start && !event.stop && event.summary).at(-1)?.summary;
+          assert.match(finalSummary || '', interrupted ? /检查目标/ : /已提交/);
+          if (interrupted && !['copy', 'blur'].includes(fault)) assert.equal(observed.draft, '草稿');
+          if (fault === 'ignore') {
+            assert.equal(observed.events.filter(e => e.kind === 'paste-ignored').length, 1);
+            assert.match(entry.notices[0]?.message || '', /未能确认文字已粘贴/);
+          }
+          if (fault === 'copy' || fault === 'blur') {
+            assert.equal(observed.draft, '');
+            assert.match(entry.notices[0]?.message || '', fault === 'copy' ? /新的复制/ : /输入焦点/);
+          }
+          if (fault === 'release' || fault === 'timeout') assert.ok(entry.clipboardWaitMs >= 0 && entry.clipboardWaitMs < 1000);
+          assert.ok(entry.feedbackMs >= 0 && entry.feedbackMs <= 250, '点击后应立即显示反馈');
+          assert.ok(entry.endMs > 0 && entry.endMs <= 4000, '等待应有界');
+          entry.passed = true;
+        } catch (error) {
+          entry.passed = false;
+          entry.error = String(error);
+          entry.trace ??= await page.evaluate(() => window.qaSendTrace).catch(() => []);
+          await page.screenshot({ path: path.join(root, `failure-${results.length}.png`) }).catch(() => {});
+        } finally {
+          results.push(entry);
+          console.log(`${entry.passed ? '通过' : '失败'}：${name} #${round}${entry.error ? ` ${entry.error}` : ''}`);
+          for (let i = 0; i < 150 && (await receipt()).events.some(e => e.kind === 'clipboard-held') && !(await receipt()).events.some(e => e.kind === 'clipboard-released'); i++) await delay(40);
+          const pending = await invoke('pending_delivery_notices');
+          for (const notice of pending) await invoke('dismiss_delivery_notice', { id: notice.id });
+          // 发送前的拒绝直接由主窗显示；独立下一轮前关闭该提示，不改变产品的回执优先级。
+          if (fault === 'stale' && !pending.length) {
+            const warning = page.locator('.main-footer [role=alert] button');
+            if (await warning.count()) {
+              await warning.click();
+              await page.getByRole('button', { name: '关闭提示' }).click();
+            }
+          }
+        }
+      }
+    }
+    // 真实发送触发进度，最小窗的主题检查不替换页面提示，也不使用聊天会话。
+    const themes = ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange'];
+    await native(['-Action', 'move', '-Handle', mainHandle, '-X', String(client.rect.left), '-Y', String(client.rect.top),
+      '-Width', String(Math.round(300 * client.dpi / 96)), '-Height', String(Math.round(400 * client.dpi / 96))]);
+    for (const theme of themes) {
+      await test(`MainSend 最小窗口反馈 ${theme}`, async () => {
+        await invoke('save_settings', { settings: { ...settings, theme, titleColor: '#652f7b' } });
+        await poll(() => page.evaluate(value => document.documentElement.dataset.theme === value, theme), '主题应用');
+        await prepare('草稿');
+        await control('hold', { milliseconds: 2100 });
+        const button = row(fixtures.pure).locator('.row-send');
+        await button.evaluate(el => el.scrollIntoView({ block: 'nearest' }));
+        await clickNative(button);
+        const status = page.locator('.main-footer [role=status]');
+        await status.getByText('等待剪贴板释放').waitFor();
+        const fits = await status.evaluate(el => {
+          const text = el.querySelector('.footer-notice-summary');
+          const stop = el.parentElement.querySelector('.stop-delivery');
+          return innerWidth <= 310 && text.scrollWidth <= text.clientWidth &&
+            text.getBoundingClientRect().right <= stop.getBoundingClientRect().left &&
+            stop.getBoundingClientRect().right <= innerWidth;
+        });
+        assert.equal(fits, true, '最小窗的等待文字和停止按钮应完整可见');
+        if (theme === 'default') await page.screenshot({ path: path.join(root, 'main-send-wait.png') });
+        await poll(async () => (await sent()).length === 1 && !(await button.isDisabled()), '等待后只提交一次');
+        assert.deepEqual(output((await receipt()).events), ['甲', '发送:草稿甲:Enter']);
+      });
+    }
+    if (results.some(result => !result.passed)) process.exitCode = 1;
+  };
+  const verifyOtherCases = async () => {
 
   await test('吸附置顶开关、搜索显示持久化和空白右键菜单', async () => {
     // 回归主线程与跟随线程的循环等待：设置写入期间查询库，连续开关也不能超时。
@@ -633,6 +820,8 @@ try {
     await native(['-Action', 'focus', '-Handle', String(info.hwnd)]); await poll(async () => (await native(['-Handle', commonHandle])).visible, '返回目标显示横条');
     await control('close', {}, dockControls); await poll(async () => !(await native(['-Handle', commonHandle])).visible, '关闭目标隐藏横条');
   });
+  };
+  await (mainSendOnly ? verifyMainSend() : verifyOtherCases());
 } catch (error) {
   console.error(error); process.exitCode = 1;
 } finally {
@@ -648,6 +837,6 @@ try {
   if (app && app.exitCode === null) app.kill();
   if (host && host.exitCode === null) host.kill();
   if (dockHost && dockHost.exitCode === null) dockHost.kill();
-  await fs.writeFile(path.join(root, 'report.json'), JSON.stringify({ date: new Date().toISOString(), scope: noticesOnly ? 'notices-only' : dockOnly ? 'dock-only' : 'full', results, limits: ['真实企业微信吸附待实机确认；同名验收进程只验证模块行为', 'Windows 10、多显示器与实际 150%/200% DPI、中文输入法仍需系统验收', '第三方软件粘贴支持与实际网络送达不由本宿主证明'] }, null, 2));
+  await fs.writeFile(path.join(root, 'report.json'), JSON.stringify({ date: new Date().toISOString(), scope: mainSendOnly ? 'main-send' : noticesOnly ? 'notices-only' : dockOnly ? 'dock-only' : 'full', results, limits: ['真实企业微信吸附待实机确认；同名验收进程只验证模块行为', 'Windows 10、多显示器与实际 150%/200% DPI、中文输入法仍需系统验收', '第三方软件粘贴支持与实际网络送达不由本宿主证明'] }, null, 2));
   console.log(`原生验收记录：${path.join(root, 'report.json')}`);
 }

@@ -1034,6 +1034,7 @@ async fn deliver_content_checked(
     ),
 ) -> Result<DeliveryReport> {
     let (trigger_key, member_epoch, replacement, origin) = trigger;
+    let main_send = matches!(origin, DeliveryOrigin::Window("main")) && mode == Mode::Send;
     let guard = state.delivery.acquire()?;
     let notice_library = private_local::identity(&state.store.lock().unwrap()).ok();
     let notice_epoch = state.teams.session_epoch();
@@ -1054,6 +1055,9 @@ async fn deliver_content_checked(
     // 在网络等待前固定剪贴板序号与候选输入，不能把等待期间的新复制当成投递前的初始状态。
     let mut driver = native::WindowsDriver::new(owner, target.clone(), cancelled.clone());
     driver.set_trigger_input(replacement);
+    if main_send && kind == "phrase" {
+        driver.check_main_chat_send();
+    }
     let origin = match origin {
         DeliveryOrigin::Window(label) => label,
         DeliveryOrigin::QuickSearch { session, library } => {
@@ -1133,6 +1137,39 @@ async fn deliver_content_checked(
         },
     )
     .await;
+    let prepared = match prepared {
+        Ok(content) if driver.needs_main_chat_activation() => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            let dispatched = app.run_on_main_thread(move || {
+                if tx.is_closed() || std::time::Instant::now() >= deadline {
+                    return;
+                }
+                let result = driver.activate_main_chat();
+                let _ = tx.send((driver, result));
+            });
+            match if dispatched.is_ok() {
+                tokio::time::timeout(std::time::Duration::from_millis(500), rx)
+                    .await
+                    .ok()
+                    .and_then(|reply| reply.ok())
+            } else {
+                None
+            } {
+                Some((returned_driver, result)) => {
+                    driver = returned_driver;
+                    result.map(|()| content)
+                }
+                None => {
+                    state.delivery.cancel(Some(guard.operation()));
+                    state.teams.end_delivery();
+                    let _ = app.emit("delivery-busy", false);
+                    return Err("无法请求切换目标焦点。".into());
+                }
+            }
+        }
+        other => other,
+    };
     let (settings, segments) = match prepared {
         Ok(content) => content,
         Err(error) => {
@@ -1187,6 +1224,13 @@ async fn deliver_content_checked(
                     report
                         .error
                         .clone()
+                        .map(|message| {
+                            if main_send {
+                                format!("请先检查目标输入区和已发送内容。{message}")
+                            } else {
+                                message
+                            }
+                        })
                         .unwrap_or_else(|| "操作已停止。".into()),
                 ))
             }

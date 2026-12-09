@@ -90,6 +90,7 @@ public static class ShanyuTestHost {
     static bool selectionCaretAtEnd;
     static string collapsedCaretFault;
     static int pasteDelay;
+    static int deferredTextMs, pasteGeneration;
     static bool ignoreNextPaste;
     static string pasteCaretMode;
     static Point pasteCaret;
@@ -104,7 +105,7 @@ public static class ShanyuTestHost {
     }
     static void Record(string kind,object value) {
         var started=System.Diagnostics.Stopwatch.GetTimestamp();
-        events.Add(new Dictionary<string,object>{{"kind",kind},{"value",value},{"at",DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}});
+        events.Add(new Dictionary<string,object>{{"kind",kind},{"value",value},{"at",DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()},{"sequence",GetClipboardSequenceNumber()}});
         if(bufferEvents)eventsDirty=true;else Flush();
         recordingTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-started;
     }
@@ -145,12 +146,13 @@ public static class ShanyuTestHost {
             if(text==lastControl)return;lastControl=text;
             try{
                 var command=json.Deserialize<Dictionary<string,object>>(text);var action=(string)command["command"];
-                if(action=="reset") {events.Clear();recordingTicks=0;copyOnClear=null;copyOnBackspace=null;ignoreClear=false;enterOnPaste=false;triggerCopy=null;pasteDelay=0;pasteCaretMode=null;pasteCaretActive=false;ignoreBackspace=false;input.Text=command.ContainsKey("draft")?(string)command["draft"]:"";ctrlEnter=command.ContainsKey("ctrlEnter")&&(bool)command["ctrlEnter"];input.SelectionStart=input.TextLength;Flush();}
+                if(action=="reset") {events.Clear();recordingTicks=0;copyOnClear=null;copyOnBackspace=null;ignoreClear=false;enterOnPaste=false;triggerCopy=null;pasteDelay=0;deferredTextMs=0;pasteGeneration++;ignoreNextPaste=false;pasteCaretMode=null;pasteCaretActive=false;ignoreBackspace=false;input.Text=command.ContainsKey("draft")?(string)command["draft"]:"";ctrlEnter=command.ContainsKey("ctrlEnter")&&(bool)command["ctrlEnter"];input.SelectionStart=input.TextLength;Flush();}
                 if(action=="input-readonly") {input.ReadOnly=(bool)command["enabled"];Record("readonly",input.ReadOnly);}
                 if(action=="input-password") {input.PasswordChar=(bool)command["enabled"]?'*':'\0';Record("password",(bool)command["enabled"]);}
                 if(action=="buffer-events") {bufferEvents=(bool)command["enabled"];}
                 if(action=="ignore-backspace") {ignoreBackspace=true;}
                 if(action=="paste-delay") {pasteDelay=Convert.ToInt32(command["milliseconds"]);}
+                if(action=="defer-text-paste") {deferredTextMs=Convert.ToInt32(command["milliseconds"]);}
                 if(action=="ignore-next-paste") {ignoreNextPaste=true;}
                 if(action=="paste-caret") {pasteCaretMode=(string)command["mode"];}
                 if(action=="trigger-copy") {triggerCopy=(string)command["mode"];}
@@ -306,6 +308,18 @@ public static class ShanyuTestHost {
             }
             if(key==(Keys.Control|Keys.V)) {
                 if(ignoreNextPaste) {ignoreNextPaste=false;Record("paste-ignored",null);return true;}
+                // 模拟先接收 Ctrl+V、再异步读取文字的聊天控件；图片仍走同步处理。
+                if(deferredTextMs>0 && IsClipboardFormatAvailable(13)) {
+                    var generation=pasteGeneration;
+                    var deferred=new Timer{Interval=deferredTextMs};
+                    deferred.Tick+=(sender,args)=>{
+                        deferred.Stop();deferred.Dispose();
+                        if(generation!=pasteGeneration || !Focused)return;
+                        if(!Clipboard.ContainsText()) {Record("paste-text-lost",null);return;}
+                        var text=Clipboard.GetText();SelectedText=text;Record("paste-text",text);
+                    };
+                    Record("paste-text-queued",null);deferred.Start();return true;
+                }
                 if(pasteDelay>0)System.Threading.Thread.Sleep(pasteDelay);
                 if(pasteCaretMode!=null)GetCaretPos(out pasteCaret);
                 if(Clipboard.ContainsFileDropList()) {var paths=Clipboard.GetFileDropList();var values=new string[paths.Count];paths.CopyTo(values,0);Record("paste-files",values);}

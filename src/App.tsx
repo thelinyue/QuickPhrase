@@ -151,6 +151,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const [menu, setMenu] = useState<Menu | null>(null); const [dialog, setDialog] = useState<DialogSpec | null>(null);
   const notices = useNotices(); const setMessage = notices.error;
   const deliveryProgress = useDeliveryProgress('main');
+  const [sending, setSending] = useState<string | null>(null);
   const noticeScope = JSON.stringify([privateLibrary.libraryId, teamStatus.server, teamStatus.user?.id, teamStatus.sessionEpoch]);
   const noticeScopeRef = useRef(noticeScope); const previousNoticeScope = useRef(noticeScope); noticeScopeRef.current = noticeScope;
   useEffect(() => { if (previousNoticeScope.current !== noticeScope) { previousNoticeScope.current = noticeScope; notices.clear(); } }, [noticeScope]);
@@ -159,10 +160,11 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     if (guideError) { setMessage(guideError); consumeGuideError?.(''); }
   }, [guideError, consumeGuideError, setMessage]);
   const pendingDelivery = pendingDeliveries.items[0];
-  const showPending = !!pendingDelivery && (pendingDelivery.status === 'interrupted' || (!pendingDeliveries.problem && notices.current?.kind !== 'warning'));
-  const showDeliveryProblem = !showPending && !!pendingDeliveries.problem && notices.current?.kind !== 'warning';
+  const showSending = sending === noticeScope;
+  const showPending = !showSending && !!pendingDelivery && (pendingDelivery.status === 'interrupted' || (!pendingDeliveries.problem && notices.current?.kind !== 'warning'));
+  const showDeliveryProblem = !showSending && !showPending && !!pendingDeliveries.problem && notices.current?.kind !== 'warning';
   const showProgress = !showPending && !showDeliveryProblem && !!deliveryProgress.waiting && (!notices.current || notices.current.kind === 'success' || notices.current.kind === 'progress');
-  const activeNotice = showPending ? { message: pendingDelivery.message, kind: pendingDelivery.status === 'interrupted' ? 'warning' as const : 'error' as const, title: pendingDelivery.status === 'interrupted' ? '已中断，请核对聊天窗口' : undefined } : showDeliveryProblem ? { message: pendingDeliveries.problem, kind: 'warning' as const, title: '请核对聊天窗口' } : showProgress ? undefined : notices.current;
+  const activeNotice = showPending ? { message: pendingDelivery.message, kind: pendingDelivery.status === 'interrupted' ? 'warning' as const : 'error' as const, title: pendingDelivery.message.startsWith('请先检查目标') ? '请先检查目标' : pendingDelivery.status === 'interrupted' ? '已中断，请核对聊天窗口' : undefined } : showDeliveryProblem ? { message: pendingDeliveries.problem, kind: 'warning' as const, title: '请核对聊天窗口' } : showProgress ? undefined : notices.current;
   // 选择云文件时固定账号、库和分类，后续切换不能把附件保存到另一个目标。
   const [cloudTarget, setCloudTarget] = useState<{ epoch: number; server: string; userId: string; libraryId?: string; teamId: string; lifecycle?: number; categoryId: string; groupId: string } | null>(null);
   const cloudAvailable = !!teamStatus.companyFiles && !!teamStatus.user && !teamStatus.offline && !teamStatus.user.mustChangePassword && scopeCanEdit && (!teamId || teamStatus.teams.some(t => t.teamId === teamId && t.editable));
@@ -184,7 +186,9 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   useEffect(() => { setMenu(null); void nativeMenuRef.current?.close().catch(() => {}); }, [teamStatus.sessionEpoch, teamStatus.server, teamStatus.user?.id, teamStatus.offline, teamStatus.companyFiles, teamStatus.user?.mustChangePassword, scopeCanEdit, cloudAvailable, teamId, privateLibrary.libraryId]);
   const nativeMenuRef = useRef<NativeMenu | null>(null);
   useEffect(() => () => { void nativeMenuRef.current?.close().catch(() => {}); }, []);
-  const [busy, setBusy] = useState(false); const busyRef = useRef(false);
+  const [localBusy, setLocalBusy] = useState(false); const localBusyRef = useRef(false);
+  const [nativeBusy, setNativeBusy] = useState(false); const nativeBusyRef = useRef(false);
+  const busy = localBusy || nativeBusy;
   const settingsSave = useSettingsSave(privateLibrary.settings, privateLibrary.libraryId, privateLibrary.settingsRevision);
   const settings = settingsSave.settings;
   libraryRef.current = { ...library, settings };
@@ -260,8 +264,10 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   }, [focusCommon, settings.showCommon]);
   const deliver = useCallback(async (id: string, kind: string, mode: 'insert' | 'send', triggerKey?: number, usage?: SearchUsage) => {
     if (usage && (searchGuard.current.pending || searchGuard.current.query !== usage.query || searchGuard.current.scope !== searchScope || searchGuard.current.source !== searchStamp)) return;
-    if (busyRef.current) return;
-    busyRef.current = true; setBusy(true); const scope = noticeScopeRef.current;
+    if (localBusyRef.current || nativeBusyRef.current) return;
+    localBusyRef.current = true; setLocalBusy(true); const scope = noticeScopeRef.current;
+    if (mode === 'send') setSending(scope);
+    const sendProblem = (message: string, warning: boolean) => notices.show(message, warning ? 'warning' : 'error', '请先检查目标');
     const visibleKey = kind === 'phrase' && !id.startsWith('team:') && !id.startsWith('private:') && !id.startsWith('member:') ? results.find(hit => hit.id === id)?.privateKey || (libraryRef.current.phrases.find(p => p.id === id) ? contentKey(libraryRef.current.phrases.find(p => p.id === id)!) : id) : id;
     try {
       const target = await call<TargetContext | null>('get_target');
@@ -270,9 +276,17 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       if (scope !== noticeScopeRef.current) return;
       if (report.noticeStored) void pendingDeliveries.refresh();
       if (report.status === 'submitted') { notices.success(mode === 'send' ? `已提交 ${report.completedSegments} 段话术` : '已提交插入操作'); if (settings.exitSearch) clearSearch(); if (usage) await history.record(usage); }
+      else if (!report.noticeStored && mode === 'send') sendProblem(report.error || '请检查目标输入区和已发送内容。', report.status === 'interrupted');
       else if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '已中断，请核对聊天窗口');
       else if (!report.noticeStored) setMessage(report.error || '操作已停止');
-    } catch (e) { if (scope === noticeScopeRef.current) setMessage(String(e)); } finally { busyRef.current = false; setBusy(false); }
+    } catch (e) {
+      if (scope === noticeScopeRef.current) {
+        if (mode === 'send') sendProblem(String(e), false); else setMessage(String(e));
+      }
+    } finally {
+      localBusyRef.current = false; setLocalBusy(false);
+      if (mode === 'send') setSending(null);
+    }
   }, [settings.exitSearch, results, history.record, searchScope, searchStamp]);
   useEffect(() => {
     let disposed = false; const unlisteners: (() => void)[] = [];
@@ -282,7 +296,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     void listen<string>('search-history-focus', e => { if (e.payload === libraryRef.current.libraryId) { setQuery(''); setFocusSearch(true); } }).then(un => disposed ? un() : unlisteners.push(un));
     // Windows 切换前台窗口时 WebView 可能仍报告 DOM 有焦点，以原生窗口失焦补齐收起。
     void listen('tauri://blur', () => setHistoryActive(false), { target: { kind: 'Window', label: 'main' } }).then(un => disposed ? un() : unlisteners.push(un));
-    on<string>('native-error', setMessage); on<boolean>('delivery-busy', value => { busyRef.current = value; setBusy(value); });
+    on<string>('native-error', setMessage); on<boolean>('delivery-busy', value => { nativeBusyRef.current = value; setNativeBusy(value); });
     void call<string | null>('native_status').then(e => { if (e) setMessage(e); });
     return () => { disposed = true; unlisteners.forEach(un => un()); };
   }, []);
@@ -586,7 +600,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     </div>
     </div>
     <footer className="main-footer"><IconButton aria-label="主菜单" onClick={mainMenu}><Icon name="menu" /></IconButton><IconButton className="display-options-trigger" aria-label="显示选项" title="显示选项" aria-haspopup="menu" aria-expanded={displayOptionsOpen} onClick={displayOptions}><Icon name={settings.showCommon || settings.showSearch ? 'eye' : 'eye-off'} /></IconButton>
-      {activeNotice || showProgress ? <FooterNotice
+      {showSending ? <div className="footer-notice" role="status"><span className="footer-notice-summary">{deliveryProgress.waiting ? '等待剪贴板释放' : '正在发送话术…'}</span></div> : activeNotice || showProgress ? <FooterNotice
         key={showPending ? `pending-${pendingDelivery!.id}` : showDeliveryProblem ? 'delivery-problem' : showProgress ? `progress-${deliveryProgress.waiting!.operation}` : `notice-${notices.current!.id}`}
         message={activeNotice?.message || '等待剪贴板释放'} title={activeNotice?.title} kind={activeNotice?.kind || 'progress'}
         count={pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0)}
@@ -596,7 +610,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
           else if (showProgress) deliveryProgress.dismissWaiting();
           else if (notices.current) notices.dismiss(notices.current.id);
         }} /> : <span className="footer-spacer" data-tauri-drag-region />}
-      {(busy || deliveryProgress.waiting) && <Button variant="ghost" className="stop-delivery" onClick={() => run(() => deliveryProgress.waiting ? call('cancel_delivery', { operationId: deliveryProgress.waiting.operation }) : call('cancel_delivery'))}>停止</Button>}
+      {(busy || deliveryProgress.waiting) && <Button variant="ghost" className="stop-delivery" disabled={showSending && !nativeBusy && !deliveryProgress.waiting} onClick={() => run(() => deliveryProgress.waiting ? call('cancel_delivery', { operationId: deliveryProgress.waiting.operation }) : call('cancel_delivery'))}>停止</Button>}
       <UpdateBadge allowStartupPrompt={!busy && !dialog && !shortcutPhrase && !cloudTarget && !menu} /><IconButton aria-label="设置" title="设置" className="settings-button" onClick={() => run(() => openWindow('settings'))}><Icon name="settings" /></IconButton></footer>
     {menu && <div className={`context-menu${menu.primary ? ' category-context-menu' : ''}`} data-search-menu={menu.search} role="menu" tabIndex={-1} style={menu.bottom === undefined ? { left: menu.x, top: menu.y } : { left: menu.x, bottom: menu.bottom, maxHeight: Math.max(0, innerHeight - menu.bottom - 2) }} onKeyDown={e => {
       if (menu.categoryPage?.manage && (e.key === 'Escape' || e.key === 'ArrowLeft')) { e.preventDefault(); switchCategoryPage(false); return; }

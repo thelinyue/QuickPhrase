@@ -77,6 +77,10 @@ pub trait DeliveryDriver {
     fn pause_after_text(&mut self, cancel: &AtomicBool) -> Result<()> {
         self.pause(120, cancel)
     }
+    /// 粘贴按键已提交后再核验：失败也要计入已执行块，避免提示用户直接重发。
+    fn confirm_paste(&mut self) -> Result<()> {
+        Ok(())
+    }
     /// 最后一次插入已提交，只等待目标读取剪贴板；保留发送锁，不再因用户接管输入而报中断。
     fn settle(&mut self, millis: u64);
     fn finish(&mut self) -> Result<()>;
@@ -166,6 +170,7 @@ pub fn execute(
                 driver.paste(block, single_text_send)?;
                 report.completed_blocks += 1;
                 stage = 4;
+                driver.confirm_paste()?;
                 if single_text_send {
                     driver.pause_after_text(cancel)?;
                 } else if mode == Mode::Send || blocks.peek().is_some() || si + 1 < segments.len() {
@@ -320,6 +325,7 @@ mod tests {
         calls: Vec<String>,
         fail_after: usize,
         cancel_after_paste: Option<Arc<AtomicBool>>,
+        reject_confirmation: bool,
     }
     impl DeliveryDriver for Fake {
         fn prepare(&mut self) -> Result<()> {
@@ -347,6 +353,13 @@ mod tests {
             self.calls
                 .push(if ctrl { "Ctrl+Enter" } else { "Enter" }.into());
             Ok(())
+        }
+        fn confirm_paste(&mut self) -> Result<()> {
+            if self.reject_confirmation {
+                Err("无法核对文字粘贴。".into())
+            } else {
+                Ok(())
+            }
         }
         fn pause(&mut self, _: u64, cancel: &AtomicBool) -> Result<()> {
             if cancel.load(Ordering::Acquire) {
@@ -390,6 +403,7 @@ mod tests {
             calls: vec![],
             fail_after: usize::MAX,
             cancel_after_paste: None,
+            reject_confirmation: false,
         };
         let s = Settings {
             enter: "ctrl-enter".into(),
@@ -403,11 +417,36 @@ mod tests {
         assert_eq!(r.completed_segments, 2);
     }
     #[test]
+    fn unconfirmed_paste_never_submits_return_or_rewrites_the_next_block() {
+        let mut driver = Fake {
+            calls: vec![],
+            fail_after: usize::MAX,
+            cancel_after_paste: None,
+            reject_confirmation: true,
+        };
+        let report = execute(
+            &segments(),
+            Mode::Send,
+            &Settings::default(),
+            &mut driver,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(driver.calls, ["文字"]);
+        assert_eq!(report.status, "interrupted");
+        assert_eq!(report.completed_blocks, 1);
+        assert_eq!(report.completed_segments, 0);
+        assert!(report
+            .error
+            .unwrap()
+            .contains("请先检查目标输入区和已发送内容"));
+    }
+    #[test]
     fn insert_never_sends_and_interrupt_never_retries() {
         let mut d = Fake {
             calls: vec![],
             fail_after: 2,
             cancel_after_paste: None,
+            reject_confirmation: false,
         };
         let r = execute(
             &segments(),
@@ -428,6 +467,7 @@ mod tests {
             calls: vec![],
             fail_after: usize::MAX,
             cancel_after_paste: Some(cancel.clone()),
+            reject_confirmation: false,
         };
         let content = [Segment {
             blocks: vec![
@@ -499,6 +539,7 @@ mod tests {
                 calls: vec![],
                 fail_after: usize::MAX,
                 cancel_after_paste: Some(cancel.clone()),
+                reject_confirmation: false,
             };
             let report = execute(&content, mode, &Settings::default(), &mut driver, &cancel);
             assert_eq!(report.status, "interrupted");

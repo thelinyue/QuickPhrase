@@ -226,6 +226,8 @@ pub struct WindowsDriver {
     preparation_window: Option<i64>,
     target_handed_off: bool,
     verified_paste_at: Option<Instant>,
+    checked_chat_send: bool,
+    pending_text_caret: Option<(i32, i32)>,
 }
 impl WindowsDriver {
     pub fn new(owner: i64, target: TargetContext, cancelled: Arc<AtomicBool>) -> Self {
@@ -241,7 +243,30 @@ impl WindowsDriver {
             preparation_window: None,
             target_handed_off: false,
             verified_paste_at: None,
+            checked_chat_send: false,
+            pending_text_caret: None,
         }
+    }
+    /// 主窗向已识别的企微聊天窗口发送时，不强制改写目标焦点，并逐块核验文字粘贴。
+    pub(crate) fn check_main_chat_send(&mut self) {
+        self.checked_chat_send =
+            unsafe { super::dock_target::accepts_search_window(hwnd(self.target.hwnd)) };
+    }
+    pub(crate) fn needs_main_chat_activation(&self) -> bool {
+        self.checked_chat_send
+    }
+    /// 从拥有前台窗口的界面线程请求切换；不跨线程附接输入队列或设置旧控件焦点。
+    pub(crate) fn activate_main_chat(&mut self) -> Result<()> {
+        self.check_preparation()?;
+        let window = hwnd(self.target.hwnd);
+        let foreground = unsafe { GetForegroundWindow() };
+        if foreground == window {
+            return self.ensure_target();
+        }
+        if foreground != hwnd(self.owner) || !unsafe { SetForegroundWindow(window) }.as_bool() {
+            return Err("无法恢复目标焦点，请重新聚焦输入区。".into());
+        }
+        Ok(())
     }
     pub(crate) fn set_wait_feedback(&mut self, feedback: Arc<dyn Fn(bool) + Send + Sync>) {
         self.wait_feedback = Some(feedback);
@@ -280,7 +305,7 @@ impl WindowsDriver {
             {
                 return Err("搜索窗口已失焦，本次投递已停止，请重新呼出。".into());
             }
-            if self.preparation_window.is_some() {
+            if self.preparation_window.is_some() || self.checked_chat_send {
                 let mut gui = GUITHREADINFO {
                     cbSize: size_of::<GUITHREADINFO>() as u32,
                     ..Default::default()
@@ -292,7 +317,7 @@ impl WindowsDriver {
                 .is_err()
                     || (!gui.hwndFocus.0.is_null() && gui.hwndFocus != hwnd(self.target.focus))
                 {
-                    return Err("企微输入位置已变化，本次投递已停止，请重新呼出。".into());
+                    return Err("企微输入位置已变化，本次投递已停止。".into());
                 }
             }
             if pid(foreground) != std::process::id()
@@ -500,6 +525,35 @@ impl DeliveryDriver for WindowsDriver {
             return self.ensure_target();
         }
         self.check_preparation()?;
+        if self.checked_chat_send {
+            // 企微先成为前台，稍后才恢复输入焦点；只等待本次激活，不强设历史焦点。
+            let window = hwnd(self.target.hwnd);
+            let deadline = Instant::now() + Duration::from_millis(300);
+            let mut activated = false;
+            loop {
+                let foreground = unsafe { GetForegroundWindow() };
+                if Instant::now() >= deadline {
+                    return self.ensure_target();
+                }
+                if foreground == window {
+                    activated = true;
+                    let focus = self.input_focus()?;
+                    if focus == hwnd(self.target.focus) {
+                        return self.ensure_target();
+                    }
+                    if !focus.0.is_null() {
+                        return Err("目标输入焦点已变化，操作已停止。".into());
+                    }
+                    // 仅容许恢复期间焦点为空；已有其他焦点、切窗、取消或新复制均停止。
+                    self.check_pending_activation()?;
+                } else if !activated && foreground == hwnd(self.owner) {
+                    self.check_preparation()?;
+                } else {
+                    return Err("目标焦点已变化，操作已停止，已执行内容不会重发。".into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         unsafe {
             // 替换候选不能先恢复一个已经变化的焦点，再删除那个输入区的文字。
             if self.trigger_input.is_some() && self.preparation_window.is_none() {
@@ -533,6 +587,19 @@ impl DeliveryDriver for WindowsDriver {
         self.check_clipboard()
     }
     fn paste(&mut self, block: &Block, single_text_send: bool) -> Result<()> {
+        let checked_text = self.checked_chat_send && matches!(block, Block::Text { .. });
+        if checked_text {
+            // 激活消息先于输入控件创建光标到达。仅等待同一输入位置，不强制恢复焦点。
+            let deadline = Instant::now() + Duration::from_millis(200);
+            loop {
+                self.ensure_target()?;
+                match self.chat_caret() {
+                    Ok(_) => break,
+                    Err(error) if Instant::now() >= deadline => return Err(error),
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        }
         self.write_block(block)?;
         let mut ime: Option<super::trigger_input::ImeSession> = None;
         let quick_text = self.preparation_window.is_some() && matches!(block, Block::Text { .. });
@@ -564,6 +631,9 @@ impl DeliveryDriver for WindowsDriver {
             } else if quick_text {
                 before_paste = ime.as_ref().and_then(|session| session.paste_caret());
             }
+            if checked_text {
+                self.pending_text_caret = Some(self.chat_caret()?);
+            }
             self.ensure_target()
         });
         if pasted.is_ok() && self.trigger_progress.is_some() {
@@ -591,6 +661,18 @@ impl DeliveryDriver for WindowsDriver {
                 Ok(())
             }
         }
+    }
+    fn confirm_paste(&mut self) -> Result<()> {
+        let Some(before) = self.pending_text_caret.take() else {
+            return Ok(());
+        };
+        let focus = hwnd(self.target.focus);
+        let observed =
+            super::trigger_input::wait_for_paste(focus, Some(before), || self.ensure_target())?;
+        if observed.is_none() {
+            return Err("未能确认文字已粘贴，已停止，未提交本段发送键。".into());
+        }
+        Ok(())
     }
     fn pause_after_text(&mut self, cancel: &AtomicBool) -> Result<()> {
         // 仅在目标光标稳定且中文模式已核验恢复后，计入粘贴提交后的已用时间。
@@ -629,6 +711,19 @@ impl DeliveryDriver for WindowsDriver {
     }
 }
 impl WindowsDriver {
+    fn check_pending_activation(&self) -> Result<()> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err("操作已取消，已执行的内容不会重发。".into());
+        }
+        self.valid()?;
+        self.check_clipboard()
+    }
+
+    fn chat_caret(&self) -> Result<(i32, i32)> {
+        unsafe { super::trigger_input::caret_position(hwnd(self.target.focus)) }
+            .map_err(|_| "无法核对目标的文字输入光标，已停止发送。".into())
+    }
+
     fn ensure_focus(&self) -> Result<()> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err("操作已取消，已执行的内容不会重发。".into());
@@ -638,18 +733,29 @@ impl WindowsDriver {
             if GetForegroundWindow() != hwnd(self.target.hwnd) {
                 return Err("目标焦点已变化，操作已停止，已执行内容不会重发。".into());
             }
+        }
+        self.ensure_input_focus()
+    }
+
+    fn ensure_input_focus(&self) -> Result<()> {
+        if self.input_focus()? != hwnd(self.target.focus) {
+            return Err("目标输入焦点已变化，操作已停止。".into());
+        }
+        Ok(())
+    }
+
+    fn input_focus(&self) -> Result<HWND> {
+        unsafe {
             let thread = GetWindowThreadProcessId(hwnd(self.target.focus), None);
             let mut gui = GUITHREADINFO {
                 cbSize: size_of::<GUITHREADINFO>() as u32,
                 ..Default::default()
             };
-            if GetGUIThreadInfo(thread, &mut gui).is_err()
-                || gui.hwndFocus != hwnd(self.target.focus)
-            {
+            if GetGUIThreadInfo(thread, &mut gui).is_err() {
                 return Err("目标输入焦点已变化，操作已停止。".into());
             }
+            Ok(gui.hwndFocus)
         }
-        Ok(())
     }
 }
 fn slash_selection_matches(actual: &[u16], expected: &[u16]) -> bool {

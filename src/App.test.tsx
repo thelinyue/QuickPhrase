@@ -104,6 +104,28 @@ it('主窗口显示插入及快捷键投递的占用程序提示', async () => {
   expect(screen.getByRole('alert').textContent).toContain(`${message} 快捷键`);
 });
 
+it('直接发送立即反馈，在当前调用返回前忽略重复触发并提示先检查目标', async () => {
+  let finish!: (report: unknown) => void;
+  const delivery = new Promise(resolve => { finish = resolve; });
+  vi.mocked(call).mockImplementation(async name => {
+    if (name === 'get_target') return { hwnd: 1, focus: 2, pid: 3 };
+    if (name === 'deliver_content') return delivery;
+    return name === 'search_scoped_content' || name === 'pending_delivery_notices' ? [] : null;
+  });
+  view();
+  const button = document.querySelector<HTMLButtonElement>('[data-row="A"] .row-send')!;
+  fireEvent.click(button);
+  expect(screen.getByRole('status').textContent).toContain('正在发送话术');
+  await waitFor(() => expect(call).toHaveBeenCalledWith('deliver_content', expect.objectContaining({ mode: 'send' })));
+  act(() => callbacks.get('delivery-busy')!({ payload: false }));
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'deliver_content')).toHaveLength(1);
+  await act(async () => finish({ status: 'interrupted', error: '目标未确认文字粘贴' }));
+  expect(screen.getByRole('alert').textContent).toContain('请先检查目标');
+  expect(button.disabled).toBe(false);
+});
+
 it('未执行的回执不能借用另一条部分执行警告的标题', async () => {
   let rows: unknown[] = [];
   vi.mocked(call).mockImplementation(async name => name === 'pending_delivery_notices' ? rows : name === 'search_scoped_content' ? [] : null);
