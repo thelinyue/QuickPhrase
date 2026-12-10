@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     fs,
-    io::Write,
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
@@ -197,7 +197,7 @@ struct Buffer {
     dropped: u64,
 }
 impl Buffer {
-    fn push(&mut self, record: Record) {
+    fn push(&mut self, record: Record) -> bool {
         if matches!(
             record.event,
             Event::Authorization { .. } | Event::Bindings { .. }
@@ -212,7 +212,7 @@ impl Buffer {
             })
             .is_some_and(|previous| previous.event == record.event)
         {
-            return;
+            return false;
         }
         let (queue, limit) = if record.event.category().is_none() {
             (&mut self.basic, BASIC_LIMIT)
@@ -224,6 +224,7 @@ impl Buffer {
             self.overwritten += 1;
         }
         queue.push_back(record);
+        true
     }
     fn records(&self) -> Vec<Record> {
         let mut records: Vec<_> = self
@@ -345,10 +346,12 @@ pub fn enabled(category: Category) -> bool {
 fn persist(path: &Path, buffer: &Buffer) -> Result<(), String> {
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or("诊断目录无效。")?)
         .map_err(|_| "无法创建诊断文件。")?;
-    serde_json::to_writer(temp.as_file_mut(), buffer).map_err(|_| "诊断记录无法写入。")?;
-    temp.as_file_mut()
-        .flush()
-        .map_err(|_| "诊断记录无法写入。")?;
+    {
+        // 将 JSON 字段碎片合并写入，并在替换旧快照前检查缓冲区是否成功写出。
+        let mut writer = BufWriter::new(temp.as_file_mut());
+        serde_json::to_writer(&mut writer, buffer).map_err(|_| "诊断记录无法写入。")?;
+        writer.flush().map_err(|_| "诊断记录无法写入。")?;
+    }
     temp.persist(path).map_err(|_| "诊断记录无法保存。")?;
     Ok(())
 }
@@ -368,7 +371,7 @@ fn read_buffer(path: &Path) -> Buffer {
 }
 
 /// 日常摘要与临时详细记录分别限额，详细按键不会挤掉启动恢复证据。
-/// 每两秒保存安全快照；异常退出最多丢失最后一小段，重启不自动恢复详细采集。
+/// 有实际变更时每两秒保存安全快照；异常退出最多丢失最后一小段，重启不自动恢复详细采集。
 pub fn initialize(root: &Path) -> Result<(), String> {
     let directory = root.join("diagnostics");
     fs::create_dir_all(&directory).map_err(|_| "无法创建本地诊断目录。")?;
@@ -399,8 +402,7 @@ pub fn initialize(root: &Path) -> Result<(), String> {
                 let mut ack = None;
                 match message {
                     Ok(Message::Event(record)) => {
-                        shared.buffer.lock().unwrap().push(record);
-                        dirty = true;
+                        dirty |= shared.buffer.lock().unwrap().push(record);
                     }
                     Ok(Message::Clear(tx)) => {
                         *shared.buffer.lock().unwrap() = Buffer::default();
@@ -793,6 +795,37 @@ mod tests {
         assert_eq!(buffer.basic.len(), BASIC_LIMIT);
     }
     #[test]
+    fn only_changed_basic_events_mark_snapshot_dirty() {
+        let mut buffer = Buffer::default();
+        let authorization = Event::Authorization {
+            signed_in: true,
+            offline: false,
+            teams: 2,
+        };
+        let bindings = Event::Bindings {
+            count: 1,
+            member_phrases: 0,
+            member: false,
+            generation: 1,
+            custom: false,
+            global: false,
+        };
+        assert!(buffer.push(item(authorization.clone(), 1)));
+        assert!(buffer.push(item(bindings.clone(), 2)));
+        assert!(!buffer.push(item(authorization.clone(), 3)));
+        assert!(!buffer.push(item(bindings, 4)));
+        assert!(buffer.push(item(
+            Event::Authorization {
+                signed_in: true,
+                offline: true,
+                teams: 2,
+            },
+            5,
+        )));
+        assert!(buffer.push(item(authorization, 6)));
+        assert_eq!(buffer.basic.len(), 4);
+    }
+    #[test]
     fn restart_restores_safe_records_and_rejects_unknown_content() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("records.json");
@@ -800,7 +833,11 @@ mod tests {
         buffer.push(item(Event::Startup {}, 1));
         persist(&path, &buffer).unwrap();
         assert_eq!(read_buffer(&path).basic.len(), 1);
+        buffer.push(item(Event::Startup {}, 2));
         persist(&path, &buffer).unwrap(); // Windows 下替换旧快照仍须成功。
+        let restored = read_buffer(&path);
+        assert_eq!(restored.basic.len(), 2);
+        assert_eq!(restored.basic.back().unwrap().time_ms, 2);
         let mut invalid = serde_json::to_value(&buffer).unwrap();
         invalid["basic"][0]["event"]["clipboard"] = serde_json::json!("不应进入导出包");
         fs::write(&path, invalid.to_string()).unwrap();
