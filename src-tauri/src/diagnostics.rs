@@ -833,7 +833,11 @@ mod tests {
         buffer.push(item(Event::Startup {}, 1));
         persist(&path, &buffer).unwrap();
         assert_eq!(read_buffer(&path).basic.len(), 1);
+        buffer.push(item(Event::Startup {}, 2));
         persist(&path, &buffer).unwrap(); // Windows 下替换旧快照仍须成功。
+        let restored = read_buffer(&path);
+        assert_eq!(restored.basic.len(), 2);
+        assert_eq!(restored.basic.back().unwrap().time_ms, 2);
         let mut invalid = serde_json::to_value(&buffer).unwrap();
         invalid["basic"][0]["event"]["clipboard"] = serde_json::json!("不应进入导出包");
         fs::write(&path, invalid.to_string()).unwrap();
