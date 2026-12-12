@@ -1,6 +1,6 @@
 {
   "name": "quickphrase",
-  "version": "0.2.22",
+  "version": "0.2.23",
   "private": true,
   "type": "module",
   "engines": { "node": "^22.22.2 || ^24.15.0 || >=26.0.0" },
@@ -11,7 +11,9 @@
     "test": "vitest run",
     "test:release": "node --test tests/release-scripts.test.mjs",
     "test:native": "node scripts/verify-native.mjs",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "web:typecheck": "tsc --noEmit",
+    "web:lint": "pnpm dlx oxlint@1.97.0 src"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.3",

@@ -55,7 +55,7 @@ class Store:
                         raise RuntimeError("商店响应过大")
                     result = json.loads(content)
                     if not isinstance(result, dict):
-                        raise RuntimeError("商店返回格式无效")
+                        raise TypeError("商店返回格式无效")
                     return result
             except urllib.error.HTTPError as error:
                 error.close()
@@ -113,7 +113,7 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise RuntimeError("缺少有效的 GITHUB_REPOSITORY")
     command = ["gh", "api", f"repos/{repository}/releases/tags/{urllib.parse.quote(tag, safe='')}"]
-    fetched = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
+    fetched = subprocess.run(command, check=False, capture_output=True, text=True, encoding="utf-8")
     if fetched.returncode:
         raise RuntimeError("读取正式 Release 失败，请检查标签和 GitHub 权限")
     release = json.loads(fetched.stdout)
@@ -131,7 +131,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (RuntimeError, ValueError, OSError) as error:
+    except (RuntimeError, TypeError, ValueError, OSError) as error:
         message = str(error)
         for name in ("TOOL_STORE_API_KEY", "GH_TOKEN"):
             secret = os.environ.get(name)
