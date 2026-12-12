@@ -8,6 +8,10 @@ on:
         description: Stable SemVer
         required: true
         default: 0.2.22
+      dry_run:
+        description: 仅验证并行构建和产物交接，不签名、发布或同步商店
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,36 +22,45 @@ defaults:
 
 jobs:
   validate:
+    if: inputs.dry_run || github.ref == 'refs/heads/master'
+    outputs:
+      revision: ${{ steps.source.outputs.revision }}
     runs-on: windows-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/v${{ inputs.version }}
+          ref: ${{ inputs.dry_run && github.sha || format('refs/tags/v{0}', inputs.version) }}
           fetch-depth: 0
       - name: Validate stable release requirements
+        id: source
         env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          ./scripts/check-release.ps1 -Version $env:RELEASE_VERSION -Channel stable -GitRef "refs/tags/v$env:RELEASE_VERSION"
+          if ('${{ inputs.dry_run }}' -eq 'true') {
+            ./scripts/check-release.ps1 -Version $env:RELEASE_VERSION
+          } else {
+            ./scripts/check-release.ps1 -Version $env:RELEASE_VERSION -Channel stable -GitRef "refs/tags/v$env:RELEASE_VERSION"
+          }
+          "revision=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
 
   quality:
     needs: validate
     uses: ./.github/workflows/ci.yml
     with:
-      sourceRef: refs/tags/v${{ inputs.version }}
+      sourceRef: ${{ needs.validate.outputs.revision }}
 
-  publish-release:
-    needs: [validate, quality]
+  build-release:
+    needs: validate
+    outputs:
+      bundle: ${{ steps.bundle.outputs.artifact-id }}
     runs-on: windows-latest
     timeout-minutes: 45
-    permissions:
-      contents: write
     steps:
       - name: Checkout immutable release tag
         uses: actions/checkout@v4
         with:
-          ref: refs/tags/v${{ inputs.version }}
+          ref: ${{ needs.validate.outputs.revision }}
           fetch-depth: 0
 
       - name: Setup Node 24.18.0
@@ -83,17 +96,70 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          ./scripts/check-release.ps1 -Version $env:RELEASE_VERSION -Channel stable -GitRef "refs/tags/v$env:RELEASE_VERSION"
           ./scripts/build-release.ps1 -Version $env:RELEASE_VERSION
 
+      # 在无密钥的构建机上编译工具，签名机无需重新编译整个客户端依赖树。
+      - name: Build update signer
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --example update-sign
+
+      - id: bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build-${{ needs.validate.outputs.revision }}-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            artifacts/QuickPhrase-Setup-${{ inputs.version }}-x64.exe
+            src-tauri/target/release/QuickPhrase.exe
+            src-tauri/target/debug/examples/update-sign.exe
+
+  publish-release:
+    needs: [validate, quality, build-release]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.revision }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.18.0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+      - name: Require immutable build artifact ID
+        env:
+          BUNDLE_ID: ${{ needs.build-release.outputs.bundle }}
+        run: |
+          if ($env:BUNDLE_ID -notmatch '^[0-9]+$') { throw '缺少本次构建产物编号。' }
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build-release.outputs.bundle }}
+          merge-multiple: true
+      - name: Verify tag and unsigned assets
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          if ('${{ inputs.dry_run }}' -ne 'true') {
+            ./scripts/check-release.ps1 -Version $env:RELEASE_VERSION -Channel stable -GitRef "refs/tags/v$env:RELEASE_VERSION"
+          }
+          ./scripts/package-release.ps1 -Version $env:RELEASE_VERSION -ValidateOnly
+
       - name: Sign and package update assets
+        if: ${{ !inputs.dry_run }}
         env:
           RELEASE_VERSION: ${{ inputs.version }}
           QUICKPHRASE_UPDATE_PRIVATE_KEY: ${{ secrets.QUICKPHRASE_UPDATE_PRIVATE_KEY }}
           QUICKPHRASE_UPDATE_KEY_PASSWORD: ${{ secrets.QUICKPHRASE_UPDATE_KEY_PASSWORD }}
-        run: ./scripts/package-release.ps1 -Version $env:RELEASE_VERSION
+        run: ./scripts/package-release.ps1 -Version $env:RELEASE_VERSION -UseBuiltSigner
 
       - name: Upload release bundle
+        if: ${{ !inputs.dry_run }}
         uses: actions/upload-artifact@v4
         with:
           name: QuickPhrase-${{ inputs.version }}-unsigned
@@ -105,6 +171,7 @@ jobs:
             artifacts/release/${{ inputs.version }}/release-manifest.json
 
       - name: Publish GitHub Release
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
@@ -117,6 +184,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release 发布失败；未覆盖已有标签或资产。' }
 
   sync-tool-store:
+    if: ${{ !inputs.dry_run }}
     needs: publish-release
     uses: ./.github/workflows/sync-tool-store.yml
     with:

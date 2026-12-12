@@ -1,4 +1,4 @@
-﻿param([string]$Version)
+﻿param([string]$Version, [switch]$ValidateOnly, [switch]$UseBuiltSigner)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $repo = Split-Path -Parent $PSScriptRoot
@@ -16,6 +16,8 @@ foreach ($asset in @($program, $installer)) {
   if (([string]$info.ProductVersion).Trim() -ne $Version -or $numericVersion -ne $release.FileVersion) { throw "构建产物版本不一致：$asset" }
   if ((Get-AuthenticodeSignature -LiteralPath $asset).Status -ne 'NotSigned') { throw '当前发布策略仅支持未签名资产，请先更新签名政策及打包流程。' }
 }
+$signer = Join-Path $repo 'src-tauri\target\debug\examples\update-sign.exe'
+if (($ValidateOnly -or $UseBuiltSigner) -and !(Test-Path -LiteralPath $signer -PathType Leaf)) { throw '缺少预编译的更新签名工具。' }
 $revision = & git -C $repo rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw '无法读取发布来源提交。' }
 $output = Join-Path $repo "artifacts\release\$Version"
@@ -47,7 +49,12 @@ $assets += Join-Path $output 'release-manifest.json'
 $hashLines = foreach ($asset in $assets) { '{0}  {1}' -f (Get-FileHash -Algorithm SHA256 -LiteralPath $asset).Hash, (Split-Path -Leaf $asset) }
 $checksums = Join-Path $output 'SHA256SUMS.txt'
 [IO.File]::WriteAllLines($checksums, [string[]]$hashLines, [Text.UTF8Encoding]::new($false))
+if ($ValidateOnly) { Write-Host '发布产物版本和校验清单验证完成，未签名。'; return }
 if (-not $env:QUICKPHRASE_UPDATE_PRIVATE_KEY -or -not $env:QUICKPHRASE_UPDATE_KEY_PASSWORD) { throw '缺少更新签名私钥或密码，不能生成可发布更新包。' }
+if ($UseBuiltSigner) {
+  & $signer sign $checksums (Join-Path $repo 'src-tauri/update.pub')
+} else {
 & cargo run --locked --quiet --manifest-path (Join-Path $repo 'src-tauri/Cargo.toml') --example update-sign -- sign $checksums (Join-Path $repo 'src-tauri/update.pub')
+}
 if ($LASTEXITCODE -ne 0) { throw '更新清单签名失败，不能发布。' }
 Write-Host "发布资产已打包：$output（更新清单已签名，程序未附带Windows代码签名；尚未发布）"

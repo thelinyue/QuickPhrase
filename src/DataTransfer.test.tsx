@@ -150,7 +150,8 @@ it('企微多账号由用户选择，取消预览后可重新读取，确认只�
     await screen.findByText('第' + n + '次内容');
     expect(commands('preview_wecom_replies')[n - 1][1]).toMatchObject({ account: '账号乙', target });
     expect(commands('confirm_import')).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button', { name: n === 1 ? '取消' : '确认导入' }));
+    // 预览文字挂载后，弹窗还要通过 showModal 进入可访问树。
+    fireEvent.click(await screen.findByRole('button', { name: n === 1 ? '取消' : '确认导入' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     if (n === 1) {
       expect(screen.queryByLabelText('合并同级唯一同名分类')).toBeNull();
