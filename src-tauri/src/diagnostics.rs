@@ -98,6 +98,18 @@ pub enum Event {
         attached: bool,
         target_changed: bool,
     },
+    DeliveryTarget {
+        ok: bool,
+        elapsed_ms: u64,
+    },
+    DeliveryStep {
+        operation: u64,
+        entry: crate::delivery_feedback::Entry,
+        phase: crate::delivery_feedback::Phase,
+        ok: bool,
+        failure: Option<crate::delivery_feedback::Reason>,
+        elapsed_ms: u64,
+    },
     Delivery {
         stage: u8,
         ok: bool,
@@ -134,6 +146,8 @@ impl Event {
             | Self::Match { .. }
             | Self::Context { .. }
             | Self::Candidate { .. }
+            | Self::DeliveryTarget { .. }
+            | Self::DeliveryStep { .. }
             | Self::Delivery { .. } => Some(Category::Input),
             Self::Layout { .. } | Self::Dock { .. } => Some(Category::Window),
             Self::Network { .. } => Some(Category::Network),

@@ -95,6 +95,25 @@ pub struct TargetContext {
     pub focus: i64,
     pub pid: u32,
 }
+
+/// 每个常驻投递窗口只保留最后一帧按钮区域。尺寸不符、遮挡或抢锁时按普通点击处理。
+#[derive(Default, Deserialize)]
+pub(crate) struct DeliveryButtons {
+    version: u64,
+    width: i32,
+    height: i32,
+    rects: Vec<[i32; 4]>,
+}
+impl DeliveryButtons {
+    fn hit(&self, width: i32, height: i32, x: i32, y: i32) -> Option<usize> {
+        if width.abs_diff(self.width) > 1 || height.abs_diff(self.height) > 1 {
+            return None;
+        }
+        self.rects.iter().position(|&[left, top, right, bottom]| {
+            left <= x && x < right && top <= y && y < bottom
+        })
+    }
+}
 /// 初始模式为自动跟随，随后处理手动启动意图；不能等同于用户主动隐藏。
 /// 独立显示由手动启动、托盘或快捷键唤起；重新使用目标后回到跟随，手动隐藏则必须再次唤起。
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +183,8 @@ pub struct NativeState {
     pub search_history_confirm: Mutex<Option<crate::search_history_confirm::Session>>,
     pub common_menu_handle: std::sync::atomic::AtomicI64,
     pub target: Mutex<Option<TargetContext>>,
+    pub(crate) delivery_buttons: [RwLock<DeliveryButtons>; 2],
+    pub(crate) delivery_focus: Mutex<Option<(u64, u32, TargetContext)>>,
     pub settings: RwLock<Settings>,
     pub bindings: RwLock<ShortcutBindings>,
     pub candidates: Mutex<candidates::CandidateState>,
@@ -220,6 +241,8 @@ impl NativeState {
         Self {
             quick_search: Mutex::new(crate::quick_search::QuickSearchState::default()),
             target: Mutex::new(None),
+            delivery_buttons: Default::default(),
+            delivery_focus: Mutex::new(None),
             settings: RwLock::new(settings),
             bindings: RwLock::new(ShortcutBindings::default()),
             candidates: Mutex::new(candidates::CandidateState::default()),
@@ -254,6 +277,37 @@ impl NativeState {
             app: OnceLock::new(),
             control: Mutex::new(None),
         }
+    }
+    /// 非激活点击不会触发“进入闪语”的巡检。此时只接受当前已识别的企微实焦点，
+    /// 不把其他前台应用加入默认快捷键范围，也不把空焦点降级成整窗。
+    pub(crate) fn delivery_target(&self) -> Option<TargetContext> {
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+            let front = GetForegroundWindow();
+            if platform::pid(front) != std::process::id() {
+                let live = platform::capture_focused()?;
+                if front != platform::hwnd(live.hwnd) {
+                    return None;
+                }
+                if dock_target::accepts_search_window(front) {
+                    *self.target.lock().unwrap() = Some(live.clone());
+                    return Some(live);
+                }
+                return self
+                    .target
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .filter(|old| old == &live);
+            }
+        }
+        self.target.lock().unwrap().clone()
+    }
+    pub(crate) fn delivery_source(&self) -> Option<i64> {
+        let w = self.windows.get()?;
+        let foreground =
+            unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as i64;
+        [w.0, w.1].contains(&foreground).then_some(foreground)
     }
     pub fn start(self: &Arc<Self>, app: &AppHandle) -> Result<()> {
         let _ = self.app.set(app.clone());
@@ -562,6 +616,8 @@ impl NativeState {
 #[cfg(windows)]
 #[path = "native/clipboard.rs"]
 mod clipboard;
+#[path = "native/delivery_click.rs"]
+pub(crate) mod delivery_click;
 #[cfg(windows)]
 pub use clipboard::{copy_files, copy_text, copy_text_exact, WindowsDriver};
 pub(crate) use platform::observes_focus_changes;
@@ -652,6 +708,12 @@ mod platform {
         pid
     }
     pub(super) unsafe fn capture() -> Option<TargetContext> {
+        capture_target(false)
+    }
+    pub(super) unsafe fn capture_focused() -> Option<TargetContext> {
+        capture_target(true)
+    }
+    unsafe fn capture_target(require_focus: bool) -> Option<TargetContext> {
         let window = GetForegroundWindow();
         if window.0.is_null() || pid(window) == std::process::id() {
             return None;
@@ -676,6 +738,8 @@ mod platform {
         };
         let focus = if GetGUIThreadInfo(thread, &mut gui).is_ok() && !gui.hwndFocus.0.is_null() {
             gui.hwndFocus
+        } else if require_focus {
+            return None;
         } else {
             window
         };
@@ -1069,6 +1133,11 @@ mod platform {
             if let Some(state) = HOOK_STATE.get() {
                 let key = &*(l.0 as *const KBDLLHOOKSTRUCT);
                 let message = w.0 as u32;
+                if key.dwExtraInfo != INTERNAL_INPUT_MARKER
+                    && [WM_KEYDOWN, WM_SYSKEYDOWN].contains(&message)
+                {
+                    delivery_click::invalidate();
+                }
                 // 正式输入与自身回放仍忽略合成事件；隔离 Debug 验收仅接受带专用标记的宿主按键。
                 let test_key = cfg!(debug_assertions)
                     && std::env::var_os("SHANYU_TEST_DATA_DIR").is_some()
@@ -1118,6 +1187,9 @@ mod platform {
                     && !modifier_key(key.vkCode)
                 {
                     // 外部合成输入不触发快捷键，但仍可能改变输入区，不能继续沿用旧替换范围。
+                    if state.busy.load(Ordering::Acquire) {
+                        state.cancelled.store(true, Ordering::Release);
+                    }
                     state.invalidate_trigger_input();
                     state.cancel_candidates();
                 }
@@ -1128,6 +1200,14 @@ mod platform {
 
     unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if code >= 0
+            && w.0 as u32 == WM_LBUTTONUP
+            && HOOK_STATE
+                .get()
+                .is_some_and(|s| delivery_click::release(s, (*(l.0 as *const MSLLHOOKSTRUCT)).pt))
+        {
+            return LRESULT(1);
+        }
+        if code >= 0
             && [
                 WM_LBUTTONDOWN,
                 WM_RBUTTONDOWN,
@@ -1137,6 +1217,15 @@ mod platform {
             .contains(&(w.0 as u32))
         {
             if let Some(state) = HOOK_STATE.get() {
+                if w.0 as u32 == WM_LBUTTONDOWN
+                    && delivery_click::press(state, (*(l.0 as *const MSLLHOOKSTRUCT)).pt)
+                {
+                    if !state.busy.load(Ordering::Acquire) {
+                        state.cancel_candidates();
+                    }
+                    return LRESULT(1);
+                }
+                delivery_click::invalidate();
                 // 搜索浮窗的触发凭据独立保存；投递期间用户点击也必须中断，
                 // 不能把同一企微进程中随后通过菜单发起的复制认作本次范围核验。
                 if state.busy.load(Ordering::Acquire) {
@@ -1216,7 +1305,20 @@ mod platform {
         _: u32,
         time: u32,
     ) {
+        // 从按下到 IPC 受理之间也不能允许焦点切走又切回。
+        delivery_click::invalidate();
         if let Some(state) = HOOK_STATE.get().filter(|s| s.busy.load(Ordering::Acquire)) {
+            // 只在已交还原输入位置后监听，排除交接前的迟到事件。即使瞬间切回也不续发。
+            if let Some((_, start, target)) = state.delivery_focus.lock().unwrap().as_ref() {
+                if (time.wrapping_sub(*start) as i32) >= 0
+                    && ((event == EVENT_SYSTEM_FOREGROUND && window != hwnd(target.hwnd))
+                        || (event == EVENT_OBJECT_FOCUS
+                            && window != hwnd(target.focus)
+                            && GetAncestor(window, GA_ROOT) == hwnd(target.hwnd)))
+                {
+                    state.cancelled.store(true, Ordering::Release);
+                }
+            }
             if let (Some(id), Some(app)) = (
                 crate::quick_search::focus_cancel_operation(state, event, window, time),
                 state.app.get(),
@@ -1437,6 +1539,7 @@ mod platform {
                 let foreground = GetForegroundWindow();
                 let owned = pid(foreground) == std::process::id();
                 dock.refresh_target(foreground);
+                delivery_click::set_chat(dock.target.map_or(0, |h| h.0 as i64));
                 // 快捷搜索在显示前已核验并固定目标，不能用上一轮巡检的外部窗口覆盖它。
                 if owned
                     && !was_owned
@@ -2362,6 +2465,19 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delivery_buttons_only_match_the_current_client_and_exact_hit() {
+        let buttons = DeliveryButtons {
+            version: 1,
+            width: 400,
+            height: 300,
+            rects: vec![[10, 15, 32, 41]],
+        };
+        assert_eq!(buttons.hit(400, 300, 10, 15), Some(0));
+        assert_eq!(buttons.hit(400, 300, 32, 15), None);
+        assert_eq!(buttons.hit(400, 300, 15, 41), None);
+        assert_eq!(buttons.hit(450, 300, 12, 16), None);
+    }
     #[cfg(windows)]
     #[test]
     fn search_navigation_preserves_windows_ctrl_and_alt_meaning() {

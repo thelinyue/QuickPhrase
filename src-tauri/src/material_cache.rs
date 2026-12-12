@@ -3,6 +3,16 @@ use crate::{private_local, AppState};
 use futures_util::StreamExt;
 use tauri::Manager;
 
+// 标志随本次异步预取的轮询传播。每个素材在取得同一文件的互斥锁后才申请后台名额，
+// 不持有后台名额等另一个下载；主动请求仍可复用进行中的同一素材。
+tokio::task_local! { static PREFETCH: (); }
+pub(crate) async fn background<T>(work: impl std::future::Future<Output = T>) -> T {
+    PREFETCH.scope((), work).await
+}
+pub(crate) fn prefetching() -> bool {
+    PREFETCH.try_with(|_| ()).is_ok()
+}
+
 enum Job {
     Private(String),
     Team(String),
@@ -85,20 +95,25 @@ pub fn start(app: tauri::AppHandle) {
                     let Ok(_activity) = crate::update_activity::Activity::enter() else {
                         return;
                     };
-                    let result = match job {
-                        Job::Private(key) => state
-                            .private_sync
-                            .prepare_delivery(&app, &key)
-                            .await
-                            .map(|_| ()),
-                        Job::Team(key) => state.teams.prepare(&app, &key).await,
-                        Job::Member(key) => state.teams.prepare_member(&app, vec![key], true).await,
-                        Job::Company(id) => state
-                            .teams
-                            .company_download(&app, epoch, &id)
-                            .await
-                            .map(|_| ()),
-                    };
+                    let result = background(async {
+                        match job {
+                            Job::Private(key) => state
+                                .private_sync
+                                .prepare_delivery(&app, &key, None)
+                                .await
+                                .map(|_| ()),
+                            Job::Team(key) => state.teams.prepare(&app, &key).await,
+                            Job::Member(key) => {
+                                state.teams.prepare_member(&app, vec![key], true).await
+                            }
+                            Job::Company(id) => state
+                                .teams
+                                .company_download(&app, epoch, &id)
+                                .await
+                                .map(|_| ()),
+                        }
+                    })
+                    .await;
                     if let Err(error) = result {
                         log::warn!("后台缓存未完成，后续同步或使用时可重新下载：{error}");
                     }

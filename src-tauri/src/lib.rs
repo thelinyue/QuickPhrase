@@ -4,6 +4,7 @@ mod common_menu;
 mod company_commands;
 mod data_directory;
 mod delivery;
+mod delivery_feedback;
 mod delivery_notice;
 mod diagnostics;
 mod file_library;
@@ -43,10 +44,7 @@ use std::{
     fs,
     io::Write,
     path::Path,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
-    },
+    sync::{atomic::Ordering, Arc, Mutex},
 };
 use store::Store;
 use tauri::{Emitter, Manager, State};
@@ -414,7 +412,7 @@ pub(crate) fn queue_shortcut_delivery(
             "phrase".into(),
             mode,
             target,
-            (None, None, None, DeliveryOrigin::Window("shortcut")),
+            (None, None, None, DeliveryOrigin::Window("sequence")),
         )
         .await;
         shortcut_delivery_result(&app, result);
@@ -843,7 +841,7 @@ async fn copy_linked_files(
 ) -> Result<()> {
     let _guard = state.delivery.acquire()?;
     let epoch = state.teams.status().session_epoch;
-    let files = linked_files::resolve(&app, &state, &ids, false).await?;
+    let files = linked_files::resolve(&app, &state, &ids, None).await?;
     let ctx = if files.iter().any(|f| f.cloud.is_some()) {
         Some(state.teams.company_cached_context(epoch)?)
     } else {
@@ -872,7 +870,7 @@ async fn open_linked_file(
     reveal: Option<bool>,
 ) -> Result<()> {
     let epoch = state.teams.status().session_epoch;
-    let files = linked_files::resolve(&app, &state, &[id], false).await?;
+    let files = linked_files::resolve(&app, &state, &[id], None).await?;
     if files[0].cloud.is_some() {
         let ctx = state.teams.company_cached_context(epoch)?;
         state.teams.with_account(&ctx, || {
@@ -980,7 +978,27 @@ fn get_file_icon(state: State<AppState>, path: String) -> Result<String> {
 }
 #[tauri::command]
 fn get_target(state: State<AppState>) -> Option<TargetContext> {
-    state.native.target.lock().unwrap().clone()
+    let started = std::time::Instant::now();
+    let target = state.native.delivery_target();
+    diagnostics::record(diagnostics::Event::DeliveryTarget {
+        ok: target.is_some(),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    });
+    target
+}
+#[tauri::command]
+fn set_delivery_buttons(
+    window: tauri::Window,
+    state: State<AppState>,
+    map: native::DeliveryButtons,
+) -> Result<()> {
+    let index = match window.label() {
+        "main" => 0,
+        "common-dock" => 1,
+        _ => return Err("此窗口没有投递按钮。".into()),
+    };
+    *state.native.delivery_buttons[index].write().unwrap() = map;
+    Ok(())
 }
 #[tauri::command]
 fn native_status(state: State<AppState>) -> Option<String> {
@@ -988,6 +1006,7 @@ fn native_status(state: State<AppState>) -> Option<String> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn deliver_content(
     window: tauri::Window,
     state: State<'_, AppState>,
@@ -996,6 +1015,7 @@ async fn deliver_content(
     mode: Mode,
     target: TargetContext,
     trigger_key: Option<u32>,
+    ticket: Option<u64>,
 ) -> Result<DeliveryReport> {
     deliver_content_checked(
         window.app_handle().clone(),
@@ -1008,13 +1028,17 @@ async fn deliver_content(
             trigger_key,
             None,
             None,
-            DeliveryOrigin::Window(window.label()),
+            match ticket {
+                Some(ticket) => DeliveryOrigin::Button(window.label(), ticket),
+                None => DeliveryOrigin::Window(window.label()),
+            },
         ),
     )
     .await
 }
 enum DeliveryOrigin<'a> {
     Window(&'a str),
+    Button(&'a str, u64),
     QuickSearch { session: &'a str, library: &'a str },
 }
 
@@ -1034,15 +1058,48 @@ async fn deliver_content_checked(
     ),
 ) -> Result<DeliveryReport> {
     let (trigger_key, member_epoch, replacement, origin) = trigger;
-    let main_send = matches!(origin, DeliveryOrigin::Window("main")) && mode == Mode::Send;
+    use delivery_feedback::{Entry, Phase, Progress, Session};
+    use std::time::Instant;
+    let started = Instant::now();
+    let main_send = matches!(
+        origin,
+        DeliveryOrigin::Window("main") | DeliveryOrigin::Button("main", _)
+    ) && mode == Mode::Send;
     let guard = state.delivery.acquire()?;
+    if !matches!(origin, DeliveryOrigin::Button(..)) {
+        native::delivery_click::invalidate();
+    }
+    let operation = guard.operation();
+    let (label, entry) = match &origin {
+        DeliveryOrigin::QuickSearch { .. } => (quick_search::LABEL, Entry::Search),
+        DeliveryOrigin::Window("shortcut") => ("shortcut", Entry::Shortcut),
+        DeliveryOrigin::Window("sequence") => ("sequence", Entry::Sequence),
+        DeliveryOrigin::Window(label) | DeliveryOrigin::Button(label, _) => (
+            *label,
+            match (*label, kind.as_str()) {
+                ("common-dock", _) => Entry::Dock,
+                (_, "common") => Entry::Common,
+                (_, "file") => Entry::File,
+                _ if matches!(origin, DeliveryOrigin::Button(..)) => Entry::Button,
+                _ => Entry::Main,
+            },
+        ),
+    };
+    let session = Session(Progress::new(&app, label, entry, operation, mode));
+    let progress = &session.0;
+    progress.stage(Phase::Target, 0, 0);
+    let _ = app.emit("delivery-busy", true);
     let notice_library = private_local::identity(&state.store.lock().unwrap()).ok();
     let notice_epoch = state.teams.session_epoch();
     native::consume_delivery_key(trigger_key);
     // 快捷搜索使用会话在触发时固定的窗口和控件；主窗口巡检的最近目标可能是过渡窗口。
     // 实际还焦、等待和每次投递均由驱动核验该会话的 HWND、PID 和真实输入焦点。
     let quick = matches!(origin, DeliveryOrigin::QuickSearch { .. });
-    if !quick && state.native.target.lock().unwrap().as_ref() != Some(&target) {
+    if !quick
+        && !matches!(origin, DeliveryOrigin::Button(..))
+        && state.native.target.lock().unwrap().as_ref() != Some(&target)
+    {
+        progress.timing(Phase::Target, started, false);
         return Err("目标上下文已变化，请重新聚焦输入区后返回闪语。".into());
     }
     let owner = app
@@ -1054,41 +1111,65 @@ async fn deliver_content_checked(
     let cancelled = state.delivery.cancelled.clone();
     // 在网络等待前固定剪贴板序号与候选输入，不能把等待期间的新复制当成投递前的初始状态。
     let mut driver = native::WindowsDriver::new(owner, target.clone(), cancelled.clone());
+    driver.set_progress(progress.clone());
     driver.set_trigger_input(replacement);
-    if main_send && kind == "phrase" {
-        driver.check_main_chat_send();
-    }
-    let origin = match origin {
-        DeliveryOrigin::Window(label) => label,
-        DeliveryOrigin::QuickSearch { session, library } => {
-            if notice_library.as_deref() != Some(library) || member_epoch != Some(notice_epoch) {
-                return Err("账号或个人库已切换，请重新呼出搜索。".into());
+    driver.configure_chat(
+        mode,
+        state.native.delivery_source(),
+        state.native.clone(),
+        guard.operation(),
+    );
+    let accepted = (|| -> Result<String> {
+        Ok(match origin {
+            DeliveryOrigin::Window(label) => label,
+            DeliveryOrigin::Button(label, ticket) => {
+                driver.bind_click(native::delivery_click::consume(
+                    ticket,
+                    label,
+                    &state.native,
+                    &target,
+                )?)?;
+                label
             }
-            quick_search::accept_delivery(&state, session, guard.operation(), &mut driver)?;
-            quick_search::LABEL
+            DeliveryOrigin::QuickSearch { session, library } => {
+                if notice_library.as_deref() != Some(library) || member_epoch != Some(notice_epoch)
+                {
+                    return Err("账号或个人库已切换，请重新呼出搜索。".into());
+                }
+                quick_search::accept_delivery(&state, session, guard.operation(), &mut driver)?;
+                quick_search::LABEL
+            }
         }
+        .to_owned())
+    })();
+    progress.timing(Phase::Target, started, accepted.is_ok());
+    let origin = accepted.inspect_err(|error| progress.outcome(started, Some(error)))?;
+    let remote = id.starts_with("member:") || id.starts_with("team:");
+    if remote {
+        progress.stage(Phase::Authorization, 0, 0);
     }
-    .to_owned();
-    let _ = app.emit("delivery-busy", true);
     let prepared = delivery::await_preparation(
         async {
             let phrase = if kind == "phrase" {
                 Some(if id.starts_with("member:") {
                     state
                         .teams
-                        .check_member_delivery(&app, &id, member_epoch)
+                        .check_member_delivery(&app, &id, member_epoch, progress)
                         .await?
                 } else if shanyu_team_model::ContentRef::from_key(&id).is_some() {
-                    state.teams.check_delivery(&app, &id).await?
+                    state.teams.check_delivery(&app, &id, progress).await?
                 } else {
-                    state.private_sync.prepare_delivery(&app, &id).await?
+                    state
+                        .private_sync
+                        .prepare_delivery(&app, &id, Some(progress))
+                        .await?
                 })
             } else {
                 None
             };
             let linked = if kind == "file" {
                 Some(
-                    linked_files::resolve(&app, &state, std::slice::from_ref(&id), true)
+                    linked_files::resolve(&app, &state, std::slice::from_ref(&id), Some(progress))
                         .await?
                         .remove(0),
                 )
@@ -1137,15 +1218,69 @@ async fn deliver_content_checked(
         },
     )
     .await;
+    progress.finish_lookup(prepared.is_ok());
+    // 复用发送锁直到阻塞工作线程完成，取消后不让旧任务与新操作共享剪贴板或进度。
     let prepared = match prepared {
-        Ok(content) if driver.needs_main_chat_activation() => {
+        Ok((settings, segments)) => {
+            let preparing = Instant::now();
+            let media = segments
+                .iter()
+                .flat_map(|s| &s.blocks)
+                .any(|b| !matches!(b, Block::Text { .. }));
+            let result = if media {
+                progress.stage(Phase::Assets, 0, 0);
+                let task = tauri::async_runtime::spawn_blocking(move || {
+                    let result = driver.prepare_assets(&segments);
+                    (driver, result.map(|()| (settings, segments)))
+                })
+                .await;
+                match task {
+                    Ok((returned, result)) => {
+                        driver = returned;
+                        result
+                    }
+                    Err(_) => {
+                        state.teams.end_delivery();
+                        progress.outcome(started, Some("素材准备失败"));
+                        return Err("素材准备失败，已停止投递。".into());
+                    }
+                }
+            } else {
+                driver
+                    .prepare_assets(&segments)
+                    .map(|()| (settings, segments))
+            };
+            let checked = result.and_then(|content| {
+                driver.check_preparation()?;
+                if state.teams.session_epoch() != notice_epoch {
+                    return Err("账号已切换，投递已停止。".into());
+                }
+                if media {
+                    if id.starts_with("private:") {
+                        private_local::resolve_key(&state.store.lock().unwrap(), &id, &kind)?;
+                    } else if id.starts_with("member:") {
+                        state.teams.member_phrase(&id, true)?;
+                    } else if remote {
+                        state.teams.phrase(&id, true)?;
+                    }
+                }
+                Ok(content)
+            });
+            progress.timing(Phase::Assets, preparing, checked.is_ok());
+            checked
+        }
+        Err(error) => Err(error),
+    };
+    let prepared = match prepared {
+        Ok(content) if driver.needs_chat_activation() => {
+            progress.stage(Phase::Focus, 0, 0);
             let (tx, rx) = tokio::sync::oneshot::channel();
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
             let dispatched = app.run_on_main_thread(move || {
                 if tx.is_closed() || std::time::Instant::now() >= deadline {
                     return;
                 }
-                let result = driver.activate_main_chat();
+                let result = driver.activate_chat();
                 let _ = tx.send((driver, result));
             });
             match if dispatched.is_ok() {
@@ -1163,7 +1298,7 @@ async fn deliver_content_checked(
                 None => {
                     state.delivery.cancel(Some(guard.operation()));
                     state.teams.end_delivery();
-                    let _ = app.emit("delivery-busy", false);
+                    progress.outcome(started, Some("目标焦点恢复超时"));
                     return Err("无法请求切换目标焦点。".into());
                 }
             }
@@ -1174,7 +1309,7 @@ async fn deliver_content_checked(
         Ok(content) => content,
         Err(error) => {
             state.teams.end_delivery();
-            let _ = app.emit("delivery-busy", false);
+            progress.outcome(started, Some(&error));
             if quick {
                 if let Some(library_id) = notice_library {
                     state.delivery_notices.push(delivery_notice::Pending {
@@ -1191,29 +1326,19 @@ async fn deliver_content_checked(
             return Err(error);
         }
     };
-    let operation = guard.operation();
-    let progress_origin = origin.clone();
-    let progress_sequence = Arc::new(AtomicU64::new(0));
-    let progress_app = app.clone();
     let event_app = app.clone();
     let mut result = tauri::async_runtime::spawn_blocking(move || {
-        driver.set_wait_feedback(Arc::new(move |waiting| {
-            let recipient = delivery_feedback_window(&progress_app, &progress_origin);
-            let _ = progress_app.emit(
-                "delivery-progress",
-                DeliveryProgress {
-                    operation,
-                    sequence: progress_sequence.fetch_add(1, Ordering::AcqRel) + 1,
-                    recipient,
-                    waiting,
-                },
-            );
-        }));
         delivery::execute(&segments, mode, &settings, &mut driver, &cancelled)
     })
     .await
     .map_err(|e| format!("发送任务无法完成：{e}"));
-    let _ = event_app.emit("delivery-busy", false);
+    progress.outcome(
+        started,
+        match &result {
+            Ok(report) => report.error.as_deref(),
+            Err(error) => Some(error),
+        },
+    );
     state.teams.end_delivery();
     if let Some(library_id) = notice_library {
         let notice = match &mut result {
@@ -1258,14 +1383,6 @@ async fn deliver_content_checked(
         }
     }
     result
-}
-
-#[derive(Clone, serde::Serialize)]
-struct DeliveryProgress {
-    operation: u64,
-    sequence: u64,
-    recipient: &'static str,
-    waiting: bool,
 }
 
 /// 只在当前可见的来源窗口提示；均隐藏时保留主窗口为回退入口，不主动唤醒窗口。
@@ -2162,6 +2279,7 @@ pub fn run() {
                 import_pasted_images,
                 get_file_icon,
                 get_target,
+                set_delivery_buttons,
                 native_status,
                 deliver_content,
                 pending_delivery_notices,

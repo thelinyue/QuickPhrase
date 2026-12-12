@@ -1291,7 +1291,7 @@ impl TeamClient {
         let result = async {
             let _permit = tokio::select! {
                 _ = cancel.cancelled() => return Err("下载已取消。".into()),
-                permit = self.downloads.acquire() => permit.map_err(|_| "下载已关闭。")?,
+                permit = self.download_slot() => permit?,
             };
             let route = format!("company/files/{id}/content");
             let response = tokio::select! {

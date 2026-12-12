@@ -23,7 +23,7 @@ const clipboardMarker = '闪语本机验收剪贴板';
 const dockOnly = process.argv.includes('--dock-only');
 const noticesOnly = process.argv.includes('--notices-only');
 const filter = process.argv.find(arg => arg.startsWith('--filter='))?.slice(9);
-const mainSendOnly = filter === 'MainSend';
+const mainSendOnly = ['MainSend', 'SendRegression', 'SendStress'].includes(filter);
 const read = async filename => {
   for (let i = 0; i < 1000; i++) {
     try { return JSON.parse(await fs.readFile(filename, 'utf8')); }
@@ -52,7 +52,7 @@ const poll = async (check, description, attempts = 75) => {
 };
 const receipt = () => read(eventsPath);
 const sent = async () => (await receipt()).events.filter(e => e.kind === 'send');
-const prepare = async (draft = '', ctrlEnter = false) => {
+const prepare = async (draft = '', ctrlEnter = false, stay = false) => {
   await control('reset', { draft, ctrlEnter });
   await control('copy', { text: clipboardMarker });
   // Windows 的前台切换可能延后处理；只重试激活宿主，绝不重试已经提交的内容。
@@ -65,6 +65,7 @@ const prepare = async (draft = '', ctrlEnter = false) => {
   }
   assert.equal(foreground.foreground, hostInfo.hwnd, `插入前必须激活独立输入宿主（当前进程 ${foreground.pid}）`);
   assert.equal(foreground.focus, hostInfo.focus, '准备阶段必须聚焦验收输入框');
+  if (stay) return;
   await invoke('window_action', { action: 'show' });
   // 页面重载后用非拖动区域的真实点击返回客户端，避免标题栏拖动占用系统鼠标捕获。
   const tab = await page.locator('.content-tabs button.active').boundingBox();
@@ -142,7 +143,7 @@ try {
   }
   host.stderr.on('data', bytes => console.error(bytes.toString()));
   hostInfo = await read(eventsPath);
-  app = spawn(executable, ['--autostart'], { cwd: repo, windowsHide: true, stdio: 'ignore', env: { ...process.env, SHANYU_TEST_DATA_DIR: path.join(root, 'data'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9332' } });
+  app = spawn(executable, ['--autostart'], { cwd: repo, windowsHide: true, stdio: 'ignore', env: { ...process.env, SHANYU_TEST_DATA_DIR: path.join(root, 'data'), WEBVIEW2_USER_DATA_FOLDER: path.join(root,'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9332' } });
   for (let i = 0; i < 60; i++) {
     try { browser = await chromium.connectOverCDP('http://127.0.0.1:9332'); break; }
     catch { await delay(250); }
@@ -226,6 +227,97 @@ try {
         previous = state;
       }).observe(document.querySelector('.main-footer'), { subtree: true, childList: true, characterData: true });
     });
+    if (filter === 'SendRegression' || filter === 'SendStress') {
+      // 按钮仍在主窗口原位，但宿主移到另一侧，避免用 SetForegroundWindow 冒充真实鼠标点击。
+      await native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(client.rect.left > 450 ? 0 : client.rect.right + 10),'-Y','40','-Width','420','-Height','400']);
+      const button = row(fixtures.pure).locator('.row-send');
+      const click = async (target = button, hold) => {
+        const box = await target.boundingBox();
+        await control('click-client',{window:Number(mainHandle),hold,x:Math.round(client.clientOrigin.x+(box.x+box.width/2)*client.dpi/96),y:Math.round(client.clientOrigin.y+(box.y+box.height/2)*client.dpi/96)});
+      };
+      await button.evaluate(el => el.scrollIntoView({block:'nearest'}));
+      if (filter === 'SendRegression') {
+        await test('SendRegression 还焦时短暂空焦点', async () => {
+          await prepare('草稿'); await control('delay-activation',{milliseconds:100}); await click(); await delay(650);
+          const {events}=await receipt(); await fs.writeFile(path.join(root,'activation.json'),JSON.stringify({events,notices:await invoke('pending_delivery_notices')}));
+          assert.ok(events.some(e=>e.kind==='activation-gap'));
+          assert.deepEqual(output(events), ['甲','发送:草稿甲:Enter']);
+        }).catch(error=>console.error(error));
+        await test('SendRegression 同按钮及其他话术忙时点击', async () => {
+          await prepare('草稿',false,true); await control('hold',{milliseconds:1100});
+          await click(); await poll(()=>button.isDisabled(),'首条已开始',10); await click(); await click(row(b).locator('.row-send'));
+          await delay(1400); const {events}=await receipt();
+          assert.deepEqual(output(events), ['甲','发送:草稿甲:Enter']);
+          assert.equal(events.filter(e=>e.kind==='input-blur').length,0,'点击不能移走输入焦点');
+        });
+        await test('SendRegression 外部输入接管和瞬间切换焦点',async()=>{
+          for(const fault of ['focus-roundtrip','typing']) {
+            await prepare('草稿',false,true); await control('hold',{milliseconds:1800});
+            await click(); await poll(()=>button.isDisabled(),'发送中',10);
+            if(fault==='typing') await native(['-Action','key','-Key','66']); else await control(fault);
+            await poll(async()=>!await button.isDisabled(),'用户接管后停止');
+            await poll(async()=>(await receipt()).events.some(e=>e.kind==='clipboard-released'),'释放占用');
+            const {events,draft}=await receipt();
+            assert.deepEqual(output(events),[]);assert.equal(draft,fault==='typing'?'草稿b':'草稿');
+            for(const notice of await invoke('pending_delivery_notices'))await invoke('dismiss_delivery_notice',{id:notice.id});
+          }
+        });
+        await test('SendRegression 按下与松开之间修改话术',async()=>{
+          await prepare('原稿',false,true);
+          const current=await invoke('get_library');
+          const saved=current.phrases.find(p=>p.id===fixtures.pure);
+          assert.ok(saved);
+          await click(button,1000);
+          await invoke('save_phrase',{phrase:{...saved,title:'更新后的话术',segments:[{blocks:[text('更新后的内容')]}]},libraryId:current.libraryId,expectedRevision:current.privateRevisions[`phrase:${saved.id}`]});
+          await row(saved.id).getByText('更新后的话术',{exact:true}).waitFor();
+          assert.ok(!(await receipt()).events.some(e=>e.kind==='client-release'));
+          await poll(async()=>(await receipt()).events.some(e=>e.kind==='client-release'),'已松开鼠标');
+          await delay(600);
+          const {events,draft}=await receipt();assert.deepEqual(output(events),[]);assert.equal(draft,'原稿');
+        });
+        await test('SendRegression 常用短语单击保焦且只插入',async()=>{
+          const id=await invoke('save_common_phrase',{phrase:{id:'',text:'收到',position:0}});
+          await common(id).waitFor();await prepare('原稿',false,true);
+          await click(common(id));await click(common(id));await delay(500);
+          const {events,draft}=await receipt();assert.deepEqual(output(events),['收到']);assert.equal(draft,'原稿收到');
+          assert.equal(events.filter(e=>e.kind==='input-blur').length,0);
+        });
+        await test('SendRegression 损坏末图必须早于第一块停止',async()=>{
+          await prepare('原稿',false,true);
+          assert.ok(path.resolve(image.path).startsWith(path.join(root,'data')+path.sep));
+          const original=await fs.readFile(image.path);
+          try {
+            await fs.writeFile(image.path,Buffer.alloc(original.length));
+            const result=await deliver(fixtures.imageLast,'send',await invoke('get_target')).catch(String);
+            assert.match(String(result),/图片/);assert.deepEqual(output((await receipt()).events),[]);
+            assert.ok((await native(['-ClipboardExpected',clipboardMarker])).clipboardMatches);
+          } finally {await fs.writeFile(image.path,original);}
+        });
+      } else {
+        await test('SendStress 连续100次纯文字',async()=>{
+          const second=row(b).locator('.row-send');
+          await prepare('',false,true); await page.evaluate(()=>{window.qaSendTrace=[];});
+          for(let i=1;i<=100;i++) {
+            // 交替点击不同话术，逐条核对交替顺序，避免把双击防重当作漏发。
+            await click(i%2 ? button : second); await poll(async()=> (await sent()).length>=i && !await button.isDisabled(),`第${i}次提交`,25);
+            assert.equal((await sent()).length,i);
+          }
+          await delay(500);
+          const trace=await page.evaluate(()=>window.qaSendTrace), {events}=await receipt();
+          const clicks=events.filter(e=>e.kind==='client-click').map(e=>({click:e.at}));
+          assert.equal(trace.filter(e=>e.click).length,100);
+          assert.equal(clicks.length,100); assert.equal(events.filter(e=>e.kind==='input-blur').length,0);
+          assert.deepEqual(output(events),Array(50).fill(['甲','发送:甲:Enter','这是 B','发送:这是 B:Enter']).flat());
+          const timing=events.filter(e=>e.kind==='send').map((e,i)=>e.at-clicks[i].click);
+          const feedback=clicks.map(e=>trace.find(s=>s.at>=e.click&&s.stop&&s.summary)?.at-e.click);
+          const p95=timing.slice().sort((a,b)=>a-b)[94], maxFeedback=Math.max(...feedback);
+          results.push({name:'100次宿主按键耗时',timing,feedback,p95,maxFeedback,passed:p95<=200&&maxFeedback<=50});
+          console.log({p95,maxFeedback});assert.ok(p95<=200&&maxFeedback<=50);
+        });
+      }
+      if(results.some(r=>!r.passed))process.exitCode=1;
+      return;
+    }
     for (const [name, fixture, expected, fault, ctrlEnter] of cases) {
       for (let round = 1; round <= rounds; round++) {
         const entry = { name, round };

@@ -22,6 +22,24 @@ it('剪贴板等待按操作与序号去重，结束后的旧事件不能重新�
   send(4, 1, true); expect(result.current.waiting?.operation).toBe(4);
 });
 
+it('快速操作只保留停止凭据，慢操作展示最新进度，完成和迟到的旧阶段不会闪回', async () => {
+  const { result } = renderHook(() => useDeliveryProgress('main'));
+  await waitFor(() => expect(listeners.has('delivery-progress')).toBe(true));
+  const send = (operation: number, sequence: number, phase: string, current = 0) => act(() => listeners.get('delivery-progress')!({payload:{operation, sequence, phase, current, total:4, waiting:false, recipient:'main'}}));
+  vi.useFakeTimers();
+  try {
+    send(1,1,'target'); expect(result.current.operation).toBe(1);
+    send(1,2,'finished'); act(()=>vi.advanceTimersByTime(500));
+    expect(result.current.summary).toBe(''); expect(result.current.operation).toBeNull();
+    send(2,1,'authorization'); act(()=>vi.advanceTimersByTime(180));
+    send(2,2,'image',2); expect(result.current.summary).toBe('');
+    act(()=>vi.advanceTimersByTime(50)); expect(result.current.summary).toBe('准备图片 2/4');
+    send(2,3,'segment',3); expect(result.current.summary).toBe('发送第 3/4 段');
+    send(2,4,'finished'); send(2,3,'segment',3);
+    expect(result.current.summary).toBe(''); expect(result.current.operation).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
 it('回执只在指定窗口显示，部分执行优先并可逐条确认', async () => {
   const rows: PendingDeliveryNotice[] = [
     { id: 1, recipient: 'main', status: 'failed', message: '未完成' },

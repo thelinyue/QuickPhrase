@@ -640,6 +640,7 @@ impl PrivateSync {
         if local::identity(&store)? == local::identity(&next)? {
             return Ok(());
         }
+        crate::native::delivery_click::invalidate();
         state.delivery.cancelled.store(true, Ordering::Release);
         state.native.cancel_candidates();
         *state.native.sequence_map.write().unwrap() = (vec![], true);
@@ -1355,6 +1356,7 @@ impl PrivateSync {
         self: &Arc<Self>,
         app: &tauri::AppHandle,
         key: &str,
+        progress: Option<&crate::delivery_feedback::Progress>,
     ) -> Result<Phrase> {
         let state = app.state::<AppState>();
         let (key, id, generation) = {
@@ -1370,6 +1372,9 @@ impl PrivateSync {
                 local::meta(&store, "generation")?,
             )
         };
+        if let Some(progress) = progress {
+            progress.stage(crate::delivery_feedback::Phase::Download, 0, 0);
+        }
         self.download(app.clone(), vec![id], true).await?;
         let store = state.store.lock().unwrap();
         let id = local::resolve_key(&store, &key, "phrase")?;

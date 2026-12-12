@@ -3,9 +3,9 @@ import { IconButton, FileIcon, Highlight, Icon, phraseTitleColor, useEnterSubmit
 import { usePhraseHover } from './PhrasePreview';
 import { labelOf, textOf, type Phrase, type LinkedFile, type Settings } from './types';
 
-interface Props { searchSendOnly?: boolean; phrase?: Phrase; file?: LinkedFile; index: number; selected: boolean; busy: boolean; settings: Settings; query?: string; onSelect: (e: MouseEvent) => void; onDeliver: (mode: 'insert' | 'send', triggerKey?: number) => void; onContext: (e: MouseEvent) => void }
+interface Props { deliveryKey?: string; searchSendOnly?: boolean; phrase?: Phrase; file?: LinkedFile; index: number; selected: boolean; busy: boolean; settings: Settings; query?: string; onSelect: (e: MouseEvent) => void; onDeliver: (mode: 'insert' | 'send', triggerKey?: number) => void; onContext: (e: MouseEvent) => void }
 /** 行内容和发送按钮分开处理。发送始终使用该行身份，固定按钮列保证显隐时文字不移动。 */
-export function PhraseRow({ searchSendOnly = false, phrase, file, index, selected, busy, settings, query, onSelect, onDeliver, onContext }: Props) {
+export function PhraseRow({ deliveryKey, searchSendOnly = false, phrase, file, index, selected, busy, settings, query, onSelect, onDeliver, onContext }: Props) {
   const hover = usePhraseHover(phrase, busy);
   const enterSubmit = useEnterSubmit();
   const label = file?.name || (phrase ? labelOf(phrase) : '');
@@ -21,7 +21,8 @@ export function PhraseRow({ searchSendOnly = false, phrase, file, index, selecte
     onClick={onSelect} onContextMenu={onContext}
     onDoubleClick={e => { if (!searchSendOnly && !(e.target as HTMLElement).closest('.row-send') && !busy && !(file && (e.ctrlKey || e.shiftKey || e.metaKey))) onDeliver(file ? 'insert' : settings.phraseDoubleClick || 'insert'); }}
     onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && !(e.target as HTMLElement).closest('.row-send')) { e.preventDefault(); if (!busy && enterSubmit()) onDeliver(searchSendOnly ? 'send' : 'insert', 13); } }}>
-    <IconButton type="button" className="row-send" title="直接发送" aria-label={`直接发送 ${label}`} disabled={busy}
+    <IconButton type="button" className="row-send" data-delivery-key={deliveryKey} title="直接发送" aria-label={`直接发送 ${label}`} disabled={busy}
+      onMouseDown={e => { if (e.button === 0) e.preventDefault(); }}
       onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); if (!busy && !e.nativeEvent.isComposing && enterSubmit()) onDeliver('send', 13); } }}
       onClick={e => { e.stopPropagation(); if (!busy && e.detail < 2) onDeliver('send'); }} onDoubleClick={e => e.stopPropagation()}>
       <svg className="send-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M14 1 2 8l12 7v-4L7 8l7-3z" /></svg>

@@ -67,6 +67,18 @@ mod windows_input {
     // 核验时忽略这一自动变化，其他位（尤其中文、全半角）必须恢复。
     const IME_MODE_MASK: usize = !0x400;
 
+    /// 部分 TSF 输入法在粘贴后先恢复转换模式、再恢复开关。只认本次临时值和
+    /// 原值，出现第三种模式即视作用户接管，不覆盖全半角或其他输入偏好。
+    fn restore_conversion(original: usize, temporary: usize, current: usize) -> Result<bool> {
+        if current & IME_MODE_MASK == original & IME_MODE_MASK {
+            Ok(false)
+        } else if current & IME_MODE_MASK == temporary & IME_MODE_MASK {
+            Ok(true)
+        } else {
+            Err("输入法状态已变化，未覆盖当前状态，请检查中英文模式。".into())
+        }
+    }
+
     impl TriggerInput {
         /// 空搜索中的 Backspace 是用户明确撤回一个输入键，直接交回原输入队列处理。
         /// 不切换输入法、不读写剪贴板，也不把一次回退扩展成整段草稿清理。
@@ -118,7 +130,7 @@ mod windows_input {
             &self,
             progress: &mut Option<&'static str>,
             ime: &mut Option<ImeSession>,
-            quick_text: bool,
+            checked_text: bool,
             mut check: impl FnMut(Option<&[u16]>) -> Result<()>,
         ) -> Result<()> {
             unsafe {
@@ -274,17 +286,14 @@ mod windows_input {
                         }
                         return Err("无法确认快捷键清理结果，已停止后续粘贴。".into());
                     }
-                    if quick_text && verify_slash {
-                        // 已逐字核对本次斜杠并验证两端；退格回到原起点才允许粘贴。
+                    if checked_text && (verify_slash || !native) {
+                        // 已验证的斜杠和非组字双键必须先退回起点，避免将退格误当成粘贴。
                         // 只等待实际结果，超时不补退格，也不向原草稿回填内容。
                         wait_caret(focus, (anchor.x, anchor.y), || {
                             check(None)?;
                             self.ensure_valid()
                         })?;
                         *progress = Some("本次快捷键已清理");
-                        if let Some(session) = ime {
-                            session.verified_search_text = true;
-                        }
                         return Ok(());
                     }
                     // 退格在目标队列中异步执行；先处理用户新输入／新复制的失效通知，
@@ -418,7 +427,6 @@ mod windows_input {
         layout: isize,
         conversion: usize,
         closed_conversion: Option<usize>,
-        verified_search_text: bool,
     }
     impl ImeSession {
         unsafe fn capture(input: &TriggerInput, anchor: &Anchor) -> Result<Option<Self>> {
@@ -438,7 +446,6 @@ mod windows_input {
                 layout: anchor.layout,
                 conversion: message(window, WM_IME_CONTROL, 1, 0)?,
                 closed_conversion: None,
-                verified_search_text: false,
             }))
         }
         unsafe fn close(&mut self, mut check: impl FnMut() -> Result<()>) -> Result<()> {
@@ -463,19 +470,14 @@ mod windows_input {
             }
             Err("无法进入临时英文输入状态，已停止快捷键替换。".into())
         }
-        pub(crate) fn paste_caret(&self) -> Option<(i32, i32)> {
-            self.verified_search_text
-                .then(|| unsafe { caret_position(hwnd(self.input.context.1)).ok() })
-                .flatten()
-        }
         pub(crate) fn restore(
             self,
             before_paste: Option<(i32, i32)>,
             mut check: impl FnMut() -> Result<()>,
         ) -> Result<Option<usize>> {
-            if self.closed_conversion.is_none() {
+            let Some(temporary) = self.closed_conversion else {
                 return Ok(None);
-            }
+            };
             let observed = wait_for_paste(hwnd(self.input.context.1), before_paste, || {
                 check()
                     .and_then(|_| self.input.ensure_valid())
@@ -485,13 +487,26 @@ mod windows_input {
                 if GetKeyboardLayout(GetWindowThreadProcessId(hwnd(self.input.context.1), None)).0
                     as isize
                     != self.layout
-                    || Some(message(self.window, WM_IME_CONTROL, 1, 0)? & IME_MODE_MASK)
-                        != self.closed_conversion.map(|mode| mode & IME_MODE_MASK)
+                    || ImmGetDefaultIMEWnd(hwnd(self.input.context.1)) != self.window
                 {
                     return Err("输入法状态已变化，未覆盖当前状态，请检查中英文模式。".into());
                 }
-                message(self.window, WM_IME_CONTROL, 6, 1)?;
-                message(self.window, WM_IME_CONTROL, 2, self.conversion as isize)?;
+                let change = restore_conversion(
+                    self.conversion,
+                    temporary,
+                    message(self.window, WM_IME_CONTROL, 1, 0)?,
+                )?;
+                let open = message(self.window, WM_IME_CONTROL, 5, 0)? != 0;
+                check()?;
+                self.input.ensure_valid()?;
+                if !open {
+                    message(self.window, WM_IME_CONTROL, 6, 1)?;
+                }
+                if change {
+                    check()?;
+                    self.input.ensure_valid()?;
+                    message(self.window, WM_IME_CONTROL, 2, self.conversion as isize)?;
+                }
                 for _ in 0..25 {
                     check()?;
                     self.input.ensure_valid()?;
@@ -627,6 +642,14 @@ mod windows_input {
         use super::*;
         fn utf16(text: &str) -> Vec<u16> {
             text.encode_utf16().collect()
+        }
+        #[test]
+        fn restore_accepts_only_original_or_own_temporary_conversion() {
+            assert_eq!(restore_conversion(9, 0, 9), Ok(false));
+            assert_eq!(restore_conversion(9, 0, 0x409), Ok(false));
+            assert_eq!(restore_conversion(9, 0, 0), Ok(true));
+            assert!(restore_conversion(9, 0, 1).is_err());
+            assert!(restore_conversion(1, 0, 9).is_err());
         }
         #[test]
         fn only_matches_observed_input_immediately_before_caret() {

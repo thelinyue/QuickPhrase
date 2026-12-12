@@ -13,6 +13,8 @@ public static class ShanyuTestHost {
     [DllImport("user32.dll")] static extern bool CloseClipboard();
     [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+    [DllImport("user32.dll")] static extern IntPtr GetOpenClipboardWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetClipboardData(uint format);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
     [DllImport("user32.dll")] static extern bool EmptyClipboard();
     [DllImport("user32.dll")] static extern IntPtr SetClipboardData(uint format,IntPtr data);
@@ -23,6 +25,12 @@ public static class ShanyuTestHost {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
     [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window,uint flag);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
+    [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr window);
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window,int id,uint modifiers,uint key);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window,int id);
     [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
@@ -91,6 +99,7 @@ public static class ShanyuTestHost {
     static string collapsedCaretFault;
     static int pasteDelay;
     static int deferredTextMs, pasteGeneration;
+    static int focusDelay;
     static bool ignoreNextPaste;
     static string pasteCaretMode;
     static Point pasteCaret;
@@ -154,6 +163,23 @@ public static class ShanyuTestHost {
                 if(action=="paste-delay") {pasteDelay=Convert.ToInt32(command["milliseconds"]);}
                 if(action=="defer-text-paste") {deferredTextMs=Convert.ToInt32(command["milliseconds"]);}
                 if(action=="ignore-next-paste") {ignoreNextPaste=true;}
+                if(action=="delay-activation") focusDelay=Convert.ToInt32(command["milliseconds"]);
+                // 不预先激活闪语；只有隔离桌面的指定窗口确实位于点击处才允许按下。
+                if(action=="click-client") {
+                    var point=new Point(Convert.ToInt32(command["x"]),Convert.ToInt32(command["y"]));
+                    if(GetAncestor(WindowFromPoint(point),2).ToInt64()!=Convert.ToInt64(command["window"]))throw new InvalidOperationException("验收按钮被遮挡");
+                    SetCursorPos(point.X,point.Y);
+                    Record("client-click",true);
+                    mouse_event(2,0,0,0,UIntPtr.Zero);
+                    if(command.ContainsKey("hold")) {
+                        var up=new Timer{Interval=Convert.ToInt32(command["hold"])};
+                        up.Tick+=(s,e)=>{up.Stop();up.Dispose();mouse_event(4,0,0,0,UIntPtr.Zero);Record("client-release",true);};up.Start();
+                    } else mouse_event(4,0,0,0,UIntPtr.Zero);
+                }
+                if(action=="confirm-shortcut" && GetForegroundWindow()==form.Handle && input.Focused) {
+                    var marker=new UIntPtr(0x53595141);Record("confirm",true);
+                    keybd_event(13,0x1C,0,marker);keybd_event(13,0x1C,2,marker);
+                }
                 if(action=="paste-caret") {pasteCaretMode=(string)command["mode"];}
                 if(action=="trigger-copy") {triggerCopy=(string)command["mode"];}
                 if(action=="selection-caret-end") {selectionCaretAtEnd=(bool)command["enabled"];}
@@ -226,6 +252,13 @@ public static class ShanyuTestHost {
         public ClipboardForm(string windowClass):base(windowClass) {}
         protected override void WndProc(ref Message msg) {
             if(msg.Msg==0x305) {Record("render-request",msg.WParam.ToInt64());msg.Result=IntPtr.Zero;return;}
+            if(msg.Msg==6 && (msg.WParam.ToInt64()&65535)!=0 && focusDelay>0) {
+                // 交接期间不让 WinForms 先短暂恢复 Edit 然后再失焦；那是另一种应中断的场景。
+                var restore=new Timer{Interval=focusDelay};focusDelay=0;
+                SetFocus(IntPtr.Zero);Record("activation-gap",true);
+                restore.Tick+=(s,e)=>{restore.Stop();restore.Dispose();if(GetForegroundWindow()==Handle)SetFocus(input.Handle);};restore.Start();
+                msg.Result=IntPtr.Zero;return;
+            }
             base.WndProc(ref msg);
         }
     }
@@ -266,6 +299,7 @@ public static class ShanyuTestHost {
             }
             base.WndProc(ref msg);
             if(msg.Msg==7 && input!=null && alternate!=null) Record("input-focus",true);
+            if(msg.Msg==8 && input!=null && alternate!=null) Record("input-blur",true);
             // 自绘输入区可在反向选择时仍报告右端系统光标；不能用标准 Edit 的左端行为代替验收。
             if(selectionCaretAtEnd && (msg.Msg==0x100||msg.Msg==0x101) && SelectionLength>0) {
                 var position=GetPositionFromCharIndex(SelectionStart+SelectionLength);
@@ -324,7 +358,21 @@ public static class ShanyuTestHost {
                 if(pasteCaretMode!=null)GetCaretPos(out pasteCaret);
                 if(Clipboard.ContainsFileDropList()) {var paths=Clipboard.GetFileDropList();var values=new string[paths.Count];paths.CopyTo(values,0);Record("paste-files",values);}
                 else if(Clipboard.ContainsImage()) {using(var image=Clipboard.GetImage()){Record("paste-image",new int[]{image.Width,image.Height});}}
-                else if(Clipboard.ContainsText()) {var text=Clipboard.GetText();SelectedText=text;Record("paste-text",text);}
+                else if(Clipboard.ContainsText()) {
+                    var text=Clipboard.GetText();
+                    if(text.Length==0) {
+                        // 仅诊断空读；不补粘贴。只比较原生格式是否为空，不记录额外内容。
+                        var sameSequence=GetClipboardSequenceNumber();
+                        var busy=GetOpenClipboardWindow()!=IntPtr.Zero;
+                        bool opened=OpenClipboard(Handle),nonempty=false;
+                        if(opened)try {
+                            var memory=GetClipboardData(13);
+                            if(memory!=IntPtr.Zero) {var p=GlobalLock(memory);if(p!=IntPtr.Zero){nonempty=Marshal.ReadInt16(p)!=0;GlobalUnlock(memory);}}
+                        } finally {CloseClipboard();}
+                        Record("empty-ole-read",new {opened,busy,nonempty,unchanged=sameSequence==GetClipboardSequenceNumber()});
+                    }
+                    SelectedText=text;Record("paste-text",text);
+                }
                 else Record("unsupported-format",Clipboard.GetDataObject().GetFormats());
                 if(pasteCaretMode!=null) {pasteCaretActive=true;ApplyPasteCaret();Record("paste-caret",pasteCaretMode);}
                 if(enterOnPaste) {

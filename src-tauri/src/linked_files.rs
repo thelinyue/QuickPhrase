@@ -147,7 +147,7 @@ pub async fn resolve(
     app: &tauri::AppHandle,
     state: &AppState,
     ids: &[String],
-    for_delivery: bool,
+    progress: Option<&crate::delivery_feedback::Progress>,
 ) -> Result<Vec<LinkedFile>> {
     let mut files = state.device_store.lock().unwrap().linked_files(ids)?;
     let status = state.teams.status();
@@ -181,6 +181,9 @@ pub async fn resolve(
                 Some(path) => path,
                 None => {
                     downloaded = true;
+                    if let Some(progress) = progress {
+                        progress.stage(crate::delivery_feedback::Phase::Download, 0, 0);
+                    }
                     state
                         .teams
                         .company_download(app, status.session_epoch, &cloud.asset_id)
@@ -206,7 +209,7 @@ pub async fn resolve(
             return Err("文件关联已变化，请重新触发。".into());
         }
     }
-    if downloaded && !for_delivery {
+    if downloaded && progress.is_none() {
         return Err("文件已下载完成，请重新触发操作；不会自动发送或复制。".into());
     }
     Ok(files)

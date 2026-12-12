@@ -49,11 +49,14 @@ impl DeliveryState {
     pub fn acquire(&self) -> Result<DeliveryGuard> {
         let activity = crate::update_activity::Activity::enter()?;
         let _lock = self.cancel_lock.lock().unwrap();
-        self.busy
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| "正在处理上一次操作，请等待完成。".to_string())?;
+        // 取得锁的入口均在 cancel_lock 下串行化。先清理上一次的取消标志，最后
+        // 才发布 busy；否则钩子看到 busy 后发出的真实中断可能被初始化覆盖。
+        if self.busy.load(Ordering::Acquire) {
+            return Err("正在处理上一次操作，请等待完成。".into());
+        }
         self.cancelled.store(false, Ordering::Release);
         let operation = self.operation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.busy.store(true, Ordering::Release);
         Ok(DeliveryGuard(self.busy.clone(), activity, operation))
     }
     /// 等待提示上的停止按钮绑定原操作，迟到点击不能取消随后开始的投递。
@@ -69,9 +72,10 @@ impl DeliveryState {
 
 /// 原生驱动只负责焦点、剪贴板与输入；顺序和中断规则在此统一，测试驱动可复现失焦等情况。
 pub trait DeliveryDriver {
+    fn segment(&self, _current: usize, _total: usize) {}
     fn prepare(&mut self) -> Result<()>;
     fn ensure_target(&mut self) -> Result<()>;
-    fn paste(&mut self, block: &Block, single_text_send: bool) -> Result<()>;
+    fn paste(&mut self, block: &Block) -> Result<()>;
     fn send_key(&mut self, ctrl: bool) -> Result<()>;
     fn pause(&mut self, millis: u64, cancel: &AtomicBool) -> Result<()>;
     fn pause_after_text(&mut self, cancel: &AtomicBool) -> Result<()> {
@@ -109,6 +113,15 @@ pub async fn await_preparation<T>(
     }
 }
 
+// 图片和文件的系统光标不能证明读取完成；独立保留兼容窗口，不能扣减文字核验耗时。
+fn compatibility_delay(block: &Block) -> u64 {
+    match block {
+        Block::Text { .. } => 120,
+        Block::Image { .. } => 300,
+        Block::File { .. } => 350,
+    }
+}
+
 pub fn execute(
     segments: &[Segment],
     mode: Mode,
@@ -133,8 +146,18 @@ pub fn execute(
         notice_stored: false,
     };
     let work = (|| -> Result<()> {
+        if segments.is_empty()
+            || segments.iter().any(|s| {
+                s.blocks
+                    .iter()
+                    .all(|b| matches!(b, Block::Text { text } if text.is_empty()))
+            })
+        {
+            return Err("话术含空段，已停止投递。".into());
+        }
         driver.prepare()?;
         for (si, segment) in segments.iter().enumerate() {
+            driver.segment(si + 1, segments.len());
             if cancel.load(Ordering::Acquire) {
                 return Err("操作已停止，已执行的内容不会自动重发。".into());
             }
@@ -142,12 +165,10 @@ pub fn execute(
                 stage = 2;
                 driver.ensure_target()?;
                 stage = 3;
-                driver.paste(
-                    &Block::Text {
-                        text: "\r\n".into(),
-                    },
-                    false,
-                )?;
+                driver.paste(&Block::Text {
+                    text: "\r\n".into(),
+                })?;
+                driver.confirm_paste()?;
                 stage = 4;
                 driver.pause(100, cancel)?;
             }
@@ -163,20 +184,16 @@ pub fn execute(
                 stage = 2;
                 driver.ensure_target()?;
                 stage = 3;
-                let single_text_send = mode == Mode::Send
-                    && segments.len() == 1
-                    && segment.blocks.len() == 1
-                    && matches!(block, Block::Text { .. });
-                driver.paste(block, single_text_send)?;
+                driver.paste(block)?;
                 report.completed_blocks += 1;
                 stage = 4;
                 driver.confirm_paste()?;
-                if single_text_send {
+                if mode == Mode::Send && matches!(block, Block::Text { .. }) {
                     driver.pause_after_text(cancel)?;
                 } else if mode == Mode::Send || blocks.peek().is_some() || si + 1 < segments.len() {
-                    driver.pause(120, cancel)?;
+                    driver.pause(compatibility_delay(block), cancel)?;
                 } else {
-                    driver.settle(120);
+                    driver.settle(compatibility_delay(block));
                 }
             }
             if mode == Mode::Send {
@@ -338,7 +355,7 @@ mod tests {
                 Ok(())
             }
         }
-        fn paste(&mut self, b: &Block, _: bool) -> Result<()> {
+        fn paste(&mut self, b: &Block) -> Result<()> {
             self.calls.push(match b {
                 Block::Text { text } => text.clone(),
                 Block::Image { .. } => "图片".into(),
@@ -396,6 +413,30 @@ mod tests {
                 }],
             },
         ]
+    }
+    #[test]
+    fn empty_segment_never_submits_a_draft_even_after_a_valid_segment() {
+        let mut driver = Fake {
+            calls: vec![],
+            fail_after: usize::MAX,
+            cancel_after_paste: None,
+            reject_confirmation: false,
+        };
+        let mut input = segments();
+        input.push(Segment {
+            blocks: vec![Block::Text {
+                text: String::new(),
+            }],
+        });
+        let result = execute(
+            &input,
+            Mode::Send,
+            &Settings::default(),
+            &mut driver,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(result.status, "failed");
+        assert!(driver.calls.is_empty());
     }
     #[test]
     fn send_preserves_order_and_respects_key() {

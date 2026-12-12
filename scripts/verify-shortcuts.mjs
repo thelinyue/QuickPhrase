@@ -107,6 +107,51 @@ try {
   const references=new Map([...ids,solo].map(id=>[id,`private:${library.libraryId}:phrase:${id}:${library.privateRevisions[`phrase:${id}`]}`]));
   const targetContext={hwnd:hostInfo.hwnd,focus:hostInfo.focus,pid:hostInfo.pid};
 
+  if (filter === 'SendGuard') await test('SendGuard 快捷键确认延时和拒绝粘贴', async () => {
+    await prepare('');
+    const times=[];
+    for (let i=0;i<30;i++) {
+      await opened(()=>key(122,['-Ctrl','-Shift']));
+      await control('confirm-shortcut');
+      await poll(async()=> (await receipt()).events.filter(e=>e.kind==='send').length>=i+1,'宿主收到发送键');
+      await poll(async()=>await page.locator('.stop-delivery').count()===0,'发送锁释放');
+      const {events}=await receipt();
+      const sends=events.filter(e=>e.kind==='send');
+      assert.equal(sends.length,i+1);
+      assert.equal(sends[i].value.text,'正文单候选');
+      times.push(sends[i].at-events.filter(e=>e.kind==='confirm')[i].at);
+    }
+    const p95=times.slice().sort((a,b)=>a-b)[28];
+    receipts.push({name:'候选确认至宿主收到按键',times,p95});console.log({p95});
+    assert.ok(p95<=200);
+    const noSend=async (name, trigger) => {
+      await control('reset',{draft:'原草稿'});await control('ignore-next-paste');
+      await trigger();
+      await poll(async()=>(await receipt()).events.some(e=>e.kind==='paste-ignored'),`${name}执行粘贴`);
+      await poll(async()=>await page.locator('.stop-delivery').count()===0,`${name}操作结束`);
+      const info=await receipt();
+      assert.equal(info.draft,'原草稿');assert.equal(info.events.filter(e=>e.kind==='send').length,0);
+      const pending=await invoke('pending_delivery_notices');
+      assert.ok(pending.some(n=>n.status==='interrupted' && /确认.*粘贴/.test(n.message)));
+      for(const notice of pending) await invoke('dismiss_delivery_notice',{id:notice.id});
+      receipts.push({name,...info});
+    };
+    await noSend('组合键候选',async()=>{await opened(()=>key(122,['-Ctrl','-Shift']));await control('confirm-shortcut');});
+    await noSend('双键候选',async()=>{await opened();await control('confirm-shortcut');});
+    await settings({sequenceHotkeys:true,sequenceDirectSend:true});
+    await noSend('序号快捷键',()=>key(49,['-Ctrl']));
+    const common=await invoke('save_common_phrase',{phrase:{id:'',text:'收到',position:0}});
+    await noSend('常用短语直接发送',()=>invoke('deliver_content',{id:common,kind:'common',mode:'send',target:targetContext}));
+    await settings({quickSearchHotkey:'F8'});
+    await noSend('快捷搜索',async()=>{
+      await key(119);
+      await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'打开快捷搜索');
+      const quick=context.pages().find(p=>p.url().includes('#quick-search'));
+      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('单候选');
+      await quick.getByRole('option').waitFor();await key(13);
+    });
+  });
+
   await test('快捷发送收尾：历史写入失败只提示一次，多段中断保留已提交部分',async()=>{
     const {DatabaseSync}=await import('node:sqlite');
     const db=new DatabaseSync(path.join(root,'data','shanyu.sqlite3'));
@@ -909,6 +954,13 @@ try {
     assert.equal((await receipt()).draft,'诊断草稿：qw','开启诊断仍透传触发字母');
     assert.equal((await native(['-Handle',String(candidateHandle)])).foreground,hostInfo.hwnd);
     await key(49);await submitted('诊断草稿：正文1');
+    // 本组同时核验 Q+W 原样透传，不能混入按设计会拦截的组合键。
+    await opened();await key(13);await submitted('',1);
+    await control('reset',{draft:'诊断草稿：'});await control('ignore-next-paste');
+    await opened();await key(13);
+    await poll(async()=>(await invoke('pending_delivery_notices')).some(n=>n.status==='interrupted'),'拒绝粘贴的中断回执');
+    assert.equal((await receipt()).draft,'诊断草稿：');
+    assert.equal((await receipt()).events.filter(e=>e.kind==='send').length,0);
     // 本机临时HTTP宿主返回带隐私哨兵的错误，证明导出不会复制原始错误或账号字段。
     const server=http.createServer((_req,res)=>{res.writeHead(401,{'content-type':'application/json'});res.end(JSON.stringify({message:'DIAG_SECRET_SERVER_ERROR'}));});
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -921,6 +973,14 @@ try {
     assert.deepEqual(Object.keys(entries).sort(),['events.jsonl','manifest.json','说明.txt'].sort());
     for(const secret of ['DIAG_SECRET_','正文1','诊断草稿：',hostInfo.hwnd.toString(),'Q+W'])assert.equal(raw.includes(secret),false,`诊断不得包含${secret}`);
     const records=entries['events.jsonl'].trim().split('\n').map(JSON.parse),events=records.map(r=>r.event);
+    const steps=events.filter(e=>e.event==='delivery_step' && e.entry==='shortcut');
+    const submittedKey=steps.find(e=>e.phase==='send_key' && e.ok);
+    assert.ok(submittedKey);
+    for(const phase of ['target','assets','focus','clipboard','paste','finished']) {
+      assert.ok(steps.some(e=>e.operation===submittedKey.operation && e.phase===phase && e.ok && e.elapsed_ms>=0),`缺少 ${phase} 计时`);
+    }
+    const refused=steps.find(e=>e.phase==='paste' && e.failure==='unconfirmed');
+    assert.ok(refused);assert.ok(!steps.some(e=>e.operation===refused.operation && e.phase==='send_key'));
     const trigger=events.filter(e=>e.event==='key'&&[1,2].includes(e.role));
     assert.ok(trigger.length>=4);assert.ok(trigger.every(e=>!e.local_blocked&&!e.chain_blocked));
     assert.ok(trigger.some(e=>e.down)&&trigger.some(e=>!e.down));

@@ -1,7 +1,8 @@
 use super::platform::{hwnd, pid, wide};
 use crate::{
-    delivery::DeliveryDriver,
-    model::{Block, Result},
+    delivery::{DeliveryDriver, Mode},
+    delivery_feedback::Phase,
+    model::{Block, Result, Segment},
     native::{TargetContext, TriggerInput},
 };
 use std::{
@@ -211,6 +212,10 @@ pub fn copy_files(owner: i64, paths: &[String]) -> Result<()> {
     put(15, &bytes)
 }
 
+type Formats = Vec<(u32, Vec<u8>)>;
+type Images = std::collections::HashMap<String, Arc<Formats>>;
+const IMAGE_BUDGET: usize = 128 * 1024 * 1024;
+
 /// 通用 Windows 发送驱动：直接写入待投递内容，不读取、备份或恢复旧剪贴板。
 /// 操作开始及每次写入后记录序号，写入和按键提交前核对变化；用户新复制时立即停止。
 /// 完成或中断后保留最后写入的内容，新复制也不会被结束清理覆盖。
@@ -222,12 +227,17 @@ pub struct WindowsDriver {
     owned_seq: Option<u32>,
     trigger_input: Option<TriggerInput>,
     trigger_progress: Option<&'static str>,
-    wait_feedback: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     preparation_window: Option<i64>,
     target_handed_off: bool,
     verified_paste_at: Option<Instant>,
-    checked_chat_send: bool,
-    pending_text_caret: Option<(i32, i32)>,
+    chat: bool,
+    check_text: bool,
+    source: Option<i64>,
+    activation: Option<Instant>,
+    watch: Option<(Arc<super::NativeState>, u64)>,
+    pending_confirmation: Option<Result<()>>,
+    images: Images,
+    progress: Option<crate::delivery_feedback::Progress>,
 }
 impl WindowsDriver {
     pub fn new(owner: i64, target: TargetContext, cancelled: Arc<AtomicBool>) -> Self {
@@ -239,37 +249,69 @@ impl WindowsDriver {
             owned_seq: None,
             trigger_input: None,
             trigger_progress: None,
-            wait_feedback: None,
             preparation_window: None,
             target_handed_off: false,
             verified_paste_at: None,
-            checked_chat_send: false,
-            pending_text_caret: None,
+            chat: false,
+            check_text: false,
+            source: None,
+            activation: None,
+            watch: None,
+            pending_confirmation: None,
+            images: Images::new(),
+            progress: None,
         }
     }
-    /// 主窗向已识别的企微聊天窗口发送时，不强制改写目标焦点，并逐块核验文字粘贴。
-    pub(crate) fn check_main_chat_send(&mut self) {
-        self.checked_chat_send =
-            unsafe { super::dock_target::accepts_search_window(hwnd(self.target.hwnd)) };
+    /// 确认策略取决于目标和操作，不再取决于入口。插入仍不提交回车。
+    pub(crate) fn configure_chat(
+        &mut self,
+        mode: Mode,
+        source: Option<i64>,
+        native: Arc<super::NativeState>,
+        operation: u64,
+    ) {
+        self.chat = unsafe { super::dock_target::accepts_search_window(hwnd(self.target.hwnd)) };
+        self.check_text = self.chat && mode == Mode::Send;
+        self.source = source;
+        self.watch = Some((native, operation));
+        if unsafe { GetForegroundWindow() } == hwnd(self.target.hwnd) {
+            self.target_handed_off = true;
+            self.watch_focus();
+        }
     }
-    pub(crate) fn needs_main_chat_activation(&self) -> bool {
-        self.checked_chat_send
+    pub(crate) fn bind_click(&mut self, clipboard: u32) -> Result<()> {
+        if !self.target_handed_off || !self.chat || self.initial_seq != clipboard {
+            return Err("点击后的目标或剪贴板已变化。".into());
+        }
+        self.ensure_target()
+    }
+    fn watch_focus(&self) {
+        if let Some((native, operation)) = &self.watch {
+            let start = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+            *native.delivery_focus.lock().unwrap() = Some((*operation, start, self.target.clone()));
+        }
+    }
+    pub(crate) fn needs_chat_activation(&self) -> bool {
+        self.chat && !self.target_handed_off
     }
     /// 从拥有前台窗口的界面线程请求切换；不跨线程附接输入队列或设置旧控件焦点。
-    pub(crate) fn activate_main_chat(&mut self) -> Result<()> {
+    pub(crate) fn activate_chat(&mut self) -> Result<()> {
         self.check_preparation()?;
         let window = hwnd(self.target.hwnd);
         let foreground = unsafe { GetForegroundWindow() };
         if foreground == window {
             return self.ensure_target();
         }
-        if foreground != hwnd(self.owner) || !unsafe { SetForegroundWindow(window) }.as_bool() {
+        if self.source != Some(foreground.0 as i64)
+            || !unsafe { SetForegroundWindow(window) }.as_bool()
+        {
             return Err("无法恢复目标焦点，请重新聚焦输入区。".into());
         }
+        self.activation = Some(Instant::now());
         Ok(())
     }
-    pub(crate) fn set_wait_feedback(&mut self, feedback: Arc<dyn Fn(bool) + Send + Sync>) {
-        self.wait_feedback = Some(feedback);
+    pub(crate) fn set_progress(&mut self, progress: crate::delivery_feedback::Progress) {
+        self.progress = Some(progress);
     }
     pub(crate) fn set_trigger_input(&mut self, input: Option<TriggerInput>) {
         if let Some(sequence) = input.as_ref().and_then(|input| input.clipboard_sequence) {
@@ -281,6 +323,13 @@ impl WindowsDriver {
         self.preparation_window = Some(window);
     }
     pub(crate) fn handoff_to_target(&mut self) -> Result<()> {
+        if self.target_handed_off {
+            return Err("搜索窗口已失焦，请重新呼出。".into());
+        }
+        if self.chat {
+            self.source = self.preparation_window;
+            self.activate_chat()?;
+        }
         self.prepare()?;
         self.target_handed_off = true;
         Ok(())
@@ -305,7 +354,13 @@ impl WindowsDriver {
             {
                 return Err("搜索窗口已失焦，本次投递已停止，请重新呼出。".into());
             }
-            if self.preparation_window.is_some() || self.checked_chat_send {
+            if self.chat
+                && self.preparation_window.is_none()
+                && self.source != Some(foreground.0 as i64)
+            {
+                return Err("发送来源已失焦，本次投递已停止。".into());
+            }
+            if self.preparation_window.is_some() || self.chat {
                 let mut gui = GUITHREADINFO {
                     cbSize: size_of::<GUITHREADINFO>() as u32,
                     ..Default::default()
@@ -321,7 +376,7 @@ impl WindowsDriver {
                 }
             }
             if pid(foreground) != std::process::id()
-                && super::platform::capture().as_ref() != Some(&self.target)
+                && super::platform::capture_focused().as_ref() != Some(&self.target)
             {
                 return Err("目标窗口或输入位置已变化，操作已停止，请重新触发。".into());
             }
@@ -405,76 +460,163 @@ impl WindowsDriver {
         }
         Err("目标没有提供选中的触发斜杠，草稿已保留。请重新呼出，或改用 F 键／组合快捷键。".into())
     }
-    fn write_block(&mut self, block: &Block) -> Result<()> {
-        // 先生成完整载荷再占用剪贴板；无效图片或文件不会清空用户的剪贴板。
-        let formats: Vec<(u32, Vec<u8>)> = match block {
-            Block::Text { text } => vec![(13, text_bytes(text))],
-            Block::File { path, .. } => vec![(15, file_bytes(std::slice::from_ref(path))?)],
-            Block::Image { path, .. } => {
-                let image = crate::backup::decode_image(
-                    &std::fs::read(path).map_err(|e| format!("图片已失效或无法读取：{e}"))?,
-                )?
-                .to_rgba8();
-                let (width, height) = image.dimensions();
-                let header = BITMAPV5HEADER {
-                    bV5Size: size_of::<BITMAPV5HEADER>() as u32,
-                    bV5Width: width as i32,
-                    bV5Height: -(height as i32),
-                    bV5Planes: 1,
-                    bV5BitCount: 32,
-                    bV5Compression: BI_BITFIELDS,
-                    bV5RedMask: 0x00ff0000,
-                    bV5GreenMask: 0x0000ff00,
-                    bV5BlueMask: 0x000000ff,
-                    bV5AlphaMask: 0xff000000,
-                    bV5CSType: 0x73524742,
-                    ..Default::default()
-                };
-                let legacy = BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width as i32,
-                    biHeight: -(height as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                };
-                let mut v5 = unsafe {
-                    std::slice::from_raw_parts(
-                        &header as *const _ as *const u8,
-                        size_of::<BITMAPV5HEADER>(),
-                    )
+    /// 在阻塞工作线程串行预检整条话术；重复图片和核验斜杠后的重写共用同一份载荷。
+    /// 预算按两份 DIB 的实际大小合计，另由导入解码器限制单张解码工作区。
+    pub(crate) fn prepare_assets(&mut self, segments: &[Segment]) -> Result<()> {
+        let blocks = segments.iter().flat_map(|s| &s.blocks);
+        let total = blocks
+            .clone()
+            .filter(|b| matches!(b, Block::Image { .. }))
+            .count();
+        let mut count = 0;
+        let mut remaining = IMAGE_BUDGET;
+        for block in blocks {
+            match block {
+                Block::Text { text } => {
+                    if text.contains('\0') {
+                        return Err("话术含无法粘贴的空字符，已停止投递。".into());
+                    }
+                    continue;
                 }
-                .to_vec();
-                let mut dib = unsafe {
-                    std::slice::from_raw_parts(
-                        &legacy as *const _ as *const u8,
-                        size_of::<BITMAPINFOHEADER>(),
-                    )
+                Block::File { path, .. } => {
+                    Self::readable_file(path)?;
                 }
-                .to_vec();
-                for p in image.pixels() {
-                    v5.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
-                    let mix =
-                        |c: u8| ((c as u16 * p[3] as u16 + 255 * (255 - p[3]) as u16) / 255) as u8;
-                    dib.extend_from_slice(&[mix(p[2]), mix(p[1]), mix(p[0]), 255]);
+                Block::Image { path, .. } => {
+                    count += 1;
+                    if let Some(progress) = &self.progress {
+                        progress.stage(Phase::Image, count, total);
+                    }
+                    if !self.images.contains_key(path) {
+                        let formats = Self::image_formats(path, &mut remaining, &self.cancelled)?;
+                        self.images.insert(path.clone(), Arc::new(formats));
+                    }
                 }
-                vec![(17, v5), (8, dib)]
             }
+            self.check_preparation()?;
+        }
+        Ok(())
+    }
+    fn readable_file(path: &str) -> Result<std::fs::File> {
+        if !Path::new(path).is_file() {
+            return Err("附件已失效，请重新关联。".into());
+        }
+        std::fs::File::open(path).map_err(|_| "无法读取附件，请检查文件及访问权限。".to_owned())
+    }
+    fn image_formats(path: &str, remaining: &mut usize, cancelled: &AtomicBool) -> Result<Formats> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        Self::readable_file(path)?
+            .take(IMAGE_BUDGET as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "无法读取图片。")?;
+        if bytes.len() > IMAGE_BUDGET {
+            return Err("图片过大，请压缩后再发送。".into());
+        }
+        let decoded = crate::backup::decode_image(&bytes)?;
+        drop(bytes);
+        let size = decoded.width() as usize * decoded.height() as usize * 4;
+        *remaining = remaining
+            .checked_sub(size * 2 + size_of::<BITMAPV5HEADER>() + size_of::<BITMAPINFOHEADER>())
+            .ok_or("话术图片展开后超过 128 MiB，请压缩或分开发送。")?;
+        let image = decoded.into_rgba8();
+        let (width, height) = image.dimensions();
+        let header = BITMAPV5HEADER {
+            bV5Size: size_of::<BITMAPV5HEADER>() as u32,
+            bV5Width: width as i32,
+            bV5Height: -(height as i32),
+            bV5Planes: 1,
+            bV5BitCount: 32,
+            bV5Compression: BI_BITFIELDS,
+            bV5RedMask: 0x00ff0000,
+            bV5GreenMask: 0x0000ff00,
+            bV5BlueMask: 0x000000ff,
+            bV5AlphaMask: 0xff000000,
+            bV5CSType: 0x73524742,
+            ..Default::default()
+        };
+        let legacy = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: -(height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        };
+        let mut v5 = unsafe {
+            std::slice::from_raw_parts(
+                &header as *const _ as *const u8,
+                size_of::<BITMAPV5HEADER>(),
+            )
+        }
+        .to_vec();
+        let mut dib = unsafe {
+            std::slice::from_raw_parts(
+                &legacy as *const _ as *const u8,
+                size_of::<BITMAPINFOHEADER>(),
+            )
+        }
+        .to_vec();
+        v5.reserve_exact(size);
+        dib.reserve_exact(size);
+        for (i, p) in image.pixels().enumerate() {
+            if i.is_multiple_of(65536) && cancelled.load(Ordering::Acquire) {
+                return Err("已停止准备图片。".into());
+            }
+            v5.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+            let mix = |c: u8| ((c as u16 * p[3] as u16 + 255 * (255 - p[3]) as u16) / 255) as u8;
+            dib.extend_from_slice(&[mix(p[2]), mix(p[1]), mix(p[0]), 255]);
+        }
+        Ok(vec![(17, v5), (8, dib)])
+    }
+    /// CloseClipboard 会唤醒系统历史记录和其他剪贴板监听者。让出一个调度片，
+    /// 再实际探测能否取得锁；只等读取者退出，不重写载荷、不重试 Ctrl+V。
+    fn await_clipboard_reader(&mut self) -> Result<()> {
+        let mut waiting = WaitFeedback::new(self.progress.clone());
+        let started = Instant::now();
+        std::thread::sleep(Duration::from_millis(12));
+        let result = ClipboardLock::open_for_delivery(
+            hwnd(self.owner),
+            || self.ensure_target(),
+            || waiting.begin(),
+        )
+        .map(drop);
+        if let Some(progress) = &self.progress {
+            progress.timing(Phase::Clipboard, started, result.is_ok());
+        }
+        result
+    }
+    fn write_block(&mut self, block: &Block) -> Result<()> {
+        let formats = match block {
+            Block::Text { text } => Arc::new(vec![(13, text_bytes(text))]),
+            Block::File { path, .. } => {
+                Self::readable_file(path)?;
+                Arc::new(vec![(15, file_bytes(std::slice::from_ref(path))?)])
+            }
+            Block::Image { path, .. } => self
+                .images
+                .get(path)
+                .cloned()
+                .ok_or("图片尚未准备好，已停止。")?,
         };
         // 反馈对象先于剪贴板锁创建，提前返回时也先释放锁，再通知界面等待结束。
-        let mut waiting = WaitFeedback::new(self.wait_feedback.clone());
+        let mut waiting = WaitFeedback::new(self.progress.clone());
+        let started = Instant::now();
         let lock = ClipboardLock::open_for_delivery(
             hwnd(self.owner),
             || self.ensure_target(),
             || waiting.begin(),
-        )?;
+        );
+        if let Some(progress) = &self.progress {
+            progress.timing(Phase::Clipboard, started, lock.is_ok());
+        }
+        let lock = lock?;
         unsafe {
             EmptyClipboard().map_err(error)?;
         }
         let result = (|| {
-            for (format, bytes) in formats {
-                put(format, &bytes)?;
+            for (format, bytes) in formats.iter() {
+                put(*format, bytes)?;
             }
             Ok(())
         })();
@@ -493,11 +635,11 @@ impl WindowsDriver {
 }
 
 struct WaitFeedback {
-    callback: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    callback: Option<crate::delivery_feedback::Progress>,
     started: bool,
 }
 impl WaitFeedback {
-    fn new(callback: Option<Arc<dyn Fn(bool) + Send + Sync>>) -> Self {
+    fn new(callback: Option<crate::delivery_feedback::Progress>) -> Self {
         Self {
             callback,
             started: false,
@@ -506,7 +648,7 @@ impl WaitFeedback {
     fn begin(&mut self) {
         if let Some(callback) = &self.callback {
             self.started = true;
-            callback(true);
+            callback.clipboard(true);
         }
     }
 }
@@ -514,45 +656,121 @@ impl Drop for WaitFeedback {
     fn drop(&mut self) {
         if self.started {
             if let Some(callback) = &self.callback {
-                callback(false);
+                callback.clipboard(false);
+            }
+        }
+    }
+}
+impl Drop for WindowsDriver {
+    fn drop(&mut self) {
+        if let Some((native, operation)) = &self.watch {
+            let mut watch = native.delivery_focus.lock().unwrap();
+            if watch.as_ref().is_some_and(|(id, _, _)| id == operation) {
+                *watch = None;
             }
         }
     }
 }
 impl DeliveryDriver for WindowsDriver {
+    fn segment(&self, current: usize, total: usize) {
+        if let Some(progress) = &self.progress {
+            progress.stage(Phase::Segment, current, total);
+        }
+    }
     fn prepare(&mut self) -> Result<()> {
+        let start = self.activation.unwrap_or_else(Instant::now);
+        let result = self.prepare_focus();
+        if let Some(progress) = &self.progress {
+            progress.timing(Phase::Focus, start, result.is_ok());
+        }
+        result
+    }
+    fn ensure_target(&mut self) -> Result<()> {
+        self.ensure_focus()?;
+        self.check_clipboard()
+    }
+    fn paste(&mut self, block: &Block) -> Result<()> {
+        self.paste_block(block)
+    }
+    fn confirm_paste(&mut self) -> Result<()> {
+        self.pending_confirmation.take().unwrap_or(Ok(()))
+    }
+    fn pause_after_text(&mut self, cancel: &AtomicBool) -> Result<()> {
+        let elapsed = self
+            .verified_paste_at
+            .take()
+            .map_or(0, |t| t.elapsed().as_millis() as u64);
+        self.pause(120_u64.saturating_sub(elapsed), cancel)
+    }
+    fn send_key(&mut self, ctrl: bool) -> Result<()> {
+        let started = Instant::now();
+        let result = keys(VK_RETURN, ctrl, || self.ensure_target());
+        if let Some(progress) = &self.progress {
+            progress.timing(Phase::SendKey, started, result.is_ok());
+        }
+        result
+    }
+    fn pause(&mut self, millis: u64, _cancel: &AtomicBool) -> Result<()> {
+        let end = Instant::now() + Duration::from_millis(millis);
+        while Instant::now() < end {
+            // ensure_target 同时检查取消标志；实际焦点变化要优先于笼统的取消提示。
+            self.ensure_target()?;
+            std::thread::sleep(
+                Duration::from_millis(20).min(end.saturating_duration_since(Instant::now())),
+            );
+        }
+        Ok(())
+    }
+    fn settle(&mut self, millis: u64) {
+        // 保留发送锁，防止下一次投递过早覆盖载荷。
+        std::thread::sleep(Duration::from_millis(millis));
+    }
+    fn finish(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn input_change(&self) -> Option<&'static str> {
+        self.trigger_progress
+    }
+}
+impl WindowsDriver {
+    fn prepare_focus(&mut self) -> Result<()> {
         if self.target_handed_off {
             return self.ensure_target();
         }
-        self.check_preparation()?;
-        if self.checked_chat_send {
+        // 请求激活之后不能先走 capture：短暂空焦点会被误当成根窗口或目标切换。
+        if let Some(start) = self.activation.take() {
             // 企微先成为前台，稍后才恢复输入焦点；只等待本次激活，不强设历史焦点。
             let window = hwnd(self.target.hwnd);
-            let deadline = Instant::now() + Duration::from_millis(300);
+            let deadline = start + Duration::from_millis(300);
             let mut activated = false;
             loop {
                 let foreground = unsafe { GetForegroundWindow() };
-                if Instant::now() >= deadline {
-                    return self.ensure_target();
-                }
+                self.check_pending_activation()?;
                 if foreground == window {
                     activated = true;
                     let focus = self.input_focus()?;
                     if focus == hwnd(self.target.focus) {
+                        self.watch_focus();
                         return self.ensure_target();
                     }
                     if !focus.0.is_null() {
                         return Err("目标输入焦点已变化，操作已停止。".into());
                     }
                     // 仅容许恢复期间焦点为空；已有其他焦点、切窗、取消或新复制均停止。
-                    self.check_pending_activation()?;
-                } else if !activated && foreground == hwnd(self.owner) {
-                    self.check_preparation()?;
-                } else {
+                } else if activated
+                    || (!foreground.0.is_null() && self.source != Some(foreground.0 as i64))
+                {
                     return Err("目标焦点已变化，操作已停止，已执行内容不会重发。".into());
+                }
+                if Instant::now() >= deadline {
+                    return Err("目标焦点恢复超时，请重新点击企微消息输入框。".into());
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
+        }
+        self.check_preparation()?;
+        if self.chat || unsafe { GetForegroundWindow() } == hwnd(self.target.hwnd) {
+            return self.ensure_target();
         }
         unsafe {
             // 替换候选不能先恢复一个已经变化的焦点，再删除那个输入区的文字。
@@ -580,14 +798,11 @@ impl DeliveryDriver for WindowsDriver {
                 );
             }
         }
+        self.watch_focus();
         self.ensure_target()
     }
-    fn ensure_target(&mut self) -> Result<()> {
-        self.ensure_focus()?;
-        self.check_clipboard()
-    }
-    fn paste(&mut self, block: &Block, single_text_send: bool) -> Result<()> {
-        let checked_text = self.checked_chat_send && matches!(block, Block::Text { .. });
+    fn paste_block(&mut self, block: &Block) -> Result<()> {
+        let checked_text = self.check_text && matches!(block, Block::Text { .. });
         if checked_text {
             // 激活消息先于输入控件创建光标到达。仅等待同一输入位置，不强制恢复焦点。
             let deadline = Instant::now() + Duration::from_millis(200);
@@ -600,23 +815,18 @@ impl DeliveryDriver for WindowsDriver {
                 }
             }
         }
+        // 先等用户松开组合键，再触碰剪贴板。轮询只能核验，不能重复执行退格或粘贴。
+        wait_modifiers(|| self.ensure_target())?;
         self.write_block(block)?;
         let mut ime: Option<super::trigger_input::ImeSession> = None;
         let quick_text = self.preparation_window.is_some() && matches!(block, Block::Text { .. });
-        let confirm_paste = single_text_send
-            && quick_text
-            && self
-                .trigger_input
-                .as_ref()
-                .is_some_and(|input| input.search_punctuation)
-            && unsafe { super::dock_target::supports_keyboard_replacement(hwnd(self.target.hwnd)) };
         let focus = hwnd(self.target.focus);
         let mut before_paste = None;
-        let pasted = keys(VK_V, true, || {
+        let pasted = (|| -> Result<()> {
             self.ensure_target()?;
             if let Some(input) = self.trigger_input.take() {
                 let mut progress = None;
-                let result = input.remove(&mut progress, &mut ime, quick_text, |selected| {
+                let result = input.remove(&mut progress, &mut ime, checked_text, |selected| {
                     if let Some(expected) = selected {
                         self.verify_trigger_selection(expected, block)
                     } else {
@@ -626,16 +836,18 @@ impl DeliveryDriver for WindowsDriver {
                 self.trigger_progress = progress;
                 result?;
             }
-            if confirm_paste {
-                before_paste = unsafe { super::trigger_input::caret_position(focus).ok() };
-            } else if quick_text {
-                before_paste = ime.as_ref().and_then(|session| session.paste_caret());
+            if self.chat {
+                self.await_clipboard_reader()?;
             }
-            if checked_text {
-                self.pending_text_caret = Some(self.chat_caret()?);
-            }
-            self.ensure_target()
-        });
+            keys(VK_V, true, || {
+                self.ensure_target()?;
+                if checked_text {
+                    // 必须在触发文字清理完毕之后取基线，不能把退格造成的光标移动算作粘贴。
+                    before_paste = Some(self.chat_caret()?);
+                }
+                Ok(())
+            })
+        })();
         if pasted.is_ok() && self.trigger_progress.is_some() {
             self.trigger_progress = Some("本次快捷键清理与首块粘贴已提交");
         }
@@ -644,7 +856,7 @@ impl DeliveryDriver for WindowsDriver {
             session.restore(before_paste.filter(|_| pasted.is_ok()), || {
                 self.ensure_target()
             })
-        } else if confirm_paste && pasted.is_ok() {
+        } else if checked_text && pasted.is_ok() {
             super::trigger_input::wait_for_paste(focus, before_paste, || self.ensure_target())
         } else {
             Ok(None)
@@ -652,65 +864,33 @@ impl DeliveryDriver for WindowsDriver {
         match (pasted, restored) {
             (Err(error), Err(restore)) => Err(format!("{error}；{restore}")),
             (Err(error), Ok(_)) => Err(error),
-            (Ok(()), Err(error)) => Err(error),
-            (Ok(()), Ok(None)) if confirm_paste => {
-                Err("无法确认话术已粘贴，请检查企微输入框。".into())
-            }
-            (Ok(()), Ok(observed)) => {
-                self.verified_paste_at = (observed == Some(1)).then_some(paste_at);
+            (Ok(()), result) => {
+                // Ctrl+V 已提交，即使核验或输入法恢复失败也应由 execute 计入已执行块。
+                let confirmation = result.and_then(|observed| {
+                    if checked_text && observed.is_none() {
+                        return Err(if quick_text {
+                            "无法确认话术已粘贴，请检查企微输入框。"
+                        } else {
+                            "未能确认文字已粘贴，已停止，未提交本段发送键。"
+                        }
+                        .into());
+                    }
+                    // 迟到的 IME 模式恢复保留原兼容窗口，避免把切换时间全部折抵掉。
+                    self.verified_paste_at = observed
+                        .filter(|&n| !quick_text || n == 1)
+                        .map(|_| paste_at);
+                    Ok(())
+                });
+                if checked_text {
+                    if let Some(progress) = &self.progress {
+                        progress.timing(Phase::Paste, paste_at, confirmation.is_ok());
+                    }
+                }
+                self.pending_confirmation = Some(confirmation);
                 Ok(())
             }
         }
     }
-    fn confirm_paste(&mut self) -> Result<()> {
-        let Some(before) = self.pending_text_caret.take() else {
-            return Ok(());
-        };
-        let focus = hwnd(self.target.focus);
-        let observed =
-            super::trigger_input::wait_for_paste(focus, Some(before), || self.ensure_target())?;
-        if observed.is_none() {
-            return Err("未能确认文字已粘贴，已停止，未提交本段发送键。".into());
-        }
-        Ok(())
-    }
-    fn pause_after_text(&mut self, cancel: &AtomicBool) -> Result<()> {
-        // 仅在目标光标稳定且中文模式已核验恢复后，计入粘贴提交后的已用时间。
-        let elapsed = self
-            .verified_paste_at
-            .take()
-            .map_or(0, |t| t.elapsed().as_millis() as u64);
-        self.pause(120_u64.saturating_sub(elapsed), cancel)
-    }
-    fn send_key(&mut self, ctrl: bool) -> Result<()> {
-        keys(VK_RETURN, ctrl, || self.ensure_target())
-    }
-    fn pause(&mut self, millis: u64, cancel: &AtomicBool) -> Result<()> {
-        let end = Instant::now() + Duration::from_millis(millis);
-        while Instant::now() < end {
-            if cancel.load(Ordering::Acquire) {
-                return Err("检测到取消或新的键盘输入，操作已停止。".into());
-            }
-            self.ensure_target()?;
-            std::thread::sleep(
-                Duration::from_millis(20).min(end.saturating_duration_since(Instant::now())),
-            );
-        }
-        Ok(())
-    }
-    fn settle(&mut self, millis: u64) {
-        // 不再提交输入或改写剪贴板，只延后释放发送锁，防止下一次投递过早覆盖载荷。
-        std::thread::sleep(Duration::from_millis(millis));
-    }
-    fn finish(&mut self) -> Result<()> {
-        // 产品不恢复旧内容，也不清空最后写入或用户后来复制的内容。
-        Ok(())
-    }
-    fn input_change(&self) -> Option<&'static str> {
-        self.trigger_progress
-    }
-}
-impl WindowsDriver {
     fn check_pending_activation(&self) -> Result<()> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err("操作已取消，已执行的内容不会重发。".into());
@@ -725,16 +905,17 @@ impl WindowsDriver {
     }
 
     fn ensure_focus(&self) -> Result<()> {
-        if self.cancelled.load(Ordering::Acquire) {
-            return Err("操作已取消，已执行的内容不会重发。".into());
-        }
         self.valid()?;
         unsafe {
             if GetForegroundWindow() != hwnd(self.target.hwnd) {
                 return Err("目标焦点已变化，操作已停止，已执行内容不会重发。".into());
             }
         }
-        self.ensure_input_focus()
+        self.ensure_input_focus()?;
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err("操作已取消或检测到输入接管，已执行的内容不会重发。".into());
+        }
+        Ok(())
     }
 
     fn ensure_input_focus(&self) -> Result<()> {
@@ -782,23 +963,30 @@ pub(super) fn select_characters(
 ) -> Result<()> {
     modified_keys(key, Some(VK_SHIFT), count, check)
 }
-fn modified_keys(
-    key: VIRTUAL_KEY,
-    modifier: Option<VIRTUAL_KEY>,
-    count: usize,
-    mut check: impl FnMut() -> Result<()>,
-) -> Result<()> {
+fn wait_modifiers(mut check: impl FnMut() -> Result<()>) -> Result<()> {
     unsafe {
         let until = Instant::now() + Duration::from_millis(1500);
         while [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
             .iter()
             .any(|k| GetAsyncKeyState(k.0 as i32) < 0)
         {
+            check()?;
             if Instant::now() > until {
                 return Err("请松开 Ctrl、Alt、Shift 或 Win 键后重试。".into());
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(8));
         }
+    }
+    Ok(())
+}
+fn modified_keys(
+    key: VIRTUAL_KEY,
+    modifier: Option<VIRTUAL_KEY>,
+    count: usize,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<()> {
+    wait_modifiers(&mut check)?;
+    unsafe {
         // 等待修饰键松开期间也可能失焦，提交按键前必须再次核对目标与取消状态。
         check()?;
         let input = |key: VIRTUAL_KEY, up: bool| INPUT {
@@ -850,6 +1038,28 @@ fn modified_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_preflight_enforces_combined_dib_budget_and_cancellation() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/icons/icon.png");
+        let mut budget = IMAGE_BUDGET;
+        let stop = AtomicBool::new(false);
+        let formats = WindowsDriver::image_formats(path, &mut budget, &stop).unwrap();
+        let used = formats.iter().map(|(_, data)| data.len()).sum::<usize>();
+        assert_eq!(IMAGE_BUDGET - budget, used);
+        assert_eq!(
+            formats
+                .iter()
+                .map(|(format, _)| *format)
+                .collect::<Vec<_>>(),
+            [17, 8]
+        );
+        budget = used - 1;
+        assert!(WindowsDriver::image_formats(path, &mut budget, &stop).is_err());
+        budget = IMAGE_BUDGET;
+        stop.store(true, Ordering::Release);
+        assert!(WindowsDriver::image_formats(path, &mut budget, &stop).is_err());
+    }
 
     #[test]
     fn native_slash_copy_requires_exact_observed_count_and_known_single_characters() {

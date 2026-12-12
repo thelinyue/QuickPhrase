@@ -6,6 +6,7 @@ import { call, closeWindow, openWindow, useTeams } from './api';
 import { Button, IconButton, Icon, Titlebar, useEnterSubmit } from './ui';
 import { useNotices } from './notices';
 import { useDeliveryProgress } from './useDeliveryProgress';
+import { deliveryClick, useDeliveryButtons } from './useDeliveryButtons';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
 import { useCloseGuard, useEditorEscape } from './close';
 import { categoryLabel, type CommonPhrase, type DeliveryReport, type Library, type TargetContext } from './types';
@@ -30,7 +31,8 @@ export function CommonPhraseBar({ library, compact = false, busy, onDeliver, onE
 }) {
   const [selected, setSelected] = useState(''); const barRef = useRef<HTMLElement>(null);
   const openMenu = useCommonMenu(library, onError);
-  const send = (id: string, mode: 'insert' | 'send', triggerKey?: number) => { const key = library.libraryId ? `private:${library.libraryId}:common:${id}:${library.privateRevisions?.[`common:${id}`] || 0}` : id; if (triggerKey === undefined) onDeliver(key, mode); else onDeliver(key, mode, triggerKey); };
+  const deliveryKey = (id: string) => library.libraryId ? `private:${library.libraryId}:common:${id}:${library.privateRevisions?.[`common:${id}`] || 0}` : id;
+  const send = (id: string, mode: 'insert' | 'send', triggerKey?: number) => { const key = deliveryKey(id); if (triggerKey === undefined) onDeliver(key, mode); else onDeliver(key, mode, triggerKey); };
   const enterSubmit = useEnterSubmit();
   // 选中只属于当前短语栏；点击其他区域或移出焦点后恢复普通背景，避免残留黄色。
   useEffect(() => {
@@ -50,7 +52,8 @@ export function CommonPhraseBar({ library, compact = false, busy, onDeliver, onE
   return <section ref={barRef} className={`common-phrases${compact ? ' compact' : ''}`} style={{ maxHeight: compact ? Math.min(150, library.settings.dockCommonRows ? library.settings.dockCommonRows * 27 + 1 : 150) : library.settings.commonHeight || 144 }} aria-label="常用短语" tabIndex={-1} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget) || !e.relatedTarget?.closest('[data-common]')) setSelected(''); }} onContextMenu={e => run(() => popup(e))}>
     {compact && <IconButton className="common-dock-toggle" title="隐藏短语" aria-label="隐藏短语" disabled={busy || !onHide} onClick={onHide}><Icon name="eye" /></IconButton>}
     {compact && <Button variant="ghost" className="common-label" aria-label="常用短语菜单" title="常用短语菜单" onClick={e => run(() => popup(e))}>常用短语<span className="common-menu-arrow" /></Button>}
-    <div className="common-phrase-list" role="listbox" aria-label="常用短语列表">{library.commonPhrases.map(phrase => <Button variant="ghost" key={phrase.id} role="option" aria-selected={selected === phrase.id} data-common={phrase.id} title={phrase.text} disabled={busy}
+    <div className="common-phrase-list" role="listbox" aria-label="常用短语列表">{library.commonPhrases.map(phrase => <Button variant="ghost" key={phrase.id} role="option" aria-selected={selected === phrase.id} data-common={phrase.id} data-delivery-key={deliveryKey(phrase.id)} title={phrase.text} disabled={busy}
+      onMouseDown={e => { if (e.button === 0) e.preventDefault(); }}
       onClick={e => { setSelected(phrase.id); if (!busy && e.detail < 2) send(phrase.id, 'insert'); }} onContextMenu={e => run(() => popup(e, phrase))}
       onFocus={() => setSelected(phrase.id)} onKeyDown={e => {
         if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
@@ -95,6 +98,7 @@ export function CommonDockWindow({ library }: { library: Library }) {
   const notices = useNotices(); const setMessage = notices.error;
   const deliveryProgress = useDeliveryProgress('common-dock');
   const noticeScope = JSON.stringify([library.libraryId, teamStatus.server, teamStatus.user?.id, teamStatus.sessionEpoch]);
+  useDeliveryButtons(noticeScope);
   const noticeScopeRef = useRef(noticeScope); const previousNoticeScope = useRef(noticeScope); noticeScopeRef.current = noticeScope;
   useEffect(() => { if (previousNoticeScope.current !== noticeScope) { previousNoticeScope.current = noticeScope; notices.clear(); } }, [noticeScope]);
   const pendingDeliveries = usePendingDeliveryNotices(noticeScope, 'common-dock');
@@ -132,9 +136,10 @@ export function CommonDockWindow({ library }: { library: Library }) {
   async function deliver(id: string, mode: 'insert' | 'send', triggerKey?: number) {
     if (busyRef.current) return; busyRef.current = true; setBusy(true); const scope = noticeScopeRef.current;
     try {
-      const target = await call<TargetContext | null>('get_target');
+      const click = deliveryClick();
+      const target = click?.target ?? await call<TargetContext | null>('get_target');
       if (!target) throw new Error('请先聚焦目标输入区，再使用话术。');
-      const report = await call<DeliveryReport>('deliver_content', { id, kind: 'common', mode, target, ...(triggerKey ? { triggerKey } : {}) });
+      const report = await call<DeliveryReport>('deliver_content', { id, kind: 'common', mode, target, ...(click ? { ticket: click.ticket } : {}), ...(triggerKey ? { triggerKey } : {}) });
       if (scope !== noticeScopeRef.current) return;
       if (report.noticeStored) void pendingDeliveries.refresh();
       if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '请先检查目标，操作已中断');
@@ -154,7 +159,7 @@ export function CommonDockWindow({ library }: { library: Library }) {
       <div className="dock-notice-row" role="alert" title={activeNotice.message}><span className="dock-notice-mark" aria-hidden="true">!</span><span className="dock-notice-summary">{activeNotice.title || (noticeExpanded ? '提示详情' : activeNotice.message)}</span>{activeNotice.title && <span className="visually-hidden">{activeNotice.message}</span>}{pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0) > 1 && <small>{pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0)} 条</small>}<Button variant="ghost" type="button" aria-expanded={noticeExpanded} onClick={() => setNoticeExpanded(value => !value)}>{noticeExpanded ? '收起' : '查看'}</Button><IconButton type="button" aria-label="关闭提示" title="关闭提示" onClick={() => showPending ? void pendingDeliveries.dismiss(pendingDelivery!.id).catch(e => setMessage(String(e))) : showDeliveryProblem ? pendingDeliveries.dismissProblem() : notices.current && notices.dismiss(notices.current.id)}>×</IconButton></div>
       {noticeExpanded && <div className="dock-notice-detail">{activeNotice.message}</div>}
     </div>}
-    {!activeNotice && deliveryProgress.waiting && <div className="dock-notice dock-notice-progress" ref={noticeRef}><div className="dock-notice-row" role="status"><span className="dock-notice-summary">正在等待剪贴板释放…</span><Button variant="ghost" type="button" onClick={() => void call('cancel_delivery', { operationId: deliveryProgress.waiting!.operation }).catch(e => setMessage(String(e)))}>停止</Button></div></div>}
+    {!activeNotice && deliveryProgress.waiting && <div className="dock-notice dock-notice-progress" ref={noticeRef}><div className="dock-notice-row" role="status"><span className="dock-notice-summary">{deliveryProgress.summary}</span><Button variant="ghost" type="button" onClick={() => void call('cancel_delivery', { operationId: deliveryProgress.waiting!.operation }).catch(e => setMessage(String(e)))}>停止</Button></div></div>}
     <div className="dock-common-slot">
       {library.settings.dockCommon && <CommonPhraseBar library={library} compact busy={busy || hiding} onDeliver={(id, mode, triggerKey) => { void deliver(id, mode, triggerKey); }} onError={setMessage} onHide={() => void hideCommon()} />}
     </div>

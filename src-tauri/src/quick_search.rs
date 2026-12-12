@@ -740,7 +740,8 @@ pub fn poll(app: &tauri::AppHandle, native: &NativeState) {
                 let valid = if session.handed_off_at.is_some() {
                     foreground == session.anchor.target.hwnd
                 } else {
-                    foreground == session.window || (session.busy && foreground == session.anchor.target.hwnd)
+                    // 仅在主动交接期间允许 Win32 短暂无前台；实际 300ms 期限由投递驱动控制。
+                    foreground == session.window || (session.busy && session.operation.is_some() && (foreground == 0 || foreground == session.anchor.target.hwnd))
                 };
                 let mut pid = 0;
                 let mut gui = GUITHREADINFO {

@@ -326,7 +326,8 @@ impl TeamClient {
         request: wire::Subscribe,
     ) -> Result<wire::Subscription> {
         let ctx = self.member_context(epoch)?;
-        let _refresh = self.member_refresh.lock().await;
+        let mut refresh = self.member_refresh.lock().await;
+        *refresh = None;
         let subscription: wire::Subscription = self
             .member_request(
                 epoch,
@@ -342,7 +343,7 @@ impl TeamClient {
             snapshot: None,
         };
         self.accept_member(app, &ctx, follow)?;
-        drop(_refresh);
+        drop(refresh);
         self.member_wake.notify_one();
         if let Err(error) = self.refresh_member(app).await {
             log::warn!("成员话术设置已保存，内容稍后重试：{error}");
@@ -438,7 +439,24 @@ impl TeamClient {
         result
     }
     pub async fn refresh_member(&self, app: &tauri::AppHandle) -> Result<()> {
-        let _refresh = self.member_refresh.lock().await;
+        let queued = std::time::Instant::now();
+        let epoch = self.session_epoch();
+        let mut refresh = self.member_refresh.lock().await;
+        if epoch != self.session_epoch() {
+            return Err("账号已切换，旧请求已失效。".into());
+        }
+        if refresh.is_some_and(|(session, start)| session == epoch && start >= queued) {
+            return Ok(());
+        }
+        *refresh = None;
+        let start = std::time::Instant::now();
+        let result = self.refresh_member_locked(app).await;
+        if result.is_ok() {
+            *refresh = Some((epoch, start));
+        }
+        result
+    }
+    async fn refresh_member_locked(&self, app: &tauri::AppHandle) -> Result<()> {
         let active = self.active()?;
         self.initialize_member();
         if !active.authorization.capabilities.member_phrase_sync
@@ -664,7 +682,7 @@ impl TeamClient {
             Ok(view)
         })
     }
-    pub fn member_phrase(&self, key: &str, require_ready: bool) -> Result<local::Phrase> {
+    fn selected_member_phrase(&self, key: &str) -> Result<ClientPhrase> {
         let reference = wire::ContentRef::from_key(key).ok_or("成员话术引用无效。")?;
         let active = self.active()?;
         let ctx = self.member_context(active.epoch)?;
@@ -675,13 +693,15 @@ impl TeamClient {
             }
             let phrase = find_phrase(&member.cached.follow, &reference)
                 .ok_or("成员话术或分享范围已更新，请重新选择。")?;
-            let phrase =
-                self.local_member_phrase(&active, &member.cached.follow, phrase, &member.shortcuts);
-            if require_ready && !phrase.ready {
-                return Err("素材未缓存，请下载后重新触发。".into());
-            }
-            Ok(phrase.phrase)
+            Ok(self.local_member_phrase(&active, &member.cached.follow, phrase, &member.shortcuts))
         })
+    }
+    pub fn member_phrase(&self, key: &str, require_ready: bool) -> Result<local::Phrase> {
+        let phrase = self.selected_member_phrase(key)?;
+        if require_ready && !phrase.ready {
+            return Err("素材未缓存，请下载后重新触发。".into());
+        }
+        Ok(phrase.phrase)
     }
     /// 只接受当前授权版本的引用；保存期间持有账号锁，旧窗口不能把偏好写到另一个账号。
     pub fn save_member_shortcut(&self, epoch: u64, key: &str, shortcut: &str) -> Result<()> {
@@ -788,6 +808,7 @@ impl TeamClient {
         app: &tauri::AppHandle,
         key: &str,
         expected_epoch: Option<u64>,
+        progress: &crate::delivery_feedback::Progress,
     ) -> Result<local::Phrase> {
         let initial = self.active()?;
         if expected_epoch.is_some_and(|epoch| epoch != initial.epoch) {
@@ -801,11 +822,14 @@ impl TeamClient {
         if !active.offline {
             self.refresh_member(app).await?;
         }
-        self.member_phrase(key, false)?;
-        if self.member_phrase(key, true).is_err() {
+        let selected = self.selected_member_phrase(key)?;
+        let phrase = if selected.ready {
+            selected.phrase
+        } else {
+            progress.stage(crate::delivery_feedback::Phase::Download, 0, 0);
             self.prepare_member(app, vec![key.to_owned()], true).await?;
-        }
-        let phrase = self.member_phrase(key, true)?;
+            self.member_phrase(key, true)?
+        };
         let reference = wire::ContentRef::from_key(key).ok_or("成员话术引用无效。")?;
         let ctx = self.member_context(active.epoch)?;
         self.with_account(&ctx, || {

@@ -32,6 +32,7 @@ import { CategorySort, CommonDockWindow, CommonPhraseBar, CommonPhraseEditor, Co
 import { DeletionWindow, RecycleWindow } from './RecycleBin';
 import { useNotices } from './notices';
 import { useDeliveryProgress } from './useDeliveryProgress';
+import { deliveryClick, useDeliveryButtons } from './useDeliveryButtons';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
 import { categoryLabel, contentKey, searchHitKey, searchDeliveryKey, labelOf, type CompanyView, type Category, type DeliveryReport, type Library, type LinkedFile, type Phrase, type SearchHit, type TargetContext, type TeamView } from './types';
 
@@ -153,6 +154,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const deliveryProgress = useDeliveryProgress('main');
   const [sending, setSending] = useState<string | null>(null);
   const noticeScope = JSON.stringify([privateLibrary.libraryId, teamStatus.server, teamStatus.user?.id, teamStatus.sessionEpoch]);
+  useDeliveryButtons(noticeScope);
   const noticeScopeRef = useRef(noticeScope); const previousNoticeScope = useRef(noticeScope); noticeScopeRef.current = noticeScope;
   useEffect(() => { if (previousNoticeScope.current !== noticeScope) { previousNoticeScope.current = noticeScope; notices.clear(); } }, [noticeScope]);
   const pendingDeliveries = usePendingDeliveryNotices(noticeScope, 'main');
@@ -270,9 +272,10 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     const sendProblem = (message: string, warning: boolean) => notices.show(message, warning ? 'warning' : 'error', '请先检查目标');
     const visibleKey = kind === 'phrase' && !id.startsWith('team:') && !id.startsWith('private:') && !id.startsWith('member:') ? results.find(hit => hit.id === id)?.privateKey || (libraryRef.current.phrases.find(p => p.id === id) ? contentKey(libraryRef.current.phrases.find(p => p.id === id)!) : id) : id;
     try {
-      const target = await call<TargetContext | null>('get_target');
+      const click = deliveryClick();
+      const target = click?.target ?? await call<TargetContext | null>('get_target');
       if (!target) throw new Error('请先聚焦目标输入区，再返回闪语使用话术。');
-      const report = await call<DeliveryReport>('deliver_content', { id: visibleKey, kind, mode, target, ...(triggerKey ? { triggerKey } : {}) });
+      const report = await call<DeliveryReport>('deliver_content', { id: visibleKey, kind, mode, target, ...(click ? { ticket: click.ticket } : {}), ...(triggerKey ? { triggerKey } : {}) });
       if (scope !== noticeScopeRef.current) return;
       if (report.noticeStored) void pendingDeliveries.refresh();
       if (report.status === 'submitted') { notices.success(mode === 'send' ? `已提交 ${report.completedSegments} 段话术` : '已提交插入操作'); if (settings.exitSearch) clearSearch(); if (usage) await history.record(usage); }
@@ -541,8 +544,9 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   }
   const row = (p: Phrase | null, f: LinkedFile | null, index: number, isSearch = false, hit?: SearchHit) => {
     const id = (p?.id || f?.id)!;
-    return <PhraseRow key={hit ? searchHitKey(hit) : id} phrase={p || undefined} file={f || undefined} index={index} settings={settings} selected={isSearch ? index === searchIndex : f ? selectedFiles.includes(id) : selected === id} query={isSearch ? query : undefined} busy={busy || (isSearch && searchPending)}
-      onSelect={e => { if (f && !isSearch) selectFile(f, e); else setSelected(id); if (isSearch) setSearchIndex(index); }} onDeliver={(mode, triggerKey) => { if (isSearch && searchGuard.current.pending) return; void deliver(p ? hit ? searchDeliveryKey(hit) : contentKey(p) : id, f ? 'file' : 'phrase', mode, triggerKey, isSearch ? searchUsage() : undefined); }} onContext={e => { if (isSearch && searchPending) { e.preventDefault(); return; } p ? phraseMenu(p, e, isSearch) : fileMenu(f!, e, isSearch); }} />;
+    const deliveryKey = p ? hit ? searchDeliveryKey(hit) : contentKey(p) : id;
+    return <PhraseRow key={hit ? searchHitKey(hit) : id} deliveryKey={deliveryKey} phrase={p || undefined} file={f || undefined} index={index} settings={settings} selected={isSearch ? index === searchIndex : f ? selectedFiles.includes(id) : selected === id} query={isSearch ? query : undefined} busy={busy || (isSearch && searchPending)}
+      onSelect={e => { if (f && !isSearch) selectFile(f, e); else setSelected(id); if (isSearch) setSearchIndex(index); }} onDeliver={(mode, triggerKey) => { if (isSearch && searchGuard.current.pending) return; void deliver(deliveryKey, f ? 'file' : 'phrase', mode, triggerKey, isSearch ? searchUsage() : undefined); }} onContext={e => { if (isSearch && searchPending) { e.preventDefault(); return; } p ? phraseMenu(p, e, isSearch) : fileMenu(f!, e, isSearch); }} />;
   };
   let sequence = 0; const content: ReactNode[] = []; const visible: { id: string; kind: 'phrase' | 'file'; privateKey?: string }[] = [];
   const addRow = (p: Phrase | null, f: LinkedFile | null) => { visible.push({ id: (p?.id || f?.id)!, kind: p ? 'phrase' : 'file', privateKey: p ? contentKey(p) : undefined }); content.push(row(p, f, sequence++)); };
@@ -600,9 +604,9 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     </div>
     </div>
     <footer className="main-footer"><IconButton aria-label="主菜单" onClick={mainMenu}><Icon name="menu" /></IconButton><IconButton className="display-options-trigger" aria-label="显示选项" title="显示选项" aria-haspopup="menu" aria-expanded={displayOptionsOpen} onClick={displayOptions}><Icon name={settings.showCommon || settings.showSearch ? 'eye' : 'eye-off'} /></IconButton>
-      {showSending ? <div className="footer-notice" role="status"><span className="footer-notice-summary">{deliveryProgress.waiting ? '等待剪贴板释放' : '正在发送话术…'}</span></div> : activeNotice || showProgress ? <FooterNotice
+      {showSending ? <div className="footer-notice" role="status"><span className="footer-notice-summary">{deliveryProgress.summary || '正在发送话术…'}</span></div> : activeNotice || showProgress ? <FooterNotice
         key={showPending ? `pending-${pendingDelivery!.id}` : showDeliveryProblem ? 'delivery-problem' : showProgress ? `progress-${deliveryProgress.waiting!.operation}` : `notice-${notices.current!.id}`}
-        message={activeNotice?.message || '等待剪贴板释放'} title={activeNotice?.title} kind={activeNotice?.kind || 'progress'}
+        message={activeNotice?.message || deliveryProgress.summary} title={activeNotice?.title} kind={activeNotice?.kind || 'progress'}
         count={pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0)}
         dismiss={() => {
           if (showPending) void pendingDeliveries.dismiss(pendingDelivery!.id).catch(e => setMessage(String(e)));
@@ -610,7 +614,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
           else if (showProgress) deliveryProgress.dismissWaiting();
           else if (notices.current) notices.dismiss(notices.current.id);
         }} /> : <span className="footer-spacer" data-tauri-drag-region />}
-      {(busy || deliveryProgress.waiting) && <Button variant="ghost" className="stop-delivery" disabled={showSending && !nativeBusy && !deliveryProgress.waiting} onClick={() => run(() => deliveryProgress.waiting ? call('cancel_delivery', { operationId: deliveryProgress.waiting.operation }) : call('cancel_delivery'))}>停止</Button>}
+      {(busy || deliveryProgress.waiting) && <Button variant="ghost" className="stop-delivery" disabled={!deliveryProgress.operation} onClick={() => run(() => call('cancel_delivery', { operationId: deliveryProgress.operation }))}>停止</Button>}
       <UpdateBadge allowStartupPrompt={!busy && !dialog && !shortcutPhrase && !cloudTarget && !menu} /><IconButton aria-label="设置" title="设置" className="settings-button" onClick={() => run(() => openWindow('settings'))}><Icon name="settings" /></IconButton></footer>
     {menu && <div className={`context-menu${menu.primary ? ' category-context-menu' : ''}`} data-search-menu={menu.search} role="menu" tabIndex={-1} style={menu.bottom === undefined ? { left: menu.x, top: menu.y } : { left: menu.x, bottom: menu.bottom, maxHeight: Math.max(0, innerHeight - menu.bottom - 2) }} onKeyDown={e => {
       if (menu.categoryPage?.manage && (e.key === 'Escape' || e.key === 'ArrowLeft')) { e.preventDefault(); switchCategoryPage(false); return; }

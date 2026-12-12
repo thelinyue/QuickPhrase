@@ -122,7 +122,11 @@ try {
       await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill('测试话术');
       await quick.getByRole('option').waitFor();
       if (ignore) await control('ignore-next-paste');
-      await native(['-Action', 'key', '-Key', '13']);
+      // 实际交互桌面上可能有其他窗口抢焦点。只允许本轮隔离客户端的搜索窗口接收回车，
+      // 原生驱动会在提交按键前再次核对该窗口仍在前台。
+      const popup = await native(['-ProcessId', String(app.pid), '-Title', '搜索话术']);
+      assert.ok(popup.visible && popup.handle && popup.foreground === popup.handle, '测试搜索窗口已失焦，停止提交回车');
+      await native(['-Action', 'key', '-Handle', String(popup.handle), '-Key', '13']);
       await until(receipt, value => value.events.some(e => e.kind === (ignore ? 'paste-ignored' : 'send')));
       await until(async () => !quick.url().includes('#quick-search'));
       const value = await receipt();

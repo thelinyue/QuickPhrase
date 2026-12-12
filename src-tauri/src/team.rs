@@ -151,7 +151,7 @@ pub struct TeamClient {
     dir: PathBuf,
     client: Client,
     inner: Mutex<Inner>,
-    auth_refresh: AsyncMutex<()>,
+    auth_refresh: AsyncMutex<Option<(u64, std::time::Instant)>>,
     login_lock: AsyncMutex<()>,
     downloads: Semaphore,
     /// 云文件准备与上传共用两个名额，避免多选时预先复制整批素材；下载许可保持独立。
@@ -161,7 +161,9 @@ pub struct TeamClient {
     company_history: Arc<Mutex<HashMap<String, CompanyTransfer>>>,
     company_names: Mutex<company::CompanyNames>,
     member: Mutex<member::MemberState>,
-    member_refresh: AsyncMutex<()>,
+    member_refresh: AsyncMutex<Option<(u64, std::time::Instant)>>,
+    /// 自动预取最多占用两个下载名额中的一个，主动发送不必排在整批后台素材之后。
+    background_download: Semaphore,
     member_wake: tokio::sync::Notify,
 }
 pub fn normalize_server(value: &str) -> Result<String> {
@@ -373,6 +375,28 @@ impl TeamClient {
         .await
     }
     /// 本人素材和成员素材共用流式下载、大小核对、图片解码及两个下载名额。
+    /// 后台下载与用户请求仍共用总量限制和按素材去重的锁。预取最多占一席。
+    async fn download_slot(
+        &self,
+    ) -> Result<(
+        Option<tokio::sync::SemaphorePermit<'_>>,
+        tokio::sync::SemaphorePermit<'_>,
+    )> {
+        let background = if crate::material_cache::prefetching() {
+            Some(
+                self.background_download
+                    .acquire()
+                    .await
+                    .map_err(|_| "后台缓存已停止。")?,
+            )
+        } else {
+            None
+        };
+        Ok((
+            background,
+            self.downloads.acquire().await.map_err(|_| "下载已停止。")?,
+        ))
+    }
     async fn account_download_route(
         &self,
         ctx: &AccountContext,
@@ -383,7 +407,7 @@ impl TeamClient {
     ) -> Result<tempfile::NamedTempFile> {
         let mut diagnostic =
             crate::diagnostics::NetworkSpan::new(crate::diagnostics::NetworkOperation::Download);
-        let _permit = tokio::select! {_=ctx.cancel.cancelled()=>return Err("旧下载已取消。".into()),p=self.downloads.acquire()=>p.map_err(|_|"下载已停止。".to_owned())?};
+        let _permit = tokio::select! {_=ctx.cancel.cancelled()=>return Err("旧下载已取消。".into()),p=self.download_slot()=>p?};
         let active = self.active()?;
         self.with_account(ctx, || Ok(()))?;
         let response = self.response(&active, Method::GET, route, None).await?;
@@ -437,7 +461,7 @@ impl TeamClient {
             dir,
             client,
             inner: Mutex::new(Inner::default()),
-            auth_refresh: AsyncMutex::new(()),
+            auth_refresh: AsyncMutex::new(None),
             login_lock: AsyncMutex::new(()),
             downloads: Semaphore::new(2),
             uploads: Semaphore::new(2),
@@ -446,7 +470,8 @@ impl TeamClient {
             company_names: Mutex::new(company::CompanyNames::default()),
             download_locks: Mutex::new(HashMap::new()),
             member: Mutex::new(member::MemberState::default()),
-            member_refresh: AsyncMutex::new(()),
+            member_refresh: AsyncMutex::new(None),
+            background_download: Semaphore::new(1),
             member_wake: tokio::sync::Notify::new(),
         });
         if let Err(error) = this.clean_uncommitted_uploads() {
@@ -783,6 +808,7 @@ impl TeamClient {
         save_json(&self.dir.join("connection.json"), &connection)?;
         {
             let mut inner = self.inner.lock().unwrap();
+            crate::native::delivery_click::invalidate();
             inner.epoch += 1;
             inner.active = Some(Active {
                 connection,
@@ -806,6 +832,10 @@ impl TeamClient {
     fn clear_session(&self, app: &tauri::AppHandle) -> Result<()> {
         let active = {
             let mut inner = self.inner.lock().unwrap();
+            crate::native::delivery_click::invalidate();
+            if let Some(state) = app.try_state::<AppState>() {
+                state.delivery.cancelled.store(true, Ordering::Release);
+            }
             inner.epoch += 1;
             let active = inner.active.take();
             for slot in inner.slots.values() {
@@ -885,7 +915,25 @@ impl TeamClient {
         }
     }
     pub async fn refresh_authorization(self: &Arc<Self>, app: &tauri::AppHandle) -> Result<()> {
-        let _refresh = self.auth_refresh.lock().await;
+        let queued = std::time::Instant::now();
+        let epoch = self.session_epoch();
+        let mut refresh = self.auth_refresh.lock().await;
+        if self.session_epoch() != epoch {
+            return Err("账号已切换，旧请求已失效。".into());
+        }
+        // 仅复用排队后才发出的成功查询。已经发出的查询不能证明后来收到的撤权通知已生效。
+        if refresh.is_some_and(|(session, start)| session == epoch && start >= queued) {
+            return Ok(());
+        }
+        *refresh = None;
+        let start = std::time::Instant::now();
+        let result = self.refresh_authorization_locked(app).await;
+        if result.is_ok() {
+            *refresh = Some((epoch, start));
+        }
+        result
+    }
+    async fn refresh_authorization_locked(self: &Arc<Self>, app: &tauri::AppHandle) -> Result<()> {
         let active = self.active()?;
         let authorization = self
             .request::<wire::Authorization>(&active, Method::GET, "me", None)
@@ -1439,19 +1487,35 @@ impl TeamClient {
             offline: inner.active.as_ref().unwrap().offline,
         })
     }
-    pub fn phrase(&self, key: &str, require_ready: bool) -> Result<local::Phrase> {
+    fn selected_phrase(&self, key: &str) -> Result<ClientPhrase> {
         let reference = wire::ContentRef::from_key(key).ok_or("共享话术引用无效。")?;
-        let view = self.view(&reference.team_id)?;
-        let phrase = view
+        let ctx = self.context(&reference.team_id)?;
+        let inner = self.inner.lock().unwrap();
+        if !Self::valid(&inner, &ctx) {
+            return Err("共享话术授权已变化。".into());
+        }
+        let snapshot = inner.slots[&ctx.team]
+            .snapshot
+            .as_ref()
+            .ok_or("正在加载共享话术，请稍后重试。")?;
+        if snapshot.lifecycle_version != ctx.lifecycle_version {
+            return Err("共享话术状态已变化，正在重新加载。".into());
+        }
+        // 只解析这一条的文件路径，不对整个共享库执行素材检查与排序。
+        let phrase = snapshot
             .phrases
-            .into_iter()
-            .find(|p| p.content_ref.id == reference.id)
+            .iter()
+            .find(|p| p.id == reference.id)
             .ok_or("话术已删除或授权已移除。")?;
-        if phrase.content_ref.revision != reference.revision
-            || phrase.content_ref.lifecycle_version != reference.lifecycle_version
+        if phrase.revision != reference.revision
+            || ctx.lifecycle_version != reference.lifecycle_version
         {
             return Err("屏幕上的话术版本已变化，请刷新后重新触发。".into());
         }
+        Ok(self.local_phrase(&ctx, phrase))
+    }
+    pub fn phrase(&self, key: &str, require_ready: bool) -> Result<local::Phrase> {
+        let phrase = self.selected_phrase(key)?;
         if require_ready && !phrase.ready {
             return Err("整条话术的素材尚未就绪，请先下载，完成后重新点击投递。".into());
         }
@@ -1532,7 +1596,7 @@ impl TeamClient {
             }
             inner.slots[&ctx.team].cancel.clone()
         };
-        let _permit = tokio::select! {_=cancellation.cancelled()=>return Err("下载已取消。".into()),p=self.downloads.acquire()=>p.map_err(|_|"下载任务已关闭。")?};
+        let _permit = tokio::select! {_=cancellation.cancelled()=>return Err("下载已取消。".into()),p=self.download_slot()=>p?};
         let response = self
             .response(
                 &ctx.active,
@@ -1669,7 +1733,10 @@ impl TeamClient {
                 let ctx = ctx.clone();
                 let app = app.clone();
                 async move {
-                    let _ = this.download(&app, &ctx, &id, &name, true).await;
+                    let _ = crate::material_cache::background(
+                        this.download(&app, &ctx, &id, &name, true),
+                    )
+                    .await;
                 }
             }))
             .buffer_unordered(2)
@@ -1721,7 +1788,8 @@ impl TeamClient {
     }
     /// 退出/删除共享话术成功即撤下本地授权。先等待此前授权刷新结束，防止其旧结果重新加回已退出组。
     pub async fn forget_team(&self, app: &tauri::AppHandle, team: &str, epoch: u64) -> Result<()> {
-        let _refresh = self.auth_refresh.lock().await;
+        let mut refresh = self.auth_refresh.lock().await;
+        *refresh = None;
         let mut inner = self.inner.lock().unwrap();
         if !inner.active.as_ref().is_some_and(|a| a.epoch == epoch) {
             return Err("账号已切换，旧退出结果已失效。".into());
@@ -2215,6 +2283,7 @@ impl TeamClient {
         self: &Arc<Self>,
         app: &tauri::AppHandle,
         key: &str,
+        progress: &crate::delivery_feedback::Progress,
     ) -> Result<local::Phrase> {
         let reference = wire::ContentRef::from_key(key).ok_or("共享话术引用无效。")?;
         let active = self.active()?;
@@ -2242,12 +2311,14 @@ impl TeamClient {
                 return Err("话术已更新，请刷新后重新触发。".into());
             }
         }
-        self.phrase(key, false)?;
-        if self.phrase(key, true).is_err() {
+        let selected = self.selected_phrase(key)?;
+        let phrase = if selected.ready {
+            selected.phrase
+        } else {
+            progress.stage(crate::delivery_feedback::Phase::Download, 0, 0);
             self.prepare(app, key).await?;
-        }
-        // 下载可能跨越内容或授权更新；使用重新核验后的路径，不投递下载前的空路径快照。
-        let phrase = self.phrase(key, true)?;
+            self.phrase(key, true)?
+        };
         self.begin_delivery(&ctx, &reference)?;
         Ok(phrase)
     }
@@ -2687,6 +2758,21 @@ impl TeamClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn background_assets_leave_a_slot_for_delivery() {
+        let (_dir, client, _ctx) = setup();
+        let _first = crate::material_cache::background(client.download_slot())
+            .await
+            .unwrap();
+        let mut next = Box::pin(crate::material_cache::background(client.download_slot()));
+        assert!(futures_util::poll!(&mut next).is_pending());
+        let active = client.download_slot();
+        tokio::pin!(active);
+        assert!(matches!(
+            futures_util::poll!(active),
+            std::task::Poll::Ready(Ok(_))
+        ));
+    }
     pub(super) fn setup() -> (tempfile::TempDir, Arc<TeamClient>, Context) {
         let dir = tempfile::tempdir().unwrap();
         let client = TeamClient::new(dir.path()).unwrap();
