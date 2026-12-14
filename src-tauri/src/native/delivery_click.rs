@@ -55,7 +55,7 @@ thread_local! { static GESTURE: RefCell<Gesture> = RefCell::default(); }
 unsafe fn hit(state: &NativeState, point: &mut POINT) -> Option<Button> {
     let windows = state.windows.get()?;
     let root = GetAncestor(WindowFromPoint(*point), GA_ROOT);
-    let panel = [windows.0, windows.1]
+    let panel = [windows.0, windows.1.load(Ordering::Acquire)]
         .iter()
         .position(|&w| platform::hwnd(w) == root)?;
     let mut client = RECT::default();

@@ -17,7 +17,7 @@ export function PhraseRow({ deliveryKey, searchSendOnly = false, phrase, file, i
   const terms = query?.trim().toLowerCase().split(/\s+/).filter(Boolean) || [];
   const matchedFiles = phrase?.segments.flatMap(s => s.blocks).filter(b => b.kind === 'file' && terms.some(t => b.name.toLowerCase().includes(t))).map(b => b.kind === 'file' ? b.name : '').join(' · ') || '';
   // 旧版以橙色写入默认色；保留原记录，渲染时让旧默认色和新空值共同跟随全局设置。
-  return <div className={`content-row${file ? ' file-row' : ''}${selected ? ' selected' : ''}`} role="option" aria-selected={selected} tabIndex={0} data-row={file?.id || phrase?.id} {...hover}
+  return <div className={`content-row${file ? ' file-row' : ''}${selected ? ' selected' : ''}`} role="option" aria-selected={selected} tabIndex={0} data-row={file?.id || phrase?.id} data-row-index={index} {...hover}
     onClick={onSelect} onContextMenu={onContext}
     onDoubleClick={e => { if (!searchSendOnly && !(e.target as HTMLElement).closest('.row-send') && !busy && !(file && (e.ctrlKey || e.shiftKey || e.metaKey))) onDeliver(file ? 'insert' : settings.phraseDoubleClick || 'insert'); }}
     onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && !(e.target as HTMLElement).closest('.row-send')) { e.preventDefault(); if (!busy && enterSubmit()) onDeliver(searchSendOnly ? 'send' : 'insert', 13); } }}>

@@ -1,3 +1,4 @@
+import { sessionClosed } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -19,7 +20,7 @@ const events = path.join(root,'events.json'), controls = path.join(root,'control
 const results = [], receipts = [];
 const filter = process.argv.find(arg=>arg.startsWith('--filter='))?.slice(9);
 const keyboard = process.argv.includes('--keyboard');
-let host, otherHost, app, browser, page, candidates, settingsPage, dockPage, context, hostInfo, main, candidateHandle;
+let host, otherHost, app, browser, page, settingsPage, dockPage, context, hostInfo, main, candidateHandle;
 let expectedClipboard = '快捷键验收剪贴板';
 const read = async filename => { for(let i=0;i<150;i++) {try{return JSON.parse(await fs.readFile(filename,'utf8'));}catch{await delay(30);}} throw Error(`无法读取宿主记录：${filename}`); };
 const receipt = () => read(events);
@@ -90,9 +91,23 @@ try {
   const clientVersion=await invoke('plugin:app|version');assert.equal(clientVersion,JSON.parse(await fs.readFile(path.join(repo,'package.json'),'utf8')).version);
   await poll(async()=>{try{await settings({dock:false,searchHotkey:'8',quickSearchHotkey:'',windowHotkey:'9',commonHotkey:'0',sequenceHotkeys:false,globalPhraseHotkeys:true,showCommon:true});return true;}catch(error){if(String(error).includes('服务尚未启动'))return false;throw error;}},'Windows监听服务');await showMain();
   main=(await native(['-ProcessId',String(app.pid),'-Title','闪语'])).handle;
-  candidates=context.pages().find(p=>p.url().includes('#shortcut-candidates'));await candidates.locator('.shortcut-candidates-window').waitFor();
-  dockPage=context.pages().find(p=>p.url().includes('#common-dock'));
-  for(const window of [page,dockPage])await window.evaluate(()=>{window.__shortcutQaKeys=[];for(const name of ['keydown','keyup'])document.addEventListener(name,e=>{window.__shortcutQaKeys.push({type:name,key:e.key,code:e.code,repeat:e.repeat,composing:e.isComposing,prevented:e.defaultPrevented,target:e.target.dataset.common||e.target.className});if(window.__shortcutQaKeys.length>50)window.__shortcutQaKeys.shift();});});
+  assert.ok(!context.pages().some(p=>p.url().includes('#shortcut-candidates')));
+  const observeKeys = window => window.evaluate(()=>{
+    window.__shortcutQaKeys=[];
+    for(const name of ['keydown','keyup']) document.addEventListener(name,e=>{
+      window.__shortcutQaKeys.push({type:name,key:e.key,code:e.code,repeat:e.repeat,composing:e.isComposing,prevented:e.defaultPrevented,target:e.target.dataset.common||e.target.className});
+      if(window.__shortcutQaKeys.length>50)window.__shortcutQaKeys.shift();
+    });
+  });
+  await observeKeys(page);
+  const waitDock = async () => {
+    await focusHost();
+    await poll(()=>dockPage=context.pages().find(p=>p.url().includes('#common-dock')),'按需创建底栏');
+    await dockPage.locator('.common-dock').waitFor();
+    await observeKeys(dockPage);
+  };
+  const candidateShot = name => native(['-Handle',String(candidateHandle),'-Screenshot',path.join(evidence,name)]);
+  const measureCandidate = w => ({width:w.clientRect.right*96/w.dpi,height:w.clientRect.bottom*96/w.dpi});
   candidateHandle=(await native(['-ProcessId',String(app.pid),'-Title','快捷键候选 · 闪语'])).handle;
   // 隔离验收显式准备分类，不依赖产品自动初始化。
   const phraseRoot = await invoke('save_category', { category: { id: '', name: '常用', kind: 'phrase', parentId: null, position: 0, background: '' } });
@@ -445,7 +460,7 @@ try {
       await key(113);await delay(200);assert.equal(context.pages().some(p=>p.url().includes('#quick-search')),false,'旧绑定不再呼出');
       await key(114);await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'设置保持打开时新绑定立即呼出');
       await key(27);await poll(async()=>!context.pages().some(p=>p.url().includes('#quick-search')),'取消后保留设置页');
-      assert.equal(settingsPage.isClosed(),false);
+      assert.equal(sessionClosed(settingsPage),false);
       const settingHandle=(await native(['-ProcessId',String(app.pid),'-Title','设置 · 闪语'])).handle;
       // 默认聚焦动作会点击左侧首个栏目；此处点标题栏，只恢复前台而不改变当前页。
       await native(['-Action','focus','-Handle',String(settingHandle),'-X','200','-Y','20']);
@@ -466,8 +481,8 @@ try {
       assert.equal(heading.centers.length,2);assert.ok(heading.centers.every(y=>Math.abs(y-heading.title)<2),'最小窗口下序号开关保持同行');
       await settingsPage.screenshot({path:path.join(evidence,'quick-search-key-settings-compact.png')});
 
-      await settingsPage.getByRole('button',{name:'关闭窗口',exact:true}).click();await poll(async()=>settingsPage.isClosed(),'录入后关闭设置');
-    } finally {if(settingsPage&&!settingsPage.isClosed())await settingsPage.getByRole('button',{name:'关闭窗口',exact:true}).click();await settings({searchHotkey:'8',quickSearchHotkey:''});}
+      await settingsPage.getByRole('button',{name:'关闭窗口',exact:true}).click();await poll(async()=>sessionClosed(settingsPage),'录入后关闭设置');
+    } finally {if(settingsPage&&!sessionClosed(settingsPage))await settingsPage.getByRole('button',{name:'关闭窗口',exact:true}).click();await settings({searchHotkey:'8',quickSearchHotkey:''});}
   });
 
   await test('快捷搜索：重复IPC及剪贴板等待中关闭或改变输入焦点均不发送',async()=>{
@@ -599,7 +614,7 @@ try {
       await focusHost();await control('reset',{draft:'设置中：'});await chord();await key(49,['-Ctrl']);await delay(180);
       assert.equal((await receipt()).draft,'设置中：qw');await noCandidate();
       await settingsPage.getByRole('button',{name:'关闭窗口',exact:true}).click();
-      await poll(async()=>!context.pages().includes(settingsPage),'设置关闭');
+      await poll(async()=>sessionClosed(settingsPage),'设置关闭');
     };
     await edit({sequenceHotkeys:false,sequenceDirectSend:false,customHotkeys:false,globalPhraseHotkeys:false});
     await prepare();await chord();await key(49,['-Ctrl']);await delay(180);await noCandidate();await submitted('已有草稿：qw');await record('两个开启开关均关闭时不触发');
@@ -633,7 +648,7 @@ try {
     for(const name of ['开启序号快捷键','直接发送','开启自定义快捷键','全局生效'])await settingsPage.getByRole('checkbox',{name,exact:true}).check();
     await settingsPage.waitForFunction(()=>window.__delayedSettings);
     await settingsPage.getByRole('button',{name:'关闭窗口',exact:true}).click();
-    await poll(async()=>!context.pages().includes(settingsPage),'保存后关闭设置');await delay(900);
+    await poll(async()=>sessionClosed(settingsPage),'保存后关闭设置');await delay(900);
     const saved=(await invoke('get_library')).settings;for(const field of fields)assert.equal(saved[field],true,`${field}不能因关闭窗口而丢失`);
     await settings({customHotkeys:true,sequenceHotkeys:false,sequenceDirectSend:false,globalPhraseHotkeys:true});
   });
@@ -643,31 +658,21 @@ try {
     await poll(async()=>(await native(['-Handle',String(candidateHandle)])).visible,'候选窗口显示');
     const actual=await native(['-Handle',String(candidateHandle)]);assert.equal(actual.foreground,hostInfo.hwnd);assert.equal(actual.visible,true);assert.equal(actual.toolWindow,true);assert.equal(actual.appWindow,false);assert.equal(actual.noActivate,true);
     assert.ok(actual.rect.left>=actual.workArea.left&&actual.rect.top>=actual.workArea.top&&actual.rect.right<=actual.workArea.right&&actual.rect.bottom<=actual.workArea.bottom,'候选完整限制在屏幕工作区内');
-    // 读取实际原生矩形与WebView视口，防止前端行高更新后原生窗口仍沿用旧高度。
+    // 检查真实 Win32 客户区的逻辑尺寸和多行滚动边界。
     for (const count of [12, 1]) {
       if(count===1)await opened(()=>key(122,['-Ctrl','-Shift']));
-      const geometry=await native(['-Handle',String(candidateHandle)]), scale=await invoke('plugin:window|scale_factor',{},candidates);
-      const viewport=await candidates.evaluate(()=>({width:innerWidth,height:innerHeight,row:document.querySelector('[data-candidate]').getBoundingClientRect().height,scroll:document.querySelector('.shortcut-candidates-list').scrollWidth,client:document.querySelector('.shortcut-candidates-list').clientWidth}));
-      assert.ok(viewport.width>=240&&viewport.width<=360);assert.ok(viewport.height<=420&&viewport.row>=32);assert.equal(viewport.scroll,viewport.client);
-      assert.ok(geometry.rect.right-geometry.rect.left<=Math.round(360*scale));assert.ok(geometry.rect.bottom-geometry.rect.top<=Math.round(420*scale));
-      if(count===1) {
-        const headerFits=await candidates.evaluate(()=>{
-          const header=document.querySelector('header'),label=header.querySelector('strong'),close=header.querySelector('button'),text=label.textContent;
-          try {label.textContent='Ctrl+Alt+Shift+Win+Y+C';const h=header.getBoundingClientRect(),b=close.getBoundingClientRect();return b.right<=h.right&&label.scrollWidth>label.clientWidth;}
-          finally {label.textContent=text;}
-        });
-        assert.equal(headerFits,true,'长快捷键省略且取消按钮保持可见');
-        assert.equal(await candidates.evaluate(()=>[...document.querySelectorAll('footer > span')].every(hint=>hint.getBoundingClientRect().height<=21)&&document.querySelectorAll('footer > span').length===4),true,'快捷键提示按完整操作分组换行');
-      }
-
+      const geometry=await native(['-Handle',String(candidateHandle)]), scale=geometry.dpi/96;
+      const viewport=measureCandidate(geometry);
+      assert.ok(viewport.width>=239 && viewport.width<=361);
+      assert.ok(viewport.height<=421 && viewport.height>=99);
+      if(count===1)assert.ok(viewport.height<160);
       receipts.push({name:'实际候选窗口尺寸',count,scale,rect:geometry.rect,...viewport});
       const active=await invoke('get_shortcut_candidates');
       await invoke('resize_shortcut_candidates',{sessionId:'expired',layoutKey:active.layoutKey,width:1,height:1});
       await invoke('resize_shortcut_candidates',{sessionId:active.sessionId,layoutKey:'expired',width:1,height:1});
       assert.deepEqual((await native(['-Handle',String(candidateHandle)])).rect,geometry.rect,'迟到测量不能改变当前候选尺寸');
 
-      assert.equal((await receipt()).draft,'已有草稿：qw');await candidates.screenshot({path:path.join(evidence,count===12?'candidates-native.png':'candidate-single-native.png')});
-      if(count===12)await captureScales(candidates,'candidates',viewport.width,viewport.height);
+      assert.equal((await receipt()).draft,'已有草稿：qw');await candidateShot(count===12?'candidates-native.png':'candidate-single-native.png');
       await key(27);await noCandidate();await record('Esc取消保留草稿');
     }
   });
@@ -787,7 +792,7 @@ try {
     await showMain();await page.getByRole('button',{name:'设置',exact:true}).click();await poll(async()=>context.pages().some(p=>p.url().includes('#settings')),'设置窗口');settingsPage=context.pages().find(p=>p.url().includes('#settings'));await settingsPage.locator('.settings-window').waitFor();
     await control('reset',{draft:'设置开启：'});await focusHost();await key(49,['-Ctrl']);await delay(180);await submitted('设置开启：');
     await settingsPage.getByRole('button',{name:'快捷键',exact:true}).click();await settingsPage.screenshot({path:path.join(evidence,'settings-native.png')});await captureScales(settingsPage,'settings',594,620);
-    await settingsPage.getByRole('button',{name:'关闭窗口',exact:true}).click();await poll(async()=>!context.pages().includes(settingsPage),'设置关闭');await focusHost();await key(49,['-Ctrl']);await submitted('设置开启：正文1');await record('设置关闭后序号生效');
+    await settingsPage.getByRole('button',{name:'关闭窗口',exact:true}).click();await poll(async()=>sessionClosed(settingsPage),'设置关闭');await focusHost();await key(49,['-Ctrl']);await submitted('设置开启：正文1');await record('设置关闭后序号生效');
     await settings({customHotkeys:true,sequenceHotkeys:false});
   });
   await test('Alt搜索／侧栏与常用短语导航经过真实监听，短语Enter直接发送',async()=>{
@@ -799,7 +804,7 @@ try {
     await control('reset',{draft:'列表：'});await key(40);await key(40);await key(13);await submitted('列表：正文2');await record('列表上下选择Enter插入');
     const commonId=await invoke('save_common_phrase',{phrase:{id:'',text:'谢谢',position:0}});
     const nextCommon=await invoke('save_common_phrase',{phrase:{id:'',text:'收到',position:0}});await delay(150);
-    await focusHost();await key(48,['-Alt']);await poll(async()=>dockPage.locator(`[data-common="${commonId}"]`).evaluate(e=>e===document.activeElement),'Alt底部短语聚焦');
+    await waitDock();await key(48,['-Alt']);await poll(async()=>dockPage.locator(`[data-common="${commonId}"]`).evaluate(e=>e===document.activeElement),'Alt底部短语聚焦');
     await key(39);assert.equal(await dockPage.locator(`[data-common="${nextCommon}"]`).evaluate(e=>e===document.activeElement),true);await key(37);
     await control('reset',{draft:'底部短语：'});await key(13,[],['-Repeats','5']);await submitted('',1);assert.equal((await receipt()).events.find(e=>e.kind==='send').value.text,'底部短语：谢谢');await record('底部短语Enter直接发送');
     await control('reset',{draft:'主栏短语：'});await showMain();await key(48,['-Alt']);await poll(async()=>page.locator(`[data-common="${commonId}"]`).evaluate(e=>e===document.activeElement),'Alt主窗口短语聚焦');
@@ -809,6 +814,7 @@ try {
   await test('点击常用短语后立即回车只发送一次且不误报中断',async()=>{
     await settings({dock:false,dockCommon:true});
     const commonId=await invoke('save_common_phrase',{phrase:{id:'',text:'好的',position:0}});
+    await waitDock();
     for(const [label,window] of [['底栏',dockPage],['主窗口',page]]) {
       await prepare(`${label}草稿：`);
       if(window===page)await showMain();
@@ -831,28 +837,16 @@ try {
     await key(49,['-Ctrl']);await poll(async()=>(await read(otherEvents)).draft==='范围：qwqw正文1','全局序号在其他窗口生效');receipts.push({name:'全局序号在其他窗口插入',...await read(otherEvents)});
     await focusHost();await control('reset',{draft:'未完成：'});await key(81);await native(['-Action','focus','-Handle',String(other.hwnd)]);await control('focus',{},otherControls);await delay(1200);assert.equal((await receipt()).draft,'未完成：q');assert.equal((await read(otherEvents)).draft,'范围：qwqw正文1');await record('未完成序列切窗取消');
   });
-  await test('候选跨屏重测期间视口缩小仍完整显示数量关闭按钮和底部提示',async()=>{
+  await test('候选长标题下原生关闭按钮保持可用',async()=>{
     const id=await savePhrase('跨屏长标题'.repeat(15),'Ctrl+Shift+F10');
-    const session=await context.newCDPSession(candidates);
     try {
       await prepare();await opened(()=>key(121,['-Ctrl','-Shift']));
-      await poll(async()=>await candidates.evaluate(()=>innerWidth>=350),'跨屏前宽候选');
-      // 模拟 DPI 通知与原生重测间的窄视口，不把浏览器模拟结果当成系统双屏验收。
-      await session.send('Emulation.setDeviceMetricsOverride',{width:240,height:420,deviceScaleFactor:1.5,mobile:false});await delay(180);
-      const actual=await candidates.evaluate(()=>{
-        const root=document.querySelector('section'),close=root.querySelector('header button'),count=root.querySelector('header span');
-        const fits=element=>{const r=element.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;};
-        const fixed={root:fits(root),close:fits(close),count:fits(count),hints:[...root.querySelectorAll('footer span')].every(fits),overflow:document.documentElement.scrollWidth>innerWidth};
-        // 同一真实 WebView 中去掉本次约束应重现旧布局的右侧裁切。
-        root.style.maxWidth='none';const previousClipped=!fits(close);root.style.removeProperty('max-width');
-        return {...fixed,previousClipped};
-      });
-      assert.deepEqual(actual,{root:true,close:true,count:true,hints:true,overflow:false,previousClipped:true});
-      receipts.push({name:'候选跨屏过渡视口模拟',...actual});
-      // WebView2 的虚拟视口截图可能重复拼接原生表面；恢复真实视口后才保留视觉证据。
-      await session.send('Emulation.clearDeviceMetricsOverride');await delay(180);
-      await native(['-Handle',String(candidateHandle),'-Screenshot',path.join(evidence,'candidate-dpi-restored.png')]);
-    } finally {await session.send('Emulation.clearDeviceMetricsOverride');await session.detach();await key(27);await noCandidate();await invoke('delete_item',{id,kind:'phrase',recycle:false});}
+      const w=await native(['-Handle',String(candidateHandle)]);
+      assert.ok(w.visible && measureCandidate(w).width<=361);
+      await candidateShot('candidate-long-title.png');
+      await native(['-Action','click','-Handle',String(candidateHandle),'-X',String(w.clientRect.right-Math.round(16*w.dpi/96)),'-Y',String(Math.round(15*w.dpi/96))]);
+      await noCandidate();
+    } finally {await key(27);await invoke('delete_item',{id,kind:'phrase',recycle:false});}
   });
   const dpiName='候选跨屏实际系统DPI往返后内容与客户区一致';
   if(!filter||dpiName.includes(filter)) {
@@ -865,11 +859,11 @@ try {
           await native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(monitor.work.left+80),'-Y',String(monitor.work.top+120),'-Width','600','-Height','450']);
           await poll(async()=>{
             const actual=await native(['-Handle',String(candidateHandle)]),payload=await invoke('get_shortcut_candidates');
-            const view=await candidates.evaluate(()=>({width:innerWidth,height:innerHeight,root:document.querySelector('section').getBoundingClientRect().width,close:document.querySelector('header button').getBoundingClientRect().right,footer:document.querySelector('footer').getBoundingClientRect().bottom,dpr:devicePixelRatio}));
-            if(!actual.visible||actual.workArea.left!==monitor.work.left||Math.abs(view.dpr-actual.dpi/96)>.01||Math.abs(actual.clientRect.right-view.width*actual.dpi/96)>1||view.root>view.width+.5||view.close>view.width+.5||view.footer>view.height+.5)return false;
+            const view=measureCandidate(actual);
+            if(!actual.visible||actual.workArea.left!==monitor.work.left||view.width>361||view.height>421||!payload.layoutKey.includes(`:${actual.dpi}:`))return false;
             observed.add(actual.dpi);receipts.push({name:`系统跨屏 ${round}/${index}`,actual,view,layoutKey:payload.layoutKey});return true;
           },'跨屏候选尺寸与自身DPI一致');
-          await candidates.screenshot({path:path.join(evidence,`candidate-monitor-${round}-${index}.png`)});
+          await candidateShot(`candidate-monitor-${round}-${index}.png`);
         }
         receipts.push({name:'跨屏实际覆盖DPI',values:[...observed]});
       } finally {await key(27);await native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(original.rect.left),'-Y',String(original.rect.top),'-Width',String(original.rect.right-original.rect.left),'-Height',String(original.rect.bottom-original.rect.top)]);}
@@ -889,13 +883,11 @@ try {
       assert.equal(before.rect.left,target.caretRect.left);assert.equal(before.rect.bottom,target.caretRect.top-gap);
       const dims=[before.rect.right-before.rect.left,before.rect.bottom-before.rect.top];
       const snapshot=await invoke('get_shortcut_candidates');
-      // 观察真实 IPC，确认移动没有请求前端重新测量。
-      await candidates.evaluate(()=>{window.__candidateResizeCalls=0;window.__candidateOriginalInvoke=window.__TAURI_INTERNALS__.invoke;window.__TAURI_INTERNALS__.invoke=(command,args,options)=>{if(command==='resize_shortcut_candidates')window.__candidateResizeCalls++;return window.__candidateOriginalInvoke(command,args,options);};});
       await move(target.rect.left+60,target.rect.top+40);
       await poll(async()=>{const a=await native(['-Handle',String(candidateHandle)]);return a.rect.left===before.rect.left+60&&a.rect.top===before.rect.top+40;},'候选跟随同屏移动');
       let actual=await native(['-Handle',String(candidateHandle)]);
       assert.deepEqual([actual.rect.right-actual.rect.left,actual.rect.bottom-actual.rect.top],dims);
-      assert.equal(await candidates.evaluate(()=>window.__candidateResizeCalls),0);assert.equal((await invoke('get_shortcut_candidates')).sessionId,snapshot.sessionId);
+      assert.equal((await invoke('get_shortcut_candidates')).sessionId,snapshot.sessionId);
       await control('no-caret');
       await poll(async()=>!(await native(['-Handle',String(hostInfo.hwnd)])).caretRect,'宿主移除系统光标');
       const focus=(await native(['-Handle',String(hostInfo.hwnd)])).focusRect;
@@ -911,10 +903,9 @@ try {
       await move(initial.workArea.right-200,initial.workArea.top+240);
       await poll(async()=>{const a=await native(['-Handle',String(candidateHandle)]);return a.rect.right===a.workArea.right-gap;},'右边缘避让');
       actual=await native(['-Handle',String(candidateHandle)]);assert.equal(actual.foreground,hostInfo.hwnd);assert.equal(actual.noActivate,true);
-      await candidates.screenshot({path:path.join(evidence,'candidate-compact-position.png')});
+      await candidateShot('candidate-compact-position.png');
       receipts.push({name:'候选定位及移动',before,after:actual,dims});
     } finally {
-      await candidates.evaluate(()=>{if(window.__candidateOriginalInvoke)window.__TAURI_INTERNALS__.invoke=window.__candidateOriginalInvoke;});
       await key(27);await control('restore-input');await move(initial.rect.left,initial.rect.top);
     }
   });
@@ -923,14 +914,13 @@ try {
     const ids=[], images=await invoke('import_images',{paths:[path.join(repo,'public','shanyu.png')]});
     for(let i=0;i<12;i++)ids.push(await invoke('save_phrase',{phrase:{id:'',title:i===1?'':'长标题'.repeat(25),rootId:phraseRoot,groupId:null,shortcut:'Ctrl+Shift+F9',color:'',background:'',position:0,segments:[{blocks:i===1?images:[{kind:'text',text:'很长的单行正文摘要'.repeat(30)}]}]},afterId:null}));
     await prepare();await opened(()=>key(120,['-Ctrl','-Shift']));
-    await poll(async()=>await candidates.evaluate(()=>innerWidth>=350),'长内容扩展宽度');
     const geometry=await native(['-Handle',String(candidateHandle)]);
-    const measured=await candidates.evaluate(()=>({width:innerWidth,height:innerHeight,row:document.querySelector('[data-candidate]').getBoundingClientRect().height,overflow:document.documentElement.scrollWidth>innerWidth,title:document.querySelector('[data-candidate]').title}));
-    assert.ok(measured.width<=360&&measured.height<=420&&measured.row>=32);assert.equal(measured.overflow,false);assert.ok(measured.title.length>200);
+    const measured=measureCandidate(geometry);
+    assert.ok(geometry.visible && measured.width<=361 && measured.height<=421);
     for(let i=0;i<11;i++)await key(40);
     assert.deepEqual((await native(['-Handle',String(candidateHandle)])).rect,geometry.rect);
-    assert.equal(await candidates.evaluate(()=>{const row=document.querySelector('[aria-selected="true"]'),list=document.querySelector('.shortcut-candidates-list'),r=row.getBoundingClientRect(),l=list.getBoundingClientRect();return row===list.lastElementChild&&r.top>=l.top&&r.bottom<=l.bottom+1;}),true,'超过十项时末项自动滚动可见');
-    await candidates.screenshot({path:path.join(evidence,'candidates-long-large-font.png')});
+    assert.equal((await invoke('get_shortcut_candidates')).selectedIndex,11);
+    await candidateShot('candidates-long-large-font.png');
     await key(27);await noCandidate();
     for(const id of ids)await invoke('delete_item',{id,kind:'phrase',recycle:false});
     await settings({fontSize:14});
@@ -948,7 +938,7 @@ try {
     await settingsPage.screenshot({path:path.join(evidence,'diagnostics-settings.png')});
     await captureScales(settingsPage,'diagnostics-small',480,480);
     await settingsPage.getByRole('button',{name:'开始记录'}).click();
-    await poll(async()=>!context.pages().includes(settingsPage),'开始记录后正常关闭设置');
+    await poll(async()=>sessionClosed(settingsPage),'开始记录后正常关闭设置');
     assert.equal((await invoke('diagnostics_status')).running,true);
     await focusHost();await opened();
     assert.equal((await receipt()).draft,'诊断草稿：qw','开启诊断仍透传触发字母');

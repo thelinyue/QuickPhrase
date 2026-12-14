@@ -8,7 +8,7 @@ const CloseContext = createContext<{ enabled: boolean; busy: () => boolean; regi
 
 /** 每个独立窗口只装一个原生监听。Tauri 的多个 onCloseRequested 会各自决定 destroy，
  * 不能靠另一个监听的 preventDefault 保护草稿；子表单只登记状态，不负责销毁宿主。 */
-export function WindowCloseScope({ children, enabled = true }: { children: ReactNode; enabled?: boolean }) {
+export function WindowCloseScope({ children, enabled = true, onAccepted }: { children: ReactNode; enabled?: boolean; onAccepted?: () => Promise<void> }) {
   const guards = useRef(new Set<() => CloseGuard>()), confirming = useRef(false), closing = useRef(false), accepted = useRef(false);
   const [error, setError] = useState('');
   const context = useMemo(() => ({
@@ -28,7 +28,7 @@ export function WindowCloseScope({ children, enabled = true }: { children: React
     void getCurrentWindow().onCloseRequested(async event => {
       if (accepted.current) { accepted.current = false; if (busy()) event.preventDefault(); return; }
       const current = [...guards.current].map(read => read());
-      if (!closing.current && !confirming.current && !busy() && !current.some(g => g.dirty?.() || g.beforeClose)) return;
+      if (!onAccepted && !closing.current && !confirming.current && !busy() && !current.some(g => g.dirty?.() || g.beforeClose)) return;
       event.preventDefault();
       if (closing.current || confirming.current || busy()) return;
       closing.current = true; setError('');
@@ -37,13 +37,14 @@ export function WindowCloseScope({ children, enabled = true }: { children: React
         if (current.some(g => g.dirty?.()) && !await context.discard()) return;
         if (disposed || busy()) return;
         for (const read of guards.current) { const prepare = read().beforeClose; if (prepare && !await prepare()) return; if (disposed || busy()) return; }
+        if (onAccepted) { await onAccepted(); return; }
         accepted.current = true;
         await getCurrentWindow().close();
       } catch (e) { accepted.current = false; if (!disposed) setError(`窗口未关闭：${String(e)} 请重试。`); }
       finally { closing.current = false; if (!disposed && focus?.isConnected) focus.focus(); }
     }).then(fn => { if (disposed) fn(); else stop = fn; }).catch(e => { if (!disposed) setError(`无法启用窗口关闭保护：${String(e)} 请重新打开窗口。`); });
     return () => { disposed = true; stop?.(); };
-  }, [enabled, context]);
+  }, [enabled, context, onAccepted]);
   return <CloseContext.Provider value={context}>{children}{error && <p className="window-close-error validation-error" role="alert">{error}</p>}</CloseContext.Provider>;
 }
 

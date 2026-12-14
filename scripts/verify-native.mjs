@@ -1,3 +1,4 @@
+import { sessionClosed } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -482,8 +483,12 @@ try {
     await prepare(); await row(b).click({ button: 'right' }); await page.getByRole('menuitem', { name: '直接发送', exact: true }).click();
     await poll(async () => (await sent()).length === 1, '右键发送'); assert.equal((await sent())[0].value.text, '这是 B');
   });
-  const commonDock = context.pages().find(p => p.url().includes('#common-dock'));
-  await commonDock.locator('.common-dock').waitFor();
+  let commonDock;
+  const waitForDock = async () => {
+    await poll(() => !!(commonDock = context.pages().find(p => p.url().includes('#common-dock'))), '按需创建独立底栏');
+    await commonDock.locator('.common-dock').waitFor();
+    return String((await native(['-ProcessId', String(app.pid), '-Title', '常用短语 · 闪语'])).handle);
+  };
   let shortId;
   if (dockOnly) {
     for (const text of ['好的，马上为您处理', '收到，谢谢', '请提供截图', '麻烦输入验证码']) {
@@ -491,42 +496,45 @@ try {
       shortId ||= id;
     }
   }
-  await test('独立短语编辑16字限制、单击选中、双击插入和原生菜单发送', async () => {
+  await test('独立短语编辑16字限制、单击选中、双击插入和原生菜单新增', async () => {
     await page.getByRole('button', { name: '新增常用短语', exact: true }).click(); const editor = await routeWindow('common-editor');
     const input = editor.getByRole('textbox', { name: '短语内容', exact: true });
     await input.fill('字'.repeat(15) + '😀尾'); assert.equal(Array.from(await input.inputValue()).length, 16); assert.equal(await input.inputValue(), '字'.repeat(15) + '😀');
     await input.fill('好的，稍等一下'); await editor.screenshot({ path: path.join(root, 'common-editor.png') });
-    await editor.getByRole('button', { name: '确定', exact: true }).click(); await poll(async () => !context.pages().includes(editor), '保存短语');
+    await editor.getByRole('button', { name: '确定', exact: true }).click(); await poll(async () => sessionClosed(editor), '保存短语');
     shortId = (await invoke('get_library')).commonPhrases[0].id;
     await assert.rejects(invoke('save_common_phrase', { phrase: { id: '', text: '字'.repeat(17), position: 0 } }), /16/);
-    await poll(async () => (await commonIds(commonDock)).includes(shortId), '两处短语栏同步');
+    await poll(async () => (await commonIds(page)).includes(shortId), '主窗短语栏同步');
     await prepare('已有草稿：'); await common(shortId).click(); await delay(200);
     assert.equal(await common(shortId).getAttribute('aria-selected'), 'true'); assert.equal((await receipt()).draft, '已有草稿：'); assert.equal((await sent()).length, 0);
     await common(shortId).dblclick(); await poll(async () => (await receipt()).draft === '已有草稿：好的，稍等一下', '常用短语双击插入'); assert.equal((await sent()).length, 0);
-    await prepare('已有草稿：'); await common(shortId).click({ button: 'right' }); await menuSelect(1, 'common-menu.png');
-    await poll(async () => (await sent()).length === 1, '短语原生菜单发送'); assert.equal((await sent())[0].value.text, '已有草稿：好的，稍等一下');
+    await prepare('已有草稿：'); await common(shortId).click({ button: 'right' }); await menuSelect(0, 'common-menu.png');
+    const added = await routeWindow('common-editor');
+    assert.equal(await added.getByRole('textbox', { name: '短语内容', exact: true }).inputValue(), '');
+    await invoke('plugin:window|close', { label: 'common-editor' });
+    await poll(() => sessionClosed(added), '取消新增短语');
   });
   await test('短语原生菜单修改删除、面板开关和Ctrl多选拖动取消确认', async () => {
-    await prepare(); await common(shortId).click({ button: 'right' }); await menuSelect(2); const editor = await routeWindow('common-editor');
+    await prepare(); await common(shortId).click({ button: 'right' }); await menuSelect(1); const editor = await routeWindow('common-editor');
     await editor.getByRole('textbox', { name: '短语内容', exact: true }).fill('好的，马上为您处理'); await editor.getByRole('button', { name: '确定', exact: true }).click();
-    await poll(async () => !context.pages().includes(editor), '修改短语'); await poll(async () => await common(shortId, commonDock).innerText() === '好的，马上为您处理', '修改同步');
+    await poll(async () => sessionClosed(editor), '修改短语'); await poll(async () => await common(shortId, page).innerText() === '好的，马上为您处理', '修改同步');
     const ids = [shortId];
     for (const text of ['收到，谢谢', '请提供截图', '麻烦输入验证码']) ids.push(await invoke('save_common_phrase', { phrase: { id: '', text, position: 0 } }));
     const deleted = await invoke('save_common_phrase', { phrase: { id: '', text: '删除验收', position: 0 } });
-    await common(deleted).waitFor(); await common(deleted).click({ button: 'right' }); await menuSelect(3);
+    await common(deleted).waitFor(); await common(deleted).click({ button: 'right' }); await menuSelect(2);
     await poll(async () => (await native(['-ProcessId', String(app.pid), '-Title', '删除常用短语']).catch(() => null))?.visible, '短语删除确认');
     await native(['-Action', 'key', '-Key', '13']); await poll(async () => !(await invoke('get_library')).commonPhrases.some(p => p.id === deleted), '删除短语');
     await toggleDisplay('常用短语'); await poll(async () => await page.locator('.common-phrases').count() === 0, '隐藏主面板');
-    assert.deepEqual(await commonIds(commonDock), ids); await native(['-Action', 'key', '-Key', '48', '-Alt']); await page.locator('.common-phrases').waitFor();
+    await native(['-Action', 'key', '-Key', '48', '-Alt']); await page.locator('.common-phrases').waitFor();
     assert.equal(await page.locator('[data-common]').first().evaluate(button => button === document.activeElement), true, '常用短语快捷键聚焦第一个短语');
-    await common(shortId).click({ button: 'right' }); await menuSelect(5); let sorting = await routeWindow('common-sort');
+    await common(shortId).click({ button: 'right' }); await menuSelect(3); let sorting = await routeWindow('common-sort');
     await dragSort(sorting, ids); await sorting.screenshot({ path: path.join(root, 'common-sort.png') });
     await sorting.getByRole('button', { name: '取消', exact: true }).click(); await poll(async () => !context.pages().includes(sorting), '取消排序');
     assert.deepEqual((await invoke('get_library')).commonPhrases.map(p => p.id), ids);
-    await common(shortId).click({ button: 'right' }); await menuSelect(5); sorting = await routeWindow('common-sort'); const expected = await dragSort(sorting, ids);
+    await common(shortId).click({ button: 'right' }); await menuSelect(3); sorting = await routeWindow('common-sort'); const expected = await dragSort(sorting, ids);
     await sorting.getByRole('button', { name: '确定', exact: true }).click(); await poll(async () => !context.pages().includes(sorting), '确认排序');
     assert.deepEqual((await invoke('get_library')).commonPhrases.map(p => p.id), expected);
-    await poll(async () => JSON.stringify(await commonIds(page)) === JSON.stringify(expected) && JSON.stringify(await commonIds(commonDock)) === JSON.stringify(expected), '排序同步');
+    await poll(async () => JSON.stringify(await commonIds(page)) === JSON.stringify(expected), '排序同步');
     await page.reload(); await page.locator('.main-window').waitFor(); assert.deepEqual(await commonIds(page), expected);
     await page.screenshot({ path: path.join(root, 'main-common.png') });
   });
@@ -689,13 +697,12 @@ try {
     dockHost = spawn(dockExe, [dockEvents, dockControls], { windowsHide: true, stdio: 'ignore' });
     await poll(async () => (await read(dockEvents)).pid === dockHost.pid, '提示验收宿主');
     const info = await read(dockEvents);
-    const commonHandle = String((await native(['-ProcessId', String(app.pid), '-Title', '常用短语 · 闪语'])).handle);
     const dockSettings = { ...settings, dock: false, dockCommon: true };
     await invoke('save_settings', { settings: dockSettings });
     await control('reset', { draft: '底栏提示草稿：' }, dockControls);
     await control('copy', { text: clipboardMarker }, dockControls);
     await native(['-Action', 'focus', '-Handle', String(info.hwnd)]); await control('focus', {}, dockControls);
-    await poll(async () => (await native(['-Handle', commonHandle])).visible, '提示底栏显示');
+    let commonHandle = await waitForDock();
     await poll(async () => (await invoke('get_target', {}, commonDock))?.hwnd === info.hwnd, '提示底栏目标');
     const input = commonDock.locator('.common-phrases');
     const screenY = async () => {
@@ -725,7 +732,7 @@ try {
     assert.equal(expanded.state.foreground, info.hwnd, '展开提示不抢目标焦点');
     await commonDock.screenshot({ path: path.join(root, 'delivery-dock-notice.png') });
     await invoke('save_settings', { settings: { ...dockSettings, dockCommon: false } });
-    await poll(async () => !(await native(['-Handle', commonHandle])).visible, '隐藏来源底栏');
+    await poll(() => commonDock.isClosed(), '隐藏来源底栏');
     await page.locator('.footer-notice-line[role=alert]').getByText(/取消/).waitFor();
     const mainRect = (await native(['-Handle', mainHandle])).rect;
     await native(['-Action', 'move', '-Handle', mainHandle, '-X', String(mainRect.left), '-Y', String(mainRect.top), '-Width', '300', '-Height', '400']);
@@ -769,7 +776,7 @@ try {
       assert.ok(layout.height <= 100 && layout.scroll && layout.buttonTop >= layout.noticeTop && layout.buttonBottom <= layout.noticeBottom && layout.actionBottom <= 400, `${containerClass} 长提示不得挤掉操作区或关闭按钮`);
     }
     await invoke('save_settings', { settings: dockSettings });
-    await poll(async () => (await native(['-Handle', commonHandle])).visible, '无激活重新显示底栏');
+    commonHandle = await waitForDock();
     await commonDock.locator('.dock-notice-row').getByText(/取消/).waitFor();
     await poll(async () => await page.locator('.footer-notice-line[role=alert]').filter({hasText:/取消/}).count() === 0, '回执返回底栏');
     assert.equal((await native(['-Handle', commonHandle])).foreground, info.hwnd, '重新显示底栏不抢焦点');
@@ -815,7 +822,7 @@ try {
     await editor.locator('#phrase-title').fill('混合内容'); const text = editor.getByRole('textbox', { name: '第1段文字', exact: true }); await text.focus(); await text.evaluate(input => { const range = document.createRange(); range.setStart(input.firstChild, 2); range.collapse(true); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true })); });
     await editor.getByRole('button', { name: '日期', exact: true }).click(); assert.match(await text.innerText(), /\d{4}-\d{2}-\d{2}/);
     await editor.getByRole('button', { name: '添加分段', exact: true }).click(); await editor.getByRole('textbox', { name: '第2段文字', exact: true }).fill('新增段');
-    await editor.getByRole('button', { name: '确定', exact: true }).click(); await poll(async () => !context.pages().includes(editor), '保存并关闭');
+    await editor.getByRole('button', { name: '确定', exact: true }).click(); await poll(async () => sessionClosed(editor), '保存并关闭');
     assert.equal((await invoke('get_library')).phrases.find(p => p.id === mixed).segments.length, 3);
   });
   await test('设置八页、完整备份与 Excel、事务回滚和缓存边界', async () => {
@@ -872,10 +879,9 @@ try {
     await fs.rm(dockControls, { force: true });
     dockHost = spawn(dockExe, [dockEvents, dockControls], { windowsHide: true, stdio: 'ignore' });
     await poll(async () => (await read(dockEvents)).pid === dockHost.pid, '底部短语验收宿主'); const info = await read(dockEvents);
-    const commonHandle = String((await native(['-ProcessId', String(app.pid), '-Title', '常用短语 · 闪语'])).handle);
     await invoke('save_settings', { settings: { ...settings, dock: false, showCommon: false, dockCommon: true } });
     await native(['-Action', 'focus', '-Handle', String(info.hwnd)]); await control('focus', {}, dockControls);
-    await poll(async () => (await native(['-Handle', commonHandle])).visible, '底部横条显示');
+    let commonHandle = await waitForDock();
     let state = await native(['-Handle', commonHandle]); let targetRect = (await native(['-Handle', String(info.hwnd)])).frame;
     assert.equal(state.foreground, info.hwnd, '横条显示不抢焦点'); assert.equal(state.frame.left, targetRect.left); assert.equal(state.frame.right, targetRect.right); assert.equal(state.frame.top, targetRect.bottom);
     assert.equal(await page.locator('.common-phrases').count(), 0, '主面板和底部横条分别控制');
@@ -886,11 +892,11 @@ try {
     assert.equal(state.frame.top, targetRect.bottom); assert.equal(state.frame.left, targetRect.left); assert.equal(state.frame.right, targetRect.right);
     await native(['-Handle', commonHandle, '-Screenshot', path.join(root, 'common-dock.png')]);
     await commonDock.getByRole('button', { name: '隐藏短语', exact: true }).click();
-    await poll(async () => !(await native(['-Handle', commonHandle])).visible, '隐藏短语后整条原生横条隐藏');
+    await poll(() => commonDock.isClosed(), '隐藏短语后整条原生横条隐藏');
     assert.equal((await invoke('get_library')).settings.dockCommon, false);
-    assert.equal(await commonDock.getByRole('button', { name: '新增常用短语', exact: true }).count(), 0);
+    assert.ok(commonDock.isClosed());
     await invoke('save_settings', { settings: { ...settings, dock: false, showCommon: false, dockCommon: true } });
-    await poll(async () => (await native(['-Handle', commonHandle])).visible, '设置重新显示整条底部短语栏');
+    commonHandle = await waitForDock();
     const short = (await invoke('get_library')).commonPhrases.find(p => p.id === shortId);
     const prepareDock = async draft => {
       await control('reset', { draft }, dockControls); await control('copy', { text: clipboardMarker }, dockControls);
@@ -901,13 +907,15 @@ try {
     };
     await prepareDock('底部草稿：'); await common(shortId, commonDock).dblclick(); await poll(async () => (await read(dockEvents)).draft === `底部草稿：${short.text}`, '底部双击插入');
     assert.equal((await read(dockEvents)).events.filter(e => e.kind === 'send').length, 0);
-    await prepareDock('底部草稿：'); await common(shortId, commonDock).click({ button: 'right' }); await menuSelect(1, 'common-dock-menu.png');
-    await poll(async () => (await read(dockEvents)).events.some(e => e.kind === 'send'), '底部菜单发送');
-    assert.equal((await read(dockEvents)).events.find(e => e.kind === 'send').value.text, `底部草稿：${short.text}`);
+    await prepareDock('底部草稿：'); await common(shortId, commonDock).click({ button: 'right' }); await menuSelect(0, 'common-dock-menu.png');
+    const added = await routeWindow('common-editor');
+    assert.equal(await added.getByRole('textbox', { name: '短语内容', exact: true }).inputValue(), '');
+    await invoke('plugin:window|close', { label: 'common-editor' });
+    await poll(() => sessionClosed(added), '取消新增短语');
     await native(['-Action', 'minimize', '-Handle', String(info.hwnd)]); await poll(async () => !(await native(['-Handle', commonHandle])).visible, '目标最小化隐藏横条');
     await native(['-Action', 'focus', '-Handle', String(info.hwnd)]); await control('focus', {}, dockControls); await poll(async () => (await native(['-Handle', commonHandle])).visible, '还原目标显示横条');
-    await invoke('save_settings', { settings: { ...settings, dockCommon: false } }); await poll(async () => !(await native(['-Handle', commonHandle])).visible, '禁用底部吸附');
-    await invoke('save_settings', { settings }); await poll(async () => (await native(['-Handle', commonHandle])).visible, '重新启用底部吸附');
+    await invoke('save_settings', { settings: { ...settings, dockCommon: false } }); await poll(() => commonDock.isClosed(), '禁用底部吸附');
+    await invoke('save_settings', { settings }); commonHandle = await waitForDock();
     await native(['-Action', 'focus', '-Handle', String(hostInfo.hwnd)]); await poll(async () => !(await native(['-Handle', commonHandle])).visible, '切换其他程序隐藏横条');
     await native(['-Action', 'focus', '-Handle', String(info.hwnd)]); await poll(async () => (await native(['-Handle', commonHandle])).visible, '返回目标显示横条');
     await control('close', {}, dockControls); await poll(async () => !(await native(['-Handle', commonHandle])).visible, '关闭目标隐藏横条');

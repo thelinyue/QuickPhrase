@@ -23,6 +23,8 @@ pub struct ClientLibrary {
     pub private_revisions: HashMap<String, u64>,
     pub private_ready: HashMap<String, bool>,
     pub owner_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deletion_ids: Option<Vec<String>>,
 }
 pub fn combined_settings(store: &Store, device: &Store) -> Result<Settings> {
     if store.dir == device.dir {
@@ -35,16 +37,129 @@ pub fn combined_settings(store: &Store, device: &Store) -> Result<Settings> {
     }
     serde_json::from_value(settings).map_err(db_error)
 }
+/// 独立窗口使用同一种前端模型，只装入当前操作需要的数据。编辑器不能因为
+/// 关联云文件而等待目录刷新，也不能为打开一条话术检查全库素材。
+#[tauri::command(async)]
+pub fn get_window_library(
+    state: State<AppState>,
+    route: String,
+    id: String,
+    after_id: String,
+    team_id: String,
+) -> Result<ClientLibrary> {
+    let epoch = state.teams.status().session_epoch;
+    let mut result = window_library(&state, &route, &id, &after_id, &team_id)?;
+    if matches!(route.as_str(), "file-sort" | "file-editor") {
+        result.library.files = crate::linked_files::cached_view(&state)?;
+    }
+    if state.teams.status().session_epoch != epoch {
+        return Err("账号已变化，请重新打开窗口。".into());
+    }
+    Ok(result)
+}
+
+fn window_library(
+    state: &AppState,
+    route: &str,
+    id: &str,
+    after: &str,
+    team: &str,
+) -> Result<ClientLibrary> {
+    let store = state.store.lock().unwrap();
+    let device = state.device_store.lock().unwrap();
+    let mut library = Library {
+        settings: combined_settings(&store, &device)?,
+        categories: Vec::new(),
+        phrases: Vec::new(),
+        common_phrases: Vec::new(),
+        files: Vec::new(),
+        data_dir: store.dir.to_string_lossy().into(),
+    };
+    let mut revisions = HashMap::new();
+    let mut deletion_ids = None;
+    if matches!(
+        route,
+        "settings" | "settings-cache" | "category-sort" | "delete-confirm"
+    ) || (route == "editor" && team.is_empty())
+    {
+        library.categories = store.categories()?;
+    }
+    if matches!(
+        route,
+        "settings" | "settings-cache" | "category-sort" | "file-editor"
+    ) && (store.dir != device.dir || route == "file-editor")
+    {
+        library.categories.extend(
+            device
+                .categories()?
+                .into_iter()
+                .filter(|c| c.kind == "file"),
+        );
+    }
+    match route {
+        "editor" if team.is_empty() => {
+            let target = if id.is_empty() { after } else { id };
+            if !target.is_empty() {
+                library.phrases.push(store.phrase(target)?);
+                revisions.insert(
+                    format!("phrase:{target}"),
+                    local::revision(&store, "phrase", target)?,
+                );
+            }
+        }
+        "delete-confirm" => library.phrases = store.phrases()?,
+        "settings-cache" => {
+            // 删除确认需要固定目标主键，设置页不需要话术正文和附件。
+            let mut stmt = store
+                .conn
+                .prepare("SELECT id FROM phrases")
+                .map_err(db_error)?;
+            deletion_ids = Some(
+                stmt.query_map([], |row| row.get(0))
+                    .map_err(db_error)?
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(db_error)?,
+            );
+            library.common_phrases = store.common_phrases()?;
+        }
+        "common-editor" | "common-sort" | "common-dock" => {
+            library.common_phrases = store.common_phrases()?;
+            if route == "common-editor" {
+                library.common_phrases.retain(|item| item.id == id);
+            }
+            if route != "common-sort" {
+                for item in &library.common_phrases {
+                    revisions.insert(
+                        format!("common:{}", item.id),
+                        local::revision(&store, "common", &item.id)?,
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(ClientLibrary {
+        settings_revision: crate::settings_commands::revision(),
+        library,
+        deletion_ids,
+        library_id: local::identity(&store)?,
+        private_revisions: revisions,
+        private_ready: HashMap::new(),
+        owner_label: local::meta(&store, "username")?,
+    })
+}
+
 pub fn library(state: &AppState) -> Result<ClientLibrary> {
     let store = state.store.lock().unwrap();
     let mut library = store.library()?;
     let device = state.device_store.lock().unwrap();
     if store.dir != device.dir {
-        let files = device.library()?;
-        library
-            .categories
-            .extend(files.categories.into_iter().filter(|c| c.kind == "file"));
-        library.files = files.files;
+        library.categories.extend(
+            device
+                .categories()?
+                .into_iter()
+                .filter(|c| c.kind == "file"),
+        );
         library.settings = combined_settings(&store, &device)?;
     }
     let ready = library
@@ -53,6 +168,7 @@ pub fn library(state: &AppState) -> Result<ClientLibrary> {
         .map(|p| (p.id.clone(), local::materials_ready(&store, p)))
         .collect();
     Ok(ClientLibrary {
+        deletion_ids: None,
         settings_revision: crate::settings_commands::revision(),
         library,
         library_id: local::identity(&store)?,

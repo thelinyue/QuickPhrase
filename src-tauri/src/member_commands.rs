@@ -5,8 +5,21 @@ use shanyu_team_model::member as wire;
 use tauri::{Emitter, State};
 
 #[tauri::command]
-pub fn get_member_view(state: State<AppState>) -> Result<team::member::View> {
-    state.teams.member_view()
+pub fn get_member_view(
+    state: State<AppState>,
+    summary: Option<bool>,
+    status_only: Option<bool>,
+) -> Result<team::member::View> {
+    let mut view = state.teams.member_view()?;
+    if status_only.unwrap_or(false) {
+        view.phrases.clear();
+        view.categories.clear();
+    } else if summary.unwrap_or(false) {
+        for item in &mut view.phrases {
+            item.phrase.retain_summary();
+        }
+    }
+    Ok(view)
 }
 
 #[tauri::command]

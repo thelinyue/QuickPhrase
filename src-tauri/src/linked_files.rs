@@ -36,7 +36,7 @@ pub fn check_category_removal(state: &AppState, category: &str) -> Result<()> {
 
 pub async fn view(state: &AppState) -> Result<Vec<LinkedFile>> {
     let status = state.teams.status();
-    let mut files = state.device_store.lock().unwrap().library()?.files;
+    let mut files = state.device_store.lock().unwrap().files()?;
     files.retain(|file| visible(file, &status));
     if !files.iter().any(|f| f.cloud.is_some()) {
         return Ok(files);
@@ -64,7 +64,7 @@ pub async fn view(state: &AppState) -> Result<Vec<LinkedFile>> {
 
 pub fn cached_view(state: &AppState) -> Result<Vec<LinkedFile>> {
     let status = state.teams.status();
-    let mut files = state.device_store.lock().unwrap().library()?.files;
+    let mut files = state.device_store.lock().unwrap().files()?;
     files.retain(|file| visible(file, &status));
     let catalog = state.teams.cached_company_files(status.session_epoch);
     decorate(&mut files, &status, catalog.as_deref());

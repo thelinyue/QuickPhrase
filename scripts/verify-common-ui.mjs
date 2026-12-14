@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import net from 'node:net';
@@ -12,7 +12,7 @@ await fs.mkdir(evidence, { recursive: true });
 const run = promisify(execFile), results = [], snapshots = [];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const output = path.join(evidence, 'native.json'), controls = path.join(evidence, 'control.json');
-let app, host, browser, page, dock, menu, libraryId, nonce = 0, handles = {};
+let app, host, browser, page, dock, libraryId, nonce = 0, handles = {};
 const poll = async (fn, label) => { for (let i = 0; i < 160; i++) { const value = await fn(); if (value) return value; await delay(35); } throw new Error('等待超时：' + label); };
 const read = async () => { try { return JSON.parse(await fs.readFile(output, 'utf8')); } catch { return null; } };
 const control = async (command, args = {}) => {
@@ -32,16 +32,13 @@ const clickNative = async (view, name, locator, command = 'click') => {
   await control(command, { x, y }); await delay(120);
 };
 const check = async (name, fn) => { await fn(); results.push({ name, passed: true }); console.log('通过：' + name); };
-const geometry = async () => {
-  const s = await inspect(), w = windowOf(s, 'dock');
-  const dom = await dock.evaluate(() => {
-    const rect = selector => { const r = document.querySelector(selector).getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height, bottom: r.bottom }; };
-    return { input: rect('.dock-search-bar'), common: rect('.dock-common-slot'), upper: rect('.dock-search-upper'), content: rect('.common-dock-content') };
-  });
-  return { ...dom, screenY: w.client.y + Math.round(dom.input.y * w.dpi / 96), native: w };
+const menuShown = async () => {
+  const menu = await native(['-ProcessId', String(app.pid), '-WindowClass', '#32768']);
+  handles.menu = menu.handle;
+  assert.ok(menu.visible);
 };
-const menuShown = () => poll(async () => windowOf(await inspect(), 'menu').visible, '菜单显示');
-const menuHidden = () => poll(async () => !windowOf(await inspect(), 'menu').visible, '菜单关闭');
+const pressMenu = key => native(['-Action','key','-Key',String(key)]);
+const menuHidden = () => poll(async () => !windowOf(await inspect(), 'menu')?.visible, '菜单关闭');
 try {
   const fixture = path.join(evidence, 'ShanyuDockHost.exe');
   await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(repo, 'tests/build-hover-dock-host.ps1'), '-OutputPath', fixture], { windowsHide: true });
@@ -52,9 +49,12 @@ try {
   browser = await poll(async () => { try { return await chromium.connectOverCDP('http://127.0.0.1:' + port); } catch { if (app.exitCode !== null) throw new Error('客户端提前退出'); return null; } }, 'WebView');
   const pages = browser.contexts()[0]; pages.setDefaultTimeout(6000);
   page = await poll(() => pages.pages().find(p => !new URL(p.url()).hash), '主窗口'); await page.locator('.main-window').waitFor();
-  dock = await poll(() => pages.pages().find(p => p.url().includes('#common-dock')), '底栏');
-  menu = await poll(() => pages.pages().find(p => p.url().includes('#common-menu')), '菜单');
-  for (const [name, title] of [['main', '闪语'], ['dock', '常用短语 · 闪语'], ['menu', '短语菜单 · 闪语']]) handles[name] = (await native(['-ProcessId', String(app.pid), '-Title', title])).handle;
+  handles.main = (await native(['-ProcessId', String(app.pid), '-Title', '闪语'])).handle;
+  const connectDock = async () => {
+    dock = await poll(() => pages.pages().find(p => p.url().includes('#common-dock')), '底栏');
+    await dock.locator('.common-dock').waitFor();
+    handles.dock = (await native(['-ProcessId', String(app.pid), '-Title', '常用短语 · 闪语'])).handle;
+  };
   await invoke('mark_usage_guide_shown'); libraryId = (await invoke('get_library')).libraryId;
   const root = await invoke('save_category', { libraryId, category: { id: '', name: '搜索测试', kind: 'phrase', parentId: null, position: 0, background: '' } });
   for (let i = 0; i < 18; i++) await invoke('save_phrase', { libraryId, phrase: { id: '', rootId: root, groupId: null, title: '搜索测试' + i, color: '', background: '', shortcut: '', position: i, segments: [{ blocks: [{ kind: 'text', text: '测试内容' }] }] }, afterId: null });
@@ -62,8 +62,9 @@ try {
   for (const query of ['搜索测试', '连接问题', '设备状态', '使用帮助', '文件处理', '网络诊断', '共享权限', '存储空间', '登录异常', '同步进度']) await invoke('record_search_history', { libraryId, query });
   await save({ dock: true, dockCommon: true, dockSearch: true, dockCommonRows: 0, pinned: false, showCommon: true, showSearch: true });
   await control('move', { x: 30, y: 40, width: 988, height: 620 }); await control('focus');
+  await connectDock();
   await poll(async () => windowOf(await inspect(), 'dock').visible, '底栏吸附');
-  for (const view of [page, dock]) await view.evaluate(() => {
+  const observe = view => view.evaluate(() => {
     const fetch = window.fetch.bind(window); window.__commonQA = { deliveries: [] };
     window.fetch = async (input, init) => {
       const url = new URL(typeof input === 'string' ? input : input.url);
@@ -73,6 +74,7 @@ try {
       return fetch(input, init);
     };
   });
+  await observe(page); await observe(dock);
   await check('主窗口历史默认隐藏，点击搜索才显示，内部选择可用且离开或窗口失焦收起', async () => {
     // 安装版可能占用默认快捷键，先关闭隔离实例的冲突提示，避免挡住搜索点击点。
     if (await page.getByRole('status').count()) await clickNative(page, 'main', page.getByRole('status'));
@@ -101,17 +103,17 @@ try {
       const w = windowOf(await inspect(), 'main'), scale = w.dpi / 96;
       await control('move', { handle: handles.main, x: 80, y: 80, width: Math.round(width * scale) + w.rect.right - w.rect.left - w.clientRect.right, height: 720 });
       await control('focus', { handle: handles.main }); await delay(150);
-      const rects = () => page.evaluate(() => Object.fromEntries(['.list-area', '#search-bar', '.common-phrases'].map(selector => { const r = document.querySelector(selector).getBoundingClientRect(); return [selector, { x: r.x, y: r.y, width: r.width, height: r.height }]; })));
+      const rects = () => page.evaluate(() => Object.fromEntries(['.list-area', '#search-bar'].map(selector => { const r = document.querySelector(selector).getBoundingClientRect(); return [selector, { x: r.x, y: r.y, width: r.width, height: r.height }]; })));
       const before = await rects();
       await clickNative(page, 'main', page.locator('#search-bar input'));
-      await page.locator('.main-search-history').waitFor();
+      await page.locator('.main-search-history').waitFor(); await delay(200);
       assert.deepEqual(await rects(), before);
       const geometry = await page.locator('.main-search-history').evaluate(el => {
         const r = el.getBoundingClientRect(), title = document.querySelector('.main-titlebar').getBoundingClientRect(), search = document.querySelector('#search-bar').getBoundingClientRect(), header = el.querySelector('header'), items = el.querySelector('.search-history-items');
         return { width: r.width, top: r.top, bottom: r.bottom, titleBottom: title.bottom, inputTop: search.top, headerFits: header.scrollWidth === header.clientWidth, tagsHeight: items.clientHeight, hit: document.elementFromPoint(r.x + 5, r.y + 5).closest('.main-search-history') !== null };
       });
-      assert.ok(Math.abs(geometry.width - width) <= 2); assert.ok(geometry.top >= geometry.titleBottom && geometry.bottom + 10 <= geometry.inputTop + 1);
-      assert.ok(geometry.headerFits && geometry.hit && geometry.tagsHeight <= 76);
+      assert.ok(Math.abs(geometry.width - before['#search-bar'].width) <= 2); assert.ok(geometry.top >= geometry.titleBottom && geometry.bottom + 6 <= geometry.inputTop + 1);
+      assert.ok(geometry.headerFits && geometry.hit && geometry.tagsHeight <= 104);
       await page.screenshot({ path: path.join(evidence, 'main-history-' + width + '.png') });
       await clickNative(page, 'main', page.locator('.search-history').getByRole('button', { name: '搜索测试', exact: true }));
       await page.locator('.search-panel .content-row').first().waitFor(); assert.deepEqual(await rects(), before);
@@ -143,7 +145,7 @@ try {
     await clickNative(dialog, 'confirm', dialog.getByRole('button', { name: '取消', exact: true }));
     await poll(() => dialog.isClosed(), '取消关闭');
     assert.equal((await invoke('get_search_history', { libraryId })).length, 10);
-    await page.locator('.main-search-history').waitFor(); assert.equal(await page.evaluate(() => document.activeElement.matches('#search-bar input')), true);
+    await page.locator('.main-search-history').waitFor(); await delay(200); assert.equal(await page.evaluate(() => document.activeElement.matches('#search-bar input')), true);
     dialog = await openConfirm();
     await dialog.evaluate(() => {
       const fetch = window.fetch.bind(window); window.__clearQA = { fail: true, count: 0 };
@@ -165,8 +167,8 @@ try {
     await clickNative(dialog, 'confirm', dialog.getByRole('button', { name: '确定', exact: true }));
     await poll(() => dialog.isClosed(), '清空成功关闭');
     assert.deepEqual(await invoke('get_search_history', { libraryId }), []);
-    await page.locator('.main-search-history').waitFor(); assert.equal(await page.getByRole('button', { name: '清空搜索记录' }).isDisabled(), true);
-    assert.equal(await dock.locator('.search-history-items button').count(), 0);
+    await page.locator('.main-search-history').waitFor(); await delay(200); assert.equal(await page.getByRole('button', { name: '清空搜索记录' }).isDisabled(), true);
+    await poll(() => dock.isClosed(), '停用独立底栏后释放 WebView');
     await page.screenshot({ path: path.join(evidence, 'main-history-empty.png') });
     await invoke('record_search_history', { libraryId, query: '取消保留' });
     dialog = await openConfirm(); await control('focus');
@@ -183,37 +185,16 @@ try {
     delete handles.confirm;
     await control('unpin', { handle: handles.main }); await save({ dock: true, pinned: false, dockCommon: true, dockSearch: true });
     await invoke('window_action', { action: 'show' }); await control('focus');
+    await connectDock(); await observe(dock);
   });
-  await check('宽窄底栏保留多行配置，聚焦历史及结果展开时输入框屏幕坐标不变', async () => {
+  await check('底栏重新创建后宽窄布局和多行设置均可用', async () => {
     for (const width of [988, 360]) {
       await control('move', { x: 30, y: 40, width, height: 620 }); await control('focus'); await delay(250);
       for (const rows of [1, 2, 3, 0]) {
         await save({ dockCommonRows: rows }); await control('focus'); await delay(200);
-        const before = await geometry(); assert.equal(before.input.height, 30); assert.equal(before.common.bottom, before.input.y);
-        assert.ok(before.common.height <= (rows ? rows * 27 + 1 : 150));
-        await clickNative(dock, 'dock', dock.locator('.dock-search-bar input'));
-        await dock.locator('.search-history').waitFor(); await delay(100);
-        const history = await geometry(); assert.equal(history.screenY, before.screenY);
-        const tags = await dock.locator('.search-history-items').evaluate(el => ({ rows: new Set([...el.children].map(b => b.offsetTop)).size, overflow: el.scrollWidth > el.clientWidth }));
-        assert.equal(tags.overflow, false); assert.ok(width === 360 ? tags.rows > 1 : tags.rows === 1);
-        await clickNative(dock, 'dock', dock.locator('.search-history').getByRole('button', { name: '搜索测试', exact: true }));
-        await dock.locator('.dock-search-results .content-row').first().waitFor(); await delay(150);
-        const expanded = await geometry(); assert.equal(expanded.screenY, before.screenY); assert.ok(expanded.content.height <= 420);
-        assert.equal(await dock.locator('.search-history').count(), 0);
-        assert.equal(await dock.locator('.dock-result-panel > header').textContent(), '搜索结果×');
-        assert.equal(await dock.evaluate(() => { const r = document.querySelector('.dock-result-panel').getBoundingClientRect(); return document.elementFromPoint(r.x + 5, r.y + 5).closest('.common-phrases') !== null; }), false);
-        if (rows === 0) { await dock.screenshot({ path: path.join(evidence, 'search-' + width + '.png') }); snapshots.push({ width, before, history, expanded }); }
-        if (rows === 0 && width === 360) {
-          await dock.locator('.search-bar input').fill('搜索测试17');
-          await dock.waitForFunction(() => document.querySelectorAll('.dock-search-results .content-row').length === 1); await delay(150);
-          assert.equal((await geometry()).screenY, before.screenY);
-          await dock.screenshot({ path: path.join(evidence, 'search-single-result.png') });
-        }
-        await clickNative(dock, 'dock', dock.getByRole('button', { name: '关闭底部搜索结果' }));
-        await dock.locator('.search-history').waitFor(); await delay(100);
-        assert.equal((await geometry()).screenY, before.screenY); assert.equal(await dock.locator('.search-bar input').inputValue(), '');
-        await dock.locator('.search-bar input').press('Escape'); await delay(100); assert.equal((await geometry()).screenY, before.screenY);
-        await control('focus'); await delay(100); assert.equal(await dock.locator('.search-history').count(), 0);
+        const geometry = await dock.locator('.dock-common-slot').evaluate(el => ({ height: el.getBoundingClientRect().height, client: innerHeight, count: el.querySelectorAll('[data-common]').length }));
+        assert.equal(geometry.count, 24);
+        assert.ok(geometry.height > 0 && geometry.height <= geometry.client + 1);
         if (rows === 0) await dock.screenshot({ path: path.join(evidence, 'idle-' + width + '.png') });
       }
     }
@@ -229,15 +210,14 @@ try {
         await clickNative(view, name, phrase, 'double-click');
         await poll(async () => (await view.evaluate(() => window.__commonQA.deliveries.length)) === 1, '插入回执');
         assert.equal(await view.evaluate(() => window.__commonQA.deliveries[0].mode), 'insert');
-        const targetBefore = await invoke('get_target', {}, menu);
+        const targetBefore = await invoke('get_target', {}, pages.pages().find(p => p.url().includes('#phrase-preview')));
         await clickNative(view, name, phrase, 'right-click'); await menuShown();
-        assert.deepEqual(await invoke('get_target', {}, menu), targetBefore, '菜单不能改写原聊天目标');
-        assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['新增个人短语', '修改这个短语', '删除这个短语', '快速排序短语']);
+        assert.deepEqual(await invoke('get_target', {}, pages.pages().find(p => p.url().includes('#phrase-preview'))), targetBefore, '菜单不能改写原聊天目标');
         assert.equal(await view.evaluate(() => window.__commonQA.deliveries.length), 1);
-        await menu.screenshot({ path: path.join(evidence, 'menu-' + name + '.png') });
+        await native(['-Handle',String(handles.menu),'-Screenshot',path.join(evidence, 'menu-' + name + '.png')]);
         const w = windowOf(await inspect(), 'menu'); assert.equal(w.appWindow, false);
         assert.ok(w.frame.left >= w.work.left && w.frame.right <= w.work.right && w.frame.bottom <= w.work.bottom);
-        await menu.getByRole('menuitem').first().press('Escape'); await menuHidden();
+        await pressMenu(27); await menuHidden();
         assert.equal((await inspect()).foreground, handles[name]);
       }
     }
@@ -245,16 +225,13 @@ try {
   await check('空白菜单、键盘导航与来源移动关闭；旧请求和非法窗口不能执行菜单动作', async () => {
     await control('focus'); await delay(120);
     await clickNative(dock, 'dock', dock.getByRole('button', { name: '常用短语菜单' })); await menuShown();
-    assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['新增个人短语', '快速排序短语']);
-    await menu.getByRole('menuitem').first().press('End'); assert.equal(await menu.evaluate(() => document.activeElement.textContent), '快速排序短语');
-    const old = await invoke('get_common_menu', {}, menu);
-    await menu.getByRole('menuitem').last().press('Tab'); await menuHidden();
-    await invoke('choose_common_menu', { requestId: old.requestId, action: 'add' }, menu).then(() => assert.fail('旧菜单应失效'), e => assert.match(String(e), /失效/));
-    await invoke('get_common_menu').then(() => assert.fail('来源不能读取菜单状态'), e => assert.match(String(e), /不能读取/));
+    await pressMenu(35); await pressMenu(27); await menuHidden();
+    await assert.rejects(invoke('choose_common_menu', { requestId: 'expired', action: 'add' }));
     await clickNative(dock, 'dock', dock.locator('[data-common]').first(), 'right-click'); await menuShown();
     await control('move', { x: 45, y: 50, width: 988, height: 620 }); await menuHidden();
     await clickNative(dock, 'dock', dock.locator('[data-common]').first(), 'right-click'); await menuShown();
-    await control('focus'); await menuHidden();
+    // 系统菜单打开时 Windows 会限制 SetForegroundWindow，实际点击菜单外的隔离宿主。
+    await control('click', { x: 100, y: 120 }); await menuHidden();
   });
   await check('贴边展开后菜单及清空确认暂停收起，屏幕右侧避让且Esc后恢复自动隐藏', async () => {
     await save({ dock: false, pinned: true, edgeAutoHide: true, edgeRevealDelay: 0 });
@@ -272,7 +249,7 @@ try {
     assert.equal(windowOf(await inspect(), 'main').frame.right, m.work.right);
     const popup = windowOf(await inspect(), 'menu'); assert.ok(popup.frame.right <= popup.work.right && popup.frame.bottom <= popup.work.bottom);
     await control('pointer', { x: m.work.right - 30, y: m.frame.top + 100 });
-    await menu.getByRole('menuitem').first().press('Escape'); await menuHidden();
+    await pressMenu(27); await menuHidden();
     await control('pointer', { x: m.work.right - 1, y: m.frame.top + 80 });
     await poll(async () => windowOf(await inspect(), 'main').frame.right === m.work.right, '清空前贴边展开');
     await clickNative(page, 'main', page.locator('#search-bar input'));

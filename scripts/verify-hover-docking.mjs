@@ -15,7 +15,7 @@ const run = promisify(execFile), results = [], snapshots = [];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const server = net.createServer(); await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port; await new Promise(resolve => server.close(resolve));
-let app, host, browser, context, page, preview, mainHandle, barHandle, previewHandle, hostHandle, nonce = 0, lastNative;
+let app, host, browser, context, page, preview, mainHandle, barHandle, barPage, previewHandle, hostHandle, nonce = 0, lastNative;
 const output = path.join(evidence, 'native.json'), controls = path.join(evidence, 'control.json');
 const poll = async (check, label) => { for (let i = 0; i < 100; i++) { const value = await check(); if (value) return value; await delay(40); } throw new Error('等待超时：' + label); };
 const read = async () => { try { lastNative = JSON.parse(await fs.readFile(output, 'utf8')); return lastNative; } catch { return null; } };
@@ -25,7 +25,16 @@ const control = async (command, args = {}) => {
   for (let i = 0; ; i++) { try { await fs.rename(temporary, controls); break; } catch (error) { if (i >= 20 || !['EBUSY', 'EACCES', 'EPERM'].includes(error.code)) throw error; await delay(20); } }
   return poll(async () => { const state = await read(); return state?.nonce === request.nonce && state; }, '原生宿主响应');
 };
-const inspect = async () => { await control('inspect'); await delay(60); return poll(read, '读取原生窗口状态'); };
+// 底栏随吸附目标按需创建，重新启用后须取得新句柄，预览专项无需创建底栏。
+const nativeHandle = async title => JSON.parse((await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(repo, 'tests/native-driver.ps1'), '-ProcessId', String(app.pid), '-Title', title], { windowsHide: true, encoding: 'utf8' })).stdout).handle;
+const inspect = async () => {
+  const current = context?.pages().find(p => p.url().includes('#common-dock'));
+  if (current !== barPage) {
+    barHandle = current ? await nativeHandle('常用短语 · 闪语') : undefined;
+    barPage = current;
+  }
+  await control('inspect'); await delay(60); return poll(read, '读取原生窗口状态');
+};
 const windowOf = (state, handle) => state.windows.find(w => w.handle === handle);
 const intersects = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 const assertDockOrder = state => {
@@ -71,8 +80,7 @@ try {
     window.addEventListener('resize', () => { window.__hoverEvents.push({ type: 'resize', width: innerWidth, height: innerHeight, time: performance.now() }); });
   });
   // 句柄只通过指定进程和固定标题读取，不查找或操作正式客户端。
-  const nativeHandle = async title => JSON.parse((await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(repo, 'tests/native-driver.ps1'), '-ProcessId', String(app.pid), '-Title', title], { windowsHide: true, encoding: 'utf8' })).stdout).handle;
-  mainHandle = await nativeHandle('闪语'); barHandle = await nativeHandle('常用短语 · 闪语'); previewHandle = await nativeHandle('话术预览 · 闪语');
+  mainHandle = await nativeHandle('闪语'); previewHandle = await nativeHandle('话术预览 · 闪语');
   const initial = await invoke('get_library'); assert.equal(initial.dataDir, path.join(evidence, 'data'));
   // 点击分类的原生验收也需要真实分类，必须在几何专项开始前准备，避免点到新增按钮。
   const phraseRoot = initial.categories.find(category => category.kind === 'phrase' && !category.parentId)?.id
@@ -163,7 +171,8 @@ try {
   await check('双击主窗口和吸附横条的短语栏不选中加号，新增短语仍可打开', async () => {
     await invoke('save_settings', { settings: { ...settings, dock: true, showCommon: true, dockCommon: true } });
     await focusHost(); await delay(180);
-    const common = context.pages().find(p => p.url().includes('#common-dock'));
+    const common = await poll(() => context.pages().find(p => p.url().includes('#common-dock')), '创建底栏');
+    await inspect();
     for (const [name, view, handle] of [['main', page, mainHandle], ['dock', common, barHandle]]) {
       const before = windowOf(await inspect(), handle), bar = await view.locator('.common-phrases').boundingBox(), add = await view.locator('.add-common').boundingBox(), scale = before.dpi / 96;
       await view.evaluate(() => window.getSelection()?.removeAllRanges());
@@ -274,7 +283,7 @@ try {
       await invoke('save_settings', { settings: { ...settings, dock: true, pinned, dockCommon: true } });
       await control(pinned ? 'raise' : 'unpin');
       await control('move', { x: work.left + 360, y: work.top + 120, width: 640, height: 540 }); await focusHost(); await delay(180);
-      await poll(async () => windowOf(await inspect(), barHandle).visible, '目标底部短语显示');
+    await poll(async () => windowOf(await inspect(), barHandle)?.visible, '目标底部短语显示');
       const box = await page.locator('.category-tabs button:not(.add-category)').first().boundingBox(), main = windowOf(await inspect(), mainHandle), scale = main.dpi / 96;
       // 直接连续点击分类：既覆盖从聊天窗口进入侧栏，也覆盖前台句柄未变化的再次点击。
       for (let click = 0; click < 3; click++) {
@@ -333,7 +342,7 @@ try {
   await check('底栏在目标横跨屏幕边缘或宽于工作区时保持目标全宽与完整高度', async () => {
     const original = windowOf(await inspect(), hostHandle).rect, work = windowOf(await inspect(), hostHandle).work;
     await invoke('save_settings', { settings: { ...settings, dockCommon: true, dockSearch: true } }); await focusHost();
-    await poll(async () => windowOf(await inspect(), barHandle).visible, '显示底栏'); await delay(180);
+    await poll(async () => windowOf(await inspect(), barHandle)?.visible, '显示底栏'); await delay(180);
     const bar = windowOf(await inspect(), barHandle), fullHeight = bar.frame.bottom - bar.frame.top;
     for (const [name, x, y, width] of [['left', work.left - 120, work.top + 120, 640], ['right', work.right - 200, work.top + 120, 640], ['wider', work.left - 120, work.top + 120, work.right - work.left + 240], ['bottom', work.left + 200, work.bottom - 160, 640]]) {
       await control('move', { x, y, width, height: 560 }); await delay(180);

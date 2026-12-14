@@ -32,9 +32,38 @@ pub struct MenuState {
     active: Option<OpenMenu>,
 }
 
-fn popup(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow> {
-    app.get_webview_window("common-menu")
-        .ok_or("短语菜单窗口不可用。".into())
+/// 由系统菜单循环处理屏幕边界、DPI 和键盘。退出循环后释放整个菜单树。
+pub(crate) unsafe fn popup(
+    owner: HWND,
+    x: i32,
+    y: i32,
+    items: &[(usize, &str, bool)],
+) -> Result<i32> {
+    let menu = CreatePopupMenu().map_err(|e| format!("无法创建菜单：{e}"))?;
+    let result = (|| {
+        for &(id, text, enabled) in items {
+            let flags = if enabled {
+                MF_STRING
+            } else {
+                MF_STRING | MF_GRAYED
+            };
+            AppendMenuW(menu, flags, id, &windows::core::HSTRING::from(text))
+                .map_err(|e| format!("无法添加菜单项：{e}"))?;
+        }
+        let _ = SetForegroundWindow(owner);
+        Ok(TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            x,
+            y,
+            Some(0),
+            owner,
+            None,
+        )
+        .0)
+    })();
+    let _ = DestroyMenu(menu);
+    result
 }
 
 fn allowed_source(label: &str) -> bool {
@@ -78,9 +107,11 @@ fn finish(
         .management_windows
         .common_menu
         .store(0, Ordering::Release);
-    popup(app)?
-        .hide()
-        .map_err(|e| format!("无法关闭短语菜单：{e}"))?;
+    if current.ready {
+        unsafe {
+            let _ = EndMenu();
+        }
+    }
     if restore {
         if let Some(source) = app.get_webview_window(&current.source) {
             if source.is_visible().unwrap_or(false) && !source.is_minimized().unwrap_or(true) {
@@ -182,7 +213,6 @@ pub fn open_common_menu(
             bottom: work.position.y + work.size.height as i32,
         },
     );
-    let menu = popup(&app)?;
     let request = payload.request_id.clone();
     state.native.common_menu.lock().unwrap().active = Some(OpenMenu {
         payload: payload.clone(),
@@ -196,123 +226,71 @@ pub fn open_common_menu(
         .management_windows
         .common_menu
         .store(source_handle, Ordering::Release);
-    let result: Result<()> = (|| {
-        crate::native::prepare_common_menu(
-            state.native.common_menu_handle.load(Ordering::Acquire),
-        )?;
-        menu.set_position(tauri::PhysicalPosition::new(left, top))
-            .map_err(|e| e.to_string())?;
-        menu.set_size(tauri::LogicalSize::new(width, height))
-            .map_err(|e| e.to_string())?;
-        // 在所属屏幕完成 DPI 切换后，用实际外框补偿原生细边框，避免边缘仍越界一两像素。
-        let outer = menu.outer_size().map_err(|e| e.to_string())?;
-        let (left, top) = position(
-            origin.x + (x * scale).round() as i32,
-            origin.y + (y * scale).round() as i32,
-            outer.width as i32,
-            outer.height as i32,
-            RECT {
-                left: work.position.x,
-                top: work.position.y,
-                right: work.position.x + work.size.width as i32,
-                bottom: work.position.y + work.size.height as i32,
-            },
-        );
-        menu.set_position(tauri::PhysicalPosition::new(left, top))
-            .map_err(|e| e.to_string())?;
-        menu.emit("common-menu", payload)
-            .map_err(|e| e.to_string())?;
-        menu.show().map_err(|e| e.to_string())?;
-        menu.set_focus().map_err(|e| e.to_string())?;
-        // Tauri 的 show/focus 排队后可能再次写入 APPWINDOW；在同一 UI 队列末尾修正。
-        let queued = app.clone();
-        let request = request.clone();
-        menu.run_on_main_thread(move || {
+    let mut items = vec![(1, "新增个人短语", true)];
+    if payload.phrase_id.is_some() {
+        items.extend([(2, "修改这个短语", true), (3, "删除这个短语", true)]);
+    }
+    items.push((4, "快速排序短语", payload.can_sort));
+    // 异步进入菜单循环，让原 WebView 先完成右键事件。切窗或换库可撤销本次请求。
+    let queued = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = app.run_on_main_thread(move || {
             let state = queued.state::<AppState>();
-            if let Err(error) = crate::native::prepare_common_menu(
-                state.native.common_menu_handle.load(Ordering::Acquire),
-            ) {
-                log::error!("短语菜单窗口设置失败：{error}");
-                let _ = queued.emit("native-error", error);
-                let _ = finish(&queued, &state.native, &request, false, None);
-                return;
-            }
-            if let Some(current) = state
-                .native
-                .common_menu
-                .lock()
-                .unwrap()
-                .active
-                .as_mut()
-                .filter(|m| m.payload.request_id == request)
+            let native = &state.native;
             {
+                let mut menu = native.common_menu.lock().unwrap();
+                let Some(current) = menu
+                    .active
+                    .as_mut()
+                    .filter(|m| m.payload.request_id == request)
+                else {
+                    return;
+                };
                 current.ready = true;
+            }
+            let owner = HWND(source_handle as *mut _);
+            let result = unsafe { popup(owner, left, top, &items) };
+            {
+                let mut menu = native.common_menu.lock().unwrap();
+                let Some(current) = menu
+                    .active
+                    .as_mut()
+                    .filter(|m| m.payload.request_id == request)
+                else {
+                    return;
+                };
+                current.ready = false;
+            }
+            let action = match result {
+                Ok(1) => Some("add"),
+                Ok(2) => Some("edit"),
+                Ok(3) => Some("delete"),
+                Ok(4) => Some("sort"),
+                Err(error) => {
+                    let _ = queued.emit("native-error", error);
+                    None
+                }
+                _ => None,
             };
-        })
-        .map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    if let Err(error) = result {
-        let _ = finish(&app, &state.native, &request, false, None);
-        return Err(format!("无法打开短语菜单：{error}"));
-    }
+            let focused = unsafe {
+                GetForegroundWindow() == owner
+                    && IsWindowVisible(owner).as_bool()
+                    && !IsIconic(owner).as_bool()
+            };
+            let valid = focused
+                && crate::private_commands::active_store(&state, Some(&payload.library_id))
+                    .and_then(|store| store.common_phrases())
+                    .is_ok_and(|phrases| {
+                        payload
+                            .phrase_id
+                            .as_ref()
+                            .is_none_or(|id| phrases.iter().any(|p| p.id == *id))
+                            && (action != Some("sort") || phrases.len() >= 2)
+                    });
+            let _ = finish(&queued, native, &request, focused, action.filter(|_| valid));
+        });
+    });
     Ok(())
-}
-
-#[tauri::command]
-pub fn get_common_menu(state: State<AppState>, window: tauri::Window) -> Result<Option<Payload>> {
-    if window.label() != "common-menu" {
-        return Err("此窗口不能读取短语菜单。".into());
-    }
-    Ok(state
-        .native
-        .common_menu
-        .lock()
-        .unwrap()
-        .active
-        .as_ref()
-        .map(|m| m.payload.clone()))
-}
-
-#[tauri::command]
-pub fn choose_common_menu(
-    app: tauri::AppHandle,
-    state: State<AppState>,
-    window: tauri::Window,
-    request_id: String,
-    action: String,
-) -> Result<()> {
-    if window.label() != "common-menu" {
-        return Err("此窗口不能操作短语菜单。".into());
-    }
-    let payload = state
-        .native
-        .common_menu
-        .lock()
-        .unwrap()
-        .active
-        .as_ref()
-        .filter(|m| m.payload.request_id == request_id)
-        .map(|m| m.payload.clone())
-        .ok_or("短语菜单已失效。")?;
-    if !matches!(action.as_str(), "add" | "edit" | "delete" | "sort")
-        || (matches!(action.as_str(), "edit" | "delete") && payload.phrase_id.is_none())
-    {
-        return Err("短语菜单操作无效。".into());
-    }
-    {
-        let store = crate::private_commands::active_store(&state, Some(&payload.library_id))?;
-        let phrases = store.common_phrases()?;
-        if payload
-            .phrase_id
-            .as_ref()
-            .is_some_and(|id| !phrases.iter().any(|p| &p.id == id))
-            || (action == "sort" && phrases.len() < 2)
-        {
-            return Err("短语已变化，请重新打开菜单。".into());
-        }
-    }
-    finish(&app, &state.native, &request_id, true, Some(&action))
 }
 
 #[tauri::command]
@@ -321,7 +299,6 @@ pub fn close_common_menu(
     state: State<AppState>,
     window: tauri::Window,
     request_id: String,
-    restore: bool,
 ) -> Result<()> {
     let allowed = state
         .native
@@ -330,44 +307,37 @@ pub fn close_common_menu(
         .unwrap()
         .active
         .as_ref()
-        .is_some_and(|m| window.label() == "common-menu" || window.label() == m.source);
+        .is_some_and(|m| window.label() == m.source);
     if !allowed {
         return Ok(());
     }
-    finish(
-        &app,
-        &state.native,
-        &request_id,
-        restore && window.label() == "common-menu",
-        None,
-    )
+    finish(&app, &state.native, &request_id, false, None)
 }
 
-/// 只读 Win32 状态的轮询；隐藏动作排回 UI 线程，旧请求不能关掉后来打开的菜单。
-pub unsafe fn poll(app: &tauri::AppHandle, native: &NativeState, foreground: HWND) {
-    let request = {
-        let menu = native.common_menu.lock().unwrap();
-        menu.active
-            .as_ref()
-            .filter(|m| {
-                let source = HWND(m.source_handle as *mut _);
-                let mut rect = RECT::default();
-                m.ready
-                    && (!IsWindowVisible(source).as_bool()
-                        || IsIconic(source).as_bool()
-                        || GetWindowRect(source, &mut rect).is_err()
-                        || rect != m.source_rect
-                        || foreground.0 as i64 != native.common_menu_handle.load(Ordering::Acquire))
-            })
-            .map(|m| m.payload.request_id.clone())
+/// TrackPopupMenu 运行自己的消息循环。直接通知来源窗口撤销，避免等待
+/// Tauri 主循环恢复后才关闭。每个请求仅撤销一次，旧请求不能作用于新菜单。
+pub unsafe fn poll(native: &NativeState, foreground: HWND) {
+    let mut menu = native.common_menu.lock().unwrap();
+    let Some(current) = menu.active.as_mut().filter(|m| m.ready) else {
+        return;
     };
-    if let Some(request) = request {
-        let app = app.clone();
-        let queued = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let state = queued.state::<AppState>();
-            let _ = finish(&queued, &state.native, &request, false, None);
-        });
+    let source = HWND(current.source_handle as *mut _);
+    let mut rect = RECT::default();
+    let moved_or_hidden = !IsWindowVisible(source).as_bool()
+        || IsIconic(source).as_bool()
+        || GetWindowRect(source, &mut rect).is_err()
+        || rect != current.source_rect
+        || foreground != source;
+    if moved_or_hidden
+        && PostMessageW(
+            Some(source),
+            WM_CANCELMODE,
+            Default::default(),
+            Default::default(),
+        )
+        .is_ok()
+    {
+        current.ready = false;
     }
 }
 

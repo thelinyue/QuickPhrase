@@ -1,3 +1,4 @@
+import { releaseStandby } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -20,6 +21,7 @@ const click = locator => locator.evaluate(el => el.click());
 async function until(fn, ms = 8000) { const start = Date.now(); while (Date.now() - start < ms) { const value = await fn(); if (value) return value; await delay(100); } throw new Error('等待验收状态超时'); }
 async function check(label, fn) { await fn(); checks.push(label); console.log('通过：' + label); }
 async function window(label, route) {
+  await releaseStandby(context, label);
   await invoke('plugin:webview|create_webview_window', { options: { label, url: `index.html#${route}`, title: '更新隔离验收', width: 594, height: 620, visible: false, focus: false, skipTaskbar: true, decorations: false } });
   const page = await until(() => context.pages().find(p => p.url().includes('#' + route)));
   await page.waitForFunction(() => !!window.__TAURI_INTERNALS__); return page;

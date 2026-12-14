@@ -9,8 +9,18 @@ pub fn get_team_status(state: State<AppState>) -> team::Status {
     state.teams.status()
 }
 #[tauri::command]
-pub fn get_team_view(state: State<AppState>, team_id: String) -> Result<team::View> {
-    state.teams.view(&team_id)
+pub fn get_team_view(
+    state: State<AppState>,
+    team_id: String,
+    summary: Option<bool>,
+) -> Result<team::View> {
+    let mut view = state.teams.view(&team_id)?;
+    if summary.unwrap_or(false) {
+        for item in &mut view.phrases {
+            item.phrase.retain_summary();
+        }
+    }
+    Ok(view)
 }
 #[tauri::command]
 pub async fn team_registration(
@@ -348,22 +358,51 @@ pub fn search_scoped_content(
     query: String,
     scope: String,
     team_id: Option<String>,
+    summary_library_id: Option<String>,
 ) -> Result<Vec<serde_json::Value>> {
     let epoch = state.teams.status().session_epoch;
-    let (query, mut hits) = {
+    let (query, private) = {
         let store = state.store.lock().unwrap();
         let query =
             crate::search_match::SearchQuery::new(&query, store.settings()?.search_mode == "exact");
-        let hits = if scope == "team" {
-            vec![]
+        // 同一次搜索只读取一次库身份和修订表，命中项与投递凭据共用同一修订。
+        let private = if matches!(scope.as_str(), "all" | "private" | "phrases") {
+            let hits = store.search_phrases_matching(&query)?;
+            Some((
+                hits,
+                crate::private_local::identity(&store)?,
+                crate::private_local::revisions(&store)?,
+            ))
         } else {
-            store.search_phrases_matching(&query)?.into_iter().filter(|_|scope=="all"||scope=="private"||scope=="phrases").map(|h|{let content_key=crate::private_local::content_key(&store,"phrase",&h.id).ok();
-let mut phrase = serde_json::to_value(&h.phrase).unwrap_or_default();
-phrase["contentRef"] = serde_json::json!({"source":"private","libraryId":crate::private_local::identity(&store).ok(),"id":h.id,"revision":crate::private_local::revision(&store,"phrase",&h.id).unwrap_or(0)});
-serde_json::json!({"id":h.id,"kind":h.kind,"phrase":phrase,"file":h.file,"privateKey":content_key,"sourceLabel":"个人话术"})}).collect::<Vec<_>>()
+            None
         };
-        (query, hits)
+        (query, private)
     };
+    let mut hits = Vec::new();
+    if let Some((found, library_id, revisions)) = private {
+        // 主窗已持有个人库摘要。大量命中时只回传顺序和修订，快捷搜索等其他
+        // 调用方没有这份快照，仍需要自包含的结果。
+        let references = found.len() > 100 && summary_library_id.as_ref() == Some(&library_id);
+        hits.reserve(found.len());
+        for hit in found {
+            let id = hit.id;
+            let revision = revisions.get(&format!("phrase:{id}")).copied().unwrap_or(0);
+            if references {
+                hits.push(serde_json::json!([id, revision]));
+                continue;
+            }
+            let mut phrase = serde_json::to_value(hit.phrase).map_err(|e| e.to_string())?;
+            phrase["contentRef"] = serde_json::json!({
+                "source": "private", "libraryId": library_id, "id": id, "revision": revision
+            });
+            let mut result = serde_json::json!({
+                "id": id, "kind": hit.kind, "file": null, "sourceLabel": "个人话术",
+                "privateKey": format!("private:{library_id}:phrase:{id}:{revision}")
+            });
+            result["phrase"] = phrase;
+            hits.push(result);
+        }
+    }
     if scope == "all" || scope == "private" || scope == "phrases" {
         hits.extend(state.teams.search_member(&query));
     }

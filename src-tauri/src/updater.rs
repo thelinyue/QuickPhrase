@@ -344,21 +344,12 @@ pub fn ensure_update_idle() -> Result<()> {
 }
 
 fn check_windows(app: &tauri::AppHandle) -> Result<()> {
-    if app.webview_windows().keys().any(|label| {
-        label.starts_with("company-picker-")
-            || [
-                "editor",
-                "file-editor",
-                "common-editor",
-                "common-sort",
-                "category-sort",
-                "file-sort",
-                "team-management",
-                "user-management",
-                "delete-confirm",
-            ]
-            .contains(&label.as_str())
-    }) {
+    let sessions = app.state::<crate::window_sessions::Sessions>();
+    if app
+        .webview_windows()
+        .keys()
+        .any(|label| sessions.blocks_restart(label))
+    {
         return Err("请先保存并关闭编辑、排序或管理窗口，再安装更新。".into());
     }
     let state = app.state::<AppState>();

@@ -58,7 +58,7 @@ export function PhrasePreviewWindow() {
   const root = useRef<HTMLElement>(null);
   useEffect(() => {
     let disposed = false, received = false; let unlisten: (() => void) | undefined;
-    void listen<PreviewPayload>('phrase-preview', e => { received = true; setPreview(e.payload); }).then(async fn => {
+    void listen<PreviewPayload | null>('phrase-preview', e => { received = true; setPreview(e.payload); }).then(async fn => {
       if (disposed) { fn(); return; } unlisten = fn;
       const current = await call<PreviewPayload | null>('get_phrase_preview');
       if (!disposed && !received) setPreview(current);

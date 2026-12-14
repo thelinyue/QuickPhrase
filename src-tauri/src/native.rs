@@ -27,9 +27,14 @@ mod edge_hide;
 #[cfg(windows)]
 #[path = "native/minimized_float.rs"]
 mod minimized_float;
+#[path = "native/popups.rs"]
+mod popups;
 #[path = "native/preview.rs"]
 mod preview;
 pub use preview::{PreviewAnchor, PreviewPayload};
+pub(crate) fn prepare_common_menu(handle: i64) -> Result<()> {
+    unsafe { platform::background_window(platform::hwnd(handle)) }
+}
 /// 自身回放与发送带独立标记，WebView2 的原生回调也能识别，避免把回放重新当作快捷键。
 pub(crate) const INTERNAL_INPUT_MARKER: usize = 0x53594E41;
 
@@ -81,11 +86,6 @@ pub fn startup_error(message: &str) {
             MB_OK | MB_ICONERROR,
         );
     }
-}
-
-/// 专用菜单不应出现在任务栏／Alt+Tab；每次打开时修正 Tauri 可能重建的扩展样式。
-pub(crate) fn prepare_common_menu(handle: i64) -> Result<()> {
-    unsafe { platform::background_window(platform::hwnd(handle)) }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -181,7 +181,6 @@ pub struct NativeState {
     pub quick_search: Mutex<crate::quick_search::QuickSearchState>,
     pub common_menu: Mutex<crate::common_menu::MenuState>,
     pub search_history_confirm: Mutex<Option<crate::search_history_confirm::Session>>,
-    pub common_menu_handle: std::sync::atomic::AtomicI64,
     pub target: Mutex<Option<TargetContext>>,
     pub(crate) delivery_buttons: [RwLock<DeliveryButtons>; 2],
     pub(crate) delivery_focus: Mutex<Option<(u64, u32, TargetContext)>>,
@@ -216,7 +215,7 @@ pub struct NativeState {
     /// 常驻窗口的句柄在启动时读取。后台不调用 Tauri 的同步句柄查询，
     /// 避免主线程等待设置回执、后台线程等待主线程处理句柄查询而互相阻塞。
     #[cfg(windows)]
-    windows: OnceLock<(i64, i64, i64)>,
+    windows: OnceLock<(i64, std::sync::atomic::AtomicI64, i64)>,
     #[cfg(windows)]
     candidate_window: OnceLock<i64>,
     #[cfg(windows)]
@@ -251,7 +250,6 @@ impl NativeState {
             sequence_map: RwLock::new((vec![], true)),
             common_menu: Mutex::new(crate::common_menu::MenuState::default()),
             search_history_confirm: Mutex::new(None),
-            common_menu_handle: std::sync::atomic::AtomicI64::new(0),
             shortcut_input: std::sync::atomic::AtomicI64::new(0),
             search_input: std::sync::atomic::AtomicI64::new(0),
             management_windows: ManagementWindows::default(),
@@ -307,7 +305,9 @@ impl NativeState {
         let w = self.windows.get()?;
         let foreground =
             unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as i64;
-        [w.0, w.1].contains(&foreground).then_some(foreground)
+        [w.0, w.1.load(Ordering::Acquire)]
+            .contains(&foreground)
+            .then_some(foreground)
     }
     pub fn start(self: &Arc<Self>, app: &AppHandle) -> Result<()> {
         let _ = self.app.set(app.clone());
@@ -322,10 +322,10 @@ impl NativeState {
             };
             let windows = (
                 handle("main")?,
-                handle("common-dock")?,
+                std::sync::atomic::AtomicI64::new(0),
                 handle("phrase-preview")?,
             );
-            for window in [windows.0, windows.1, windows.2] {
+            for window in [windows.0, windows.2] {
                 unsafe {
                     platform::background_window(platform::hwnd(window))?;
                 }
@@ -333,15 +333,8 @@ impl NativeState {
             self.windows
                 .set(windows)
                 .map_err(|_| "Windows服务已经启动。".to_string())?;
-            let candidate = handle("shortcut-candidates")?;
-            unsafe {
-                platform::background_window(platform::hwnd(candidate))?;
-            }
+            let (floating, candidate) = popups::create(app)?;
             let _ = self.candidate_window.set(candidate);
-            let floating = handle("minimized-float")?;
-            unsafe {
-                platform::background_window(platform::hwnd(floating))?;
-            }
             let _ = self.float_window.set(floating);
             match minimized_float::read_position(
                 &app.state::<crate::AppState>().device_store.lock().unwrap(),
@@ -794,7 +787,7 @@ mod platform {
             state
                 .windows
                 .get()
-                .is_some_and(|w| window == w.0 || window == w.1)
+                .is_some_and(|w| window == w.0 || window == w.1.load(Ordering::Acquire))
                 && (state.shortcut_input.load(Ordering::Acquire) != window
                     || state.search_input.load(Ordering::Acquire) == window)
         } else {
@@ -1409,7 +1402,8 @@ mod platform {
                         // 设置的原生弹窗同属本进程，不能把录入按键当作全局导航。
                         if pid(GetForegroundWindow()) == std::process::id()
                             && !state.windows.get().is_some_and(|windows| {
-                                foreground == windows.0 || foreground == windows.1
+                                foreground == windows.0
+                                    || foreground == windows.1.load(Ordering::Acquire)
                             })
                         {
                             continue;
@@ -1449,6 +1443,11 @@ mod platform {
                         Control::Show(action) => {
                             if action == "settings" {
                                 if let Some(app) = state.app.get() {
+                                    if dock.suspended {
+                                        crate::window_sessions::main_visibility(app, true, false);
+                                        dock.suspended = false;
+                                        dock.main_hidden = Some(Instant::now());
+                                    }
                                     let _ = app.emit("ui-action", &action);
                                 }
                             } else {
@@ -1517,6 +1516,16 @@ mod platform {
                     match result {
                         Ok(()) => {
                             *state.settings.write().unwrap() = next;
+                            for handle in [state.float_window.get(), state.candidate_window.get()]
+                                .into_iter()
+                                .flatten()
+                            {
+                                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(
+                                    Some(hwnd(*handle)),
+                                    None,
+                                    false,
+                                );
+                            }
                             if hotkeys_changed {
                                 *state.error.lock().unwrap() = None;
                             }
@@ -1631,15 +1640,15 @@ mod platform {
                 state.schedule_candidate_check();
                 if let Some(app) = state.app.get() {
                     crate::quick_search::poll(app, &state);
-                    crate::common_menu::poll(app, &state, foreground);
+                    crate::common_menu::poll(&state, foreground);
                     crate::search_history_confirm::poll(app, &state);
                 }
                 if let Some(windows) = state.windows.get() {
-                    state
-                        .preview
-                        .lock()
-                        .unwrap()
-                        .update(hwnd(windows.2), foreground);
+                    state.preview.lock().unwrap().update(
+                        hwnd(windows.2),
+                        foreground,
+                        state.app.get(),
+                    );
                 }
                 if dock.edge.ready() && dock.floating.ready() {
                     if let Some(action) = dock.show_action.take() {
@@ -1699,6 +1708,10 @@ mod platform {
         foreground: i64,
         /// 底栏独立记录前台切换，在目标所在层内维持目标、侧栏、底栏的顺序。
         common_foreground: i64,
+        common_unused: Option<Instant>,
+        common_pending: Arc<AtomicBool>,
+        main_hidden: Option<Instant>,
+        suspended: bool,
         delivery_visibility: Option<(bool, bool)>,
         /// 只为本次进程首次独立显示定位；随后唤起保留用户移动的位置。
         standalone_positioned: Arc<AtomicBool>,
@@ -1721,7 +1734,27 @@ mod platform {
                 let window = hwnd(handle);
                 IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool()
             };
-            let current = (visible(windows.0), visible(windows.1));
+            let current = (
+                visible(windows.0),
+                visible(windows.1.load(Ordering::Acquire)),
+            );
+            if self.delivery_visibility.map(|previous| previous.0) != Some(current.0) {
+                self.main_hidden = (!current.0).then(Instant::now);
+                self.suspended = false;
+                if let Some(app) = state.app.get() {
+                    crate::window_sessions::main_visibility(app, current.0, false);
+                }
+            }
+            if !self.suspended
+                && self
+                    .main_hidden
+                    .is_some_and(|since| since.elapsed() >= Duration::from_secs(15))
+            {
+                if let Some(app) = state.app.get() {
+                    self.suspended = true;
+                    crate::window_sessions::main_visibility(app, false, true);
+                }
+            }
             if self.delivery_visibility.replace(current) != Some(current) {
                 if let Some(app) = state.app.get() {
                     let _ = app.emit("delivery-notices-changed", ());
@@ -1758,9 +1791,9 @@ mod platform {
             if action == "common"
                 && foreground != main
                 && state.settings.read().unwrap().dock_common
-                && IsWindowVisible(hwnd(windows.1)).as_bool()
+                && IsWindowVisible(hwnd(windows.1.load(Ordering::Acquire))).as_bool()
             {
-                let _ = SetForegroundWindow(hwnd(windows.1));
+                let _ = SetForegroundWindow(hwnd(windows.1.load(Ordering::Acquire)));
                 if let Some(app) = state.app.get() {
                     let _ = app.emit_to("common-dock", "ui-action", "common");
                 }
@@ -1803,6 +1836,9 @@ mod platform {
                 }
             }
             if let Some(app) = state.app.get() {
+                if self.suspended {
+                    crate::window_sessions::main_visibility(app, true, false);
+                }
                 app.state::<Arc<crate::startup::LaunchIntent>>()
                     .mark_shown();
                 let _ = app.emit("ui-action", action);
@@ -1823,26 +1859,105 @@ mod platform {
             }
             Ok(rect)
         }
+        // 底栏只有在找到可跟随的聊天窗口后才创建。短暂切换前台保留实例，
+        // 创建或销毁期间不重复排队，也不在键盘钩子里调用 WebView API。
+        fn set_common_window(&mut self, state: &Arc<NativeState>, needed: bool) {
+            let Some(app) = state.app.get() else { return };
+            if self.common_pending.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let pending = self.common_pending.clone();
+            let native = state.clone();
+            let queued = app.clone();
+            if app
+                .run_on_main_thread(move || {
+                    let handle = &native.windows.get().unwrap().1;
+                    let result = (|| -> Result<()> {
+                        if !needed {
+                            if let Some(window) = queued.get_webview_window("common-dock") {
+                                window.destroy().map_err(|e| e.to_string())?;
+                            }
+                            handle.store(0, Ordering::Release);
+                            return Ok(());
+                        }
+                        let window = tauri::WebviewWindowBuilder::new(
+                            &queued,
+                            "common-dock",
+                            tauri::WebviewUrl::App("index.html#common-dock".into()),
+                        )
+                        .title("常用短语 · 闪语")
+                        .inner_size(600.0, 34.0)
+                        .decorations(false)
+                        .resizable(false)
+                        .skip_taskbar(true)
+                        .focused(false)
+                        .visible(false)
+                        .general_autofill_enabled(false)
+                        .build()
+                        .map_err(|e| e.to_string())?;
+                        let init = (|| -> Result<()> {
+                            let bar = window.hwnd().map_err(|e| e.to_string())?;
+                            unsafe {
+                                background_window(bar)?;
+                            }
+                            install_webview_shortcuts(&window, native.clone())?;
+                            handle.store(bar.0 as i64, Ordering::Release);
+                            Ok(())
+                        })();
+                        if init.is_err() {
+                            let _ = window.destroy();
+                        }
+                        init
+                    })();
+                    if let Err(error) = result {
+                        native.notify_error(format!("常用短语栏切换失败：{error}"));
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(10)).await;
+                            pending.store(false, Ordering::Release);
+                        });
+                    } else {
+                        pending.store(false, Ordering::Release);
+                    }
+                })
+                .is_err()
+            {
+                self.common_pending.store(false, Ordering::Release);
+            }
+        }
         /// 独立横条不改变聊天窗口的焦点；即使主窗口没有左右吸附，也可跟随底边。
         /// 常用短语固定贴在目标下方，投递通知向上展开。
-        unsafe fn update_common(&mut self, state: &NativeState, foreground: HWND) {
+        unsafe fn update_common(&mut self, state: &Arc<NativeState>, foreground: HWND) {
             let foreground_changed = self.common_foreground != foreground.0 as i64;
             self.common_foreground = foreground.0 as i64;
             let Some(windows) = state.windows.get() else {
                 return;
             };
-            let bar = hwnd(windows.1);
+            let bar = hwnd(windows.1.load(Ordering::Acquire));
             let target = self.visible_target(foreground).filter(|_| {
                 let settings = state.settings.read().unwrap();
                 // 后台启动仍可自动跟随，只有用户主动隐藏才同时收起底部面板。
                 settings.dock_common && *state.display_mode.lock().unwrap() != DisplayMode::Hidden
             });
             let Some(target) = target else {
-                if IsWindowVisible(bar).as_bool() {
-                    let _ = ShowWindow(bar, SW_HIDE);
+                if !bar.0.is_null() {
+                    if IsWindowVisible(bar).as_bool() {
+                        let _ = ShowWindow(bar, SW_HIDE);
+                    }
+                    let unused = self.common_unused.get_or_insert_with(Instant::now);
+                    if unused.elapsed() >= Duration::from_secs(30)
+                        || *state.display_mode.lock().unwrap() == DisplayMode::Hidden
+                        || !state.settings.read().unwrap().dock_common
+                    {
+                        self.set_common_window(state, false);
+                    }
                 }
                 return;
             };
+            self.common_unused = None;
+            if bar.0.is_null() {
+                self.set_common_window(state, true);
+                return;
+            }
             let Ok(target_rect) = Self::frame(target) else {
                 return;
             };

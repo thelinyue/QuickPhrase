@@ -1,3 +1,4 @@
+import { sessionClosed, releaseStandby } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -75,6 +76,7 @@ const invoke = async (command, args = {}, view = page) => view.evaluate(({ comma
 const draft = (title, rootId, blocks = [{ kind: 'file', path: '', name: '价格表.xlsx' }]) => ({ id: '', rootId, groupId: null, title, color: '', background: '', shortcut: '', position: 0, segments: [{ blocks }] });
 const selections = () => [{ segment: 0, block: 0, assetId: asset.assetId, sessionEpoch: epoch }];
 async function window(label, route) {
+  await releaseStandby(browser.contexts()[0], label);
   await invoke('plugin:webview|create_webview_window', { options: { label, url: `index.html#${route}`, title: `闪语隔离验收:${label}`, width: 1000, height: 650, x: -20000, y: -20000, visible: true, focus: false, skipTaskbar: true, decorations: false } });
   return until(() => browser.contexts()[0].pages().find(p => p.url().includes(`#${route}`)));
 }
@@ -312,7 +314,7 @@ try {
     assert.equal(await editor.getByLabel('话术标题（可不填）').inputValue(), asset.name); assert.equal(await editor.getByLabel('请选择一级分类').inputValue(), root); assert.equal(await editor.getByLabel('请选择二级分类（可不选）').inputValue(), group);
     await editor.getByLabel('话术标题（可不填）').fill('右键云文件草稿');
     picker = await selectCloud(); await picker.getByRole('checkbox', { name: `选择 ${asset.name}`, exact: true }).check(); await picker.getByRole('button', { name: '下一步' }).click(); await page.getByText(/请先完成或关闭当前话术编辑窗口/).waitFor(); assert.equal(await editor.getByLabel('话术标题（可不填）').inputValue(), '右键云文件草稿');
-    await editor.screenshot({ path: path.join(evidence, 'company-context-editor.png') }); await editor.getByRole('button', { name: '确定', exact: true }).click(); await until(() => editor.isClosed());
+    await editor.screenshot({ path: path.join(evidence, 'company-context-editor.png') }); await editor.getByRole('button', { name: '确定', exact: true }).click(); await until(() => sessionClosed(editor));
     const library = await until(async () => { const library = await invoke('get_library'); return library.phrases.some(p => p.title === '右键云文件草稿') && library; }); const saved = library.phrases.find(p => p.title === '右键云文件草稿');
     assert.equal(saved.rootId, root); assert.equal(saved.groupId, group); assert.deepEqual(await fs.readFile(saved.segments[0].blocks.find(b => b.kind === 'file').path), bytes);
   });
@@ -347,7 +349,7 @@ try {
     const dimensions = await files.evaluate(() => ({ width: innerWidth, height: innerHeight, overflow: document.documentElement.scrollWidth > innerWidth }));
     assert.ok(dimensions.width >= 760 && dimensions.height >= 480 && !dimensions.overflow);
     await files.screenshot({ path: path.join(evidence, 'unified-file-window.png') });
-    await files.getByRole('button', { name: '确定关联', exact: true }).click(); await until(() => files.isClosed());
+    await files.getByRole('button', { name: '确定关联', exact: true }).click(); await until(() => sessionClosed(files));
     const link = (await invoke('get_library')).files.find(f => f.cloud?.assetId === asset.assetId); assert.ok(link); assert.equal(link.path, '');
     const downloaded = downloadsById.get(asset.assetId) || 0;
     legacyRename = true;
@@ -420,7 +422,7 @@ try {
     await page.getByRole('menuitem', { name: '从云文件新建话术', exact: true }).click(); const picker = await pickerWindow(); await picker.getByRole('checkbox', { name: `选择 ${asset.name}`, exact: true }).check(); await picker.getByRole('button', { name: '下一步' }).click();
     editor = await until(() => browser.contexts()[0].pages().find(p => p.url().includes('#editor?'))); await editor.getByRole('button', { name: `删除附件 ${asset.name}`, exact: true }).waitFor();
     assert.equal(new URLSearchParams(new URL(editor.url()).hash.split('?')[1]).get('teamId'), teamId);
-    await editor.getByLabel('话术标题（可不填）').fill('共享右键文件'); await editor.getByRole('button', { name: '确定', exact: true }).click(); await until(() => editor.isClosed());
+    await editor.getByLabel('话术标题（可不填）').fill('共享右键文件'); await editor.getByRole('button', { name: '确定', exact: true }).click(); await until(() => sessionClosed(editor));
     const snapshot = await until(async () => { const snapshot = await api('GET', `teams/${teamId}/snapshot`); return snapshot.phrases.some(p => p.title === '共享右键文件') && snapshot; });
     assert.equal(snapshot.phrases.find(p => p.title === '共享右键文件').segments[0].blocks.find(b => b.kind === 'file').assetId, asset.assetId);
     await page.getByRole('button', { name: '个人话术', exact: true }).click();

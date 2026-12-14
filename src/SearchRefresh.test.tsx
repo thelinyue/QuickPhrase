@@ -23,6 +23,31 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 const searches = () => vi.mocked(call).mock.calls.filter(([command]) => command === 'search_scoped_content');
 const settle = async (index: number, items = hits()) => { await waitFor(() => expect(requests.length).toBeGreaterThan(index)); await act(async () => requests[index].resolve(items)); };
 
+it('大量命中按修订复用个人摘要，修订过期时重取完整结果', async () => {
+  const items = Array.from({ length: 110 }, (_, i) => ({ ...phrase(String(i)), contentRef: { source: 'private' as const, libraryId: 'one', id: String(i), revision: 3 } }));
+  const latest = { ...items[0], title: '新标题', contentRef: { ...items[0].contentRef, revision: 4 } };
+  vi.mocked(call).mockImplementation(async (command, args) => {
+    if (command !== 'search_scoped_content') return [];
+    if (!args?.summaryLibraryId) return hits([latest]);
+    return items.map(item => [item.id, args.query === '新' ? 4 : 3]);
+  });
+  const bounds = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return new DOMRect(0, 0, 300, Number(this.getAttribute('data-row-count') || 5) * 32);
+  });
+  try {
+    const view = render(<MainWindow library={{ ...library, phrases: items }} refresh={vi.fn(async () => {})} />);
+    const input = view.getByRole('textbox', { name: '搜索话术、文件' });
+    fireEvent.change(input, { target: { value: 'P' } });
+    await waitFor(() => expect(view.container.querySelector('.search-result-count')?.textContent).toBe('110'));
+    expect(view.container.querySelectorAll('#search-results [data-row]').length).toBeLessThan(items.length);
+    expect(view.container.querySelector('#search-results .row-send')?.getAttribute('data-delivery-key')).toBe('private:one:phrase:0:3');
+    fireEvent.change(input, { target: { value: '新' } });
+    await waitFor(() => expect(view.container.querySelector('#search-results .row-title')?.textContent).toBe('新标题'));
+    expect(searches()).toHaveLength(3);
+    expect(view.container.querySelector('#search-results .row-send')?.getAttribute('data-delivery-key')).toBe('private:one:phrase:0:4');
+  } finally { bounds.mockRestore(); }
+});
+
 describe('主搜索后台刷新', () => {
   function setup() {
     const element = (value: Library) => <MainWindow library={value} refresh={vi.fn(async () => {})} />;

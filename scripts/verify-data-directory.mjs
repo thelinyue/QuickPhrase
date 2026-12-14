@@ -1,3 +1,4 @@
+import { releaseStandby } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -60,6 +61,7 @@ async function connect(expected) {
   });
 }
 async function createWindow(label, route) {
+  await releaseStandby(context, label);
   await invoke('plugin:webview|create_webview_window', { options: {
     label, url: `index.html#${route}`, title: '目录隔离验收', width: 594, height: 620,
     decorations: false, visible: false, focus: false, skipTaskbar: true, generalAutofillEnabled: false,

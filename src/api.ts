@@ -23,21 +23,35 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
 }
 
 export interface SettingsSnapshot { libraryId: string; settings: Settings; revision: number }
-export function useLibrary() {
+export function useLibrary(route = '') {
+  const full = !route;
+  const files = !route || route === 'file-editor' || route === 'file-sort';
   const [library, setLibrary] = useState<Library | null>(null);
   const [error, setError] = useState('');
   const sequence = useRef(0); const settingsSnapshots = useRef(new Map<string, SettingsSnapshot>());
   const refresh = async () => {
     const request = ++sequence.current;
     try {
-      const next = await call<Library & { settingsRevision?: number }>('get_library');
+      const params = new URLSearchParams(location.hash.split('?')[1]);
+      const next = full ? await call<Library>('get_library', { cached: true, summary: true }) : await call<Library>('get_window_library', {
+        route, id: params.get('id') || '', afterId: params.get('afterId') || '', teamId: params.get('teamId') || '',
+      });
       if (request !== sequence.current) return;
+      const origin = params.get('libraryId');
+      if (origin && ['editor', 'common-editor'].includes(route) && origin !== next.libraryId) {
+        throw new Error('个人库已切换，请关闭窗口后重新打开。');
+      }
       activeLibraryId = next.libraryId || '';
       const latest = settingsSnapshots.current.get(next.libraryId || '');
       if (latest && latest.revision > (next.settingsRevision ?? 0)) { next.settings = latest.settings; next.settingsRevision = latest.revision; }
       else settingsSnapshots.current.set(next.libraryId || '', { libraryId: next.libraryId || '', settings: next.settings, revision: next.settingsRevision ?? 0 });
       if (next.libraryId) next.phrases = next.phrases.map(p => ({ ...p, contentRef: { source: 'private' as const, libraryId: next.libraryId!, id: p.id, revision: next.privateRevisions?.[`phrase:${p.id}`] || 0 }, ready: next.privateReady?.[p.id] }));
       setLibrary(next); setError('');
+      // 云目录独立刷新，旧请求不能覆盖新账号或下一次打开的数据。
+      if (files && next.files?.some(file => file.cloud)) {
+        const current = await call<Library['files']>('refresh_linked_files');
+        if (request === sequence.current) setLibrary(old => old && { ...old, files: current });
+      }
     } catch (e) { if (request === sequence.current) setError(String(e)); }
   };
   useEffect(() => {
@@ -54,25 +68,45 @@ export function useLibrary() {
           setLibrary(current => current?.libraryId === value.libraryId ? { ...current, settings: value.settings, settingsRevision: value.revision } : current);
         }],
       ] as const) {
+        if (name === 'company-files-changed' && !files) continue;
         const stop = await listen<SettingsSnapshot>(name, handler); if (disposed) stop(); else stops.push(stop);
       }
       if (!disposed) await refresh();
     };
     void subscribe().catch(e => { if (!disposed) setError(String(e)); });
     return () => { disposed = true; ++sequence.current; stops.forEach(stop => stop()); };
-  }, []);
+  }, [route]);
   return { library, error, refresh };
 }
 
 /** 独立编辑窗口不会清空或覆盖主窗口记录的外部目标。一个用途保持一个窗口。 */
-export async function openWindow(route: 'editor' | 'file-editor' | 'settings' | 'user-management' | 'team-management' | 'company-files' | 'usage-guide' | 'common-editor' | 'common-sort' | 'category-sort' | 'file-sort' | 'recycle-bin' | 'delete-confirm', id = '', afterId = '', tab = '', categoryId = '', groupId = '', teamId = '') {
+type WindowRoute = 'editor' | 'file-editor' | 'settings' | 'user-management' | 'team-management' | 'company-files' | 'usage-guide' | 'common-editor' | 'common-sort' | 'category-sort' | 'file-sort' | 'recycle-bin' | 'delete-confirm';
+const reusableWindows = new Set<WindowRoute>(['editor', 'common-editor', 'settings', 'company-files']);
+
+// 主窗口、底栏和管理页都能打开编辑器，按标签在同源 WebView 间串行创建、关闭和回收。
+export function withWindowLock<T>(route: string, action: () => Promise<T>): Promise<T> {
+  return navigator.locks ? navigator.locks.request(`window:${route}`, action) : action();
+}
+
+export function openWindow(route: WindowRoute, id = '', afterId = '', tab = '', categoryId = '', groupId = '', teamId = '') {
   // 查询现有窗口会异步让出执行；固定入口的个人库，避免切号后混用新库与旧分类。
   const libraryId = activeLibraryId;
+  const query = new URLSearchParams({ id, afterId, tab, categoryId, groupId, teamId, libraryId });
+  return withWindowLock(route, () => showWindow(route, query));
+}
+
+async function showWindow(route: WindowRoute, query: URLSearchParams) {
+  const { id, tab, categoryId, teamId } = Object.fromEntries(query);
   await call('ensure_update_idle');
   // 旧用户名入口兼容映射，两个窗口分别复用，不互相覆盖成员草稿。
   if (route === 'team-management' && tab === 'users') route = 'user-management';
-  const existing = await WebviewWindow.getByLabel(route);
+  const reusable = reusableWindows.has(route);
+  // 回收可能恰好发生在两次 IPC 之间，以 Rust 接收会话时的实际状态为准。
+  const session = reusable ? await call<'create' | 'active' | 'reused'>('begin_window_session', { route, query: query.toString() }) : null;
+  if (session === 'reused') return;
+  const existing = session === 'create' ? null : await WebviewWindow.getByLabel(route);
   if (existing) {
+    if (reusable && await existing.isMinimized?.()) await existing.unminimize();
     if (route === 'usage-guide') await existing.unminimize();
     if (route === 'editor' && tab.startsWith('cloud:')) { await existing.show(); await existing.setFocus(); throw new Error('请先完成或关闭当前话术编辑窗口，再生成新话术。'); }
     // 设置页复用现有窗口时也更新入口上下文，尤其是同名分类必须按所点击的ID预选。
@@ -82,13 +116,14 @@ export async function openWindow(route: 'editor' | 'file-editor' | 'settings' | 
     if (route === 'delete-confirm') await emitTo(route, 'deletion-navigation', { id, kind: tab });
     await existing.show(); await existing.setFocus(); return;
   }
-  const query = new URLSearchParams({ id, afterId, tab, categoryId, groupId, teamId, libraryId });
   const sort = route === 'common-sort' || route === 'category-sort' || route === 'file-sort';
   const deleting = route === 'delete-confirm', recycling = route === 'recycle-bin', managing = route === 'team-management' || route === 'user-management';
   const monitor = route === 'file-editor' ? await currentMonitor() : null;
   const available = monitor ? { width: monitor.workArea.size.width / monitor.scaleFactor, height: monitor.workArea.size.height / monitor.scaleFactor } : { width: 900, height: 600 };
   const window = new WebviewWindow(route, {
-    url: `index.html#${route}?${query}`, title: managing ? `${route === 'user-management' ? '账号管理' : '共享话术管理'} · 闪语` : deleting ? '删除确认 · 闪语' : recycling ? '回收站 · 闪语' : route === 'file-sort' ? '文件快速排序 · 闪语' : route === 'editor' ? '话术编辑 · 闪语' : route === 'settings' ? '设置 · 闪语' : route === 'common-editor' ? '常用短语 · 闪语' : route === 'category-sort' ? '分类排序 · 闪语' : route === 'common-sort' ? '常用短语排序 · 闪语' : '文件关联 · 闪语',
+    url: `index.html#${route}?${query}${reusable ? '&reusable=1' : ''}`,
+    visible: !reusable, focus: !reusable,
+    title: managing ? `${route === 'user-management' ? '账号管理' : '共享话术管理'} · 闪语` : deleting ? '删除确认 · 闪语' : recycling ? '回收站 · 闪语' : route === 'file-sort' ? '文件快速排序 · 闪语' : route === 'editor' ? '话术编辑 · 闪语' : route === 'settings' ? '设置 · 闪语' : route === 'common-editor' ? '常用短语 · 闪语' : route === 'category-sort' ? '分类排序 · 闪语' : route === 'common-sort' ? '常用短语排序 · 闪语' : '文件关联 · 闪语',
     width: route === 'user-management' ? 620 : managing ? 680 : deleting ? 384 : recycling ? 830 : route === 'file-editor' ? 510 : route === 'common-editor' ? 380 : sort ? 550 : 594, height: route === 'user-management' ? 620 : managing ? 600 : deleting ? 256 : recycling ? 500 : route === 'file-editor' ? 250 : route === 'common-editor' ? 160 : sort ? 580 : 620,
     minWidth: route === 'user-management' ? 480 : managing ? 560 : deleting ? 384 : recycling ? 640 : route === 'file-editor' ? 450 : route === 'common-editor' ? 360 : sort ? 380 : 480, minHeight: managing ? 440 : deleting ? 256 : recycling ? 400 : route === 'file-editor' ? 230 : route === 'common-editor' ? 160 : sort ? 350 : 480,
     decorations: false, resizable: route !== 'common-editor' && !deleting, center: true,
@@ -118,7 +153,7 @@ export function useTeams() {
   return { status, version, loaded };
 }
 
-export function useTeamView(teamId: string, status: TeamStatus, version: number) {
+export function useTeamView(teamId: string, status: TeamStatus, version: number, summary = false) {
   const [loaded, setLoaded] = useState<{ teamId: string; userId: string; view: TeamView } | null>(null);
   const [error, setError] = useState('');
   const userId = status.user?.id || '';
@@ -126,9 +161,9 @@ export function useTeamView(teamId: string, status: TeamStatus, version: number)
   useEffect(() => {
     let active = true;
     if (!teamId || !allowed) { setLoaded(null); return; }
-    void call<TeamView>('get_team_view', { teamId }).then(view => { if (active) { setLoaded({ teamId, userId, view }); setError(''); } }).catch(e => { if (active) setError(String(e)); });
+    void call<TeamView>('get_team_view', { teamId, summary }).then(view => { if (active) { setLoaded({ teamId, userId, view }); setError(''); } }).catch(e => { if (active) setError(String(e)); });
     return () => { active = false; };
-  }, [teamId, userId, allowed, version]);
+  }, [teamId, userId, allowed, version, summary]);
   const info = status.teams.find(t => t.teamId === teamId);
   return { view: allowed && loaded?.teamId === teamId && loaded.userId === userId && loaded.view.team.lifecycleVersion === info?.lifecycleVersion && loaded.view.team.version >= info.version ? { ...loaded.view, team: { ...info, version: loaded.view.team.version } } : null, error };
 }

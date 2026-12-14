@@ -1,3 +1,5 @@
+import { layoutWindow } from './window-session.mjs';
+import { sessionClosed } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -226,7 +228,7 @@ try {
     assert.deepEqual((await page.evaluate(() => window.__categoryQA.menu.items)).map(i => i.text), ['新增话术', '新增同级分类', '重命名', '删除', '删除但保留话术', '复制到', '移动到', '快速排序二级分类']);
     assert.equal(await page.locator('.category-tabs .active').textContent(), '常用');
     await action('新增话术');
-    await page.waitForFunction(() => window.__categoryQA.commands.includes('plugin:webview|create_webview_window'));
+    await page.waitForFunction(() => window.__categoryQA.commands.includes('begin_window_session'));
     let editor;
     for (let i = 0; i < 30 && !editor; i++) { editor = context.pages().find(p => p.url().includes('#editor')); if (!editor) await delay(100); }
     assert.ok(editor); await editor.locator('.editor-form').waitFor(); await hook(editor);
@@ -283,7 +285,7 @@ try {
     assert.equal(await editor.locator('.editor-categories select').nth(0).inputValue(), second);
     assert.equal(await editor.locator('.editor-categories select').nth(1).inputValue(), '');
     const before = (await invoke('get_library')).phrases.length; await click(editor.getByRole('button', { name: '取消', exact: true }));
-    for (let i = 0; i < 40 && !editor.isClosed(); i++) await delay(50); assert.ok(editor.isClosed());
+    for (let i = 0; i < 40 && !sessionClosed(editor); i++) await delay(50); assert.ok(sessionClosed(editor));
     assert.equal((await invoke('get_library')).phrases.length, before);
     await blank(); await click(page.getByRole('menuitem', { name: '新增二级分类', exact: true }));
     await setInput(page, 'dialog input[name="name"]', '空白菜单新分组'); await click(page.locator('dialog').getByRole('button', { name: '取消', exact: true }));
@@ -356,8 +358,8 @@ try {
     await selects.nth(1).selectOption(duplicateGroup2); await setInput(editor, '#phrase-title', '选择器验证'); await editor.locator('.rich-segment').evaluate(el => { el.textContent = '同名分类仍独立关联'; el.dispatchEvent(new InputEvent('input', { bubbles: true })); });
     await editor.screenshot({ path: path.join(evidence, 'duplicate-category-editor.png') });
     await editor.locator('.editor-form').evaluate(form => form.requestSubmit());
-    for (let i = 0; i < 40 && !editor.isClosed(); i++) await delay(50);
-    assert.ok(editor.isClosed());
+    for (let i = 0; i < 40 && !sessionClosed(editor); i++) await delay(50);
+    assert.ok(sessionClosed(editor));
     const saved = (await invoke('get_library')).phrases.find(p => p.title === '选择器验证');
     assert.equal(saved.rootId, duplicateRoot2); assert.equal(saved.groupId, duplicateGroup2);
     await click(page.locator('.category-tabs button[title="111（同名 1）"]'));
@@ -502,14 +504,14 @@ try {
     await click(editor.getByRole('button', { name: '1+1', exact: true })); await click(editor.getByRole('button', { name: '自定义快捷键使用说明', exact: true }));
     await editor.screenshot({ path: path.join(evidence, 'shortcut-editor-help.png') }); await click(editor.locator('dialog').getByRole('button', { name: '取消', exact: true }));
     await setInput(editor, '#phrase-title', '双键序列保存验证'); await editor.locator('.rich-segment').evaluate(el => { el.textContent = '双键话术'; el.dispatchEvent(new InputEvent('input', { bubbles: true })); });
-    await editor.locator('.editor-form').evaluate(form => form.requestSubmit()); for (let i = 0; i < 40 && !editor.isClosed(); i++) await delay(50); assert.ok(editor.isClosed());
+    await editor.locator('.editor-form').evaluate(form => form.requestSubmit()); for (let i = 0; i < 40 && !sessionClosed(editor); i++) await delay(50); assert.ok(sessionClosed(editor));
     const p = (await invoke('get_library')).phrases.find(p => p.title === '双键序列保存验证'); assert.equal(p.shortcut, '1+1'); assert.equal(p.rootId, duplicateRoot2);
   });
   await check('底部短语横条按宽度换行，隐藏整栏且不留下菜单或新增按钮，设置可恢复', async () => {
     const current = (await invoke('get_library')).settings; await invoke('save_settings', { settings: { ...current, dockCommon: true } });
     for (const text of ['不客气，有问题随时联系我们哈。', '好的，有问题随时联系我们哈。', '收到 这边看下日志稍后给您回复', '接受一下', '麻烦输入下验证码']) await invoke('save_common_phrase', { phrase: { id: '', text, position: 0 } });
     const count = (await invoke('get_library')).commonPhrases.length;
-    const dock = context.pages().find(p => p.url().includes('#common-dock')); assert.ok(dock); await hook(dock); await dock.setViewportSize({ width: 580, height: 180 });
+    const dock = await layoutWindow(context, 'common-dock'); assert.ok(dock); await hook(dock); await dock.setViewportSize({ width: 580, height: 180 });
     await dock.getByRole('option', { name: '麻烦输入下验证码', exact: true }).waitFor();
     const positions = await dock.locator('[data-common]').evaluateAll(els => els.map(el => el.getBoundingClientRect().top)); assert.ok(Math.max(...positions) > Math.min(...positions));
     const before = await dock.locator('.common-phrases').boundingBox(); await dock.locator('.common-phrases').screenshot({ path: path.join(evidence, 'common-dock-wrapped.png') });
@@ -523,7 +525,7 @@ try {
     await invoke('save_settings', { settings: { ...hidden, dockCommon: true } });
     await dock.getByRole('option', { name: '麻烦输入下验证码', exact: true }).waitFor(); assert.equal(await dock.getByRole('option').count(), count);
   });
-  const dock = context.pages().find(p => p.url().includes('#common-dock')); assert.ok(dock); await hook(dock);
+  const dock = await layoutWindow(context, 'common-dock'); assert.ok(dock); await hook(dock);
   const choose = async (view, label) => {
     const input = view.getByLabel(label, { exact: true });
     const checked = await input.getAttribute('type') === 'checkbox' ? !await input.isChecked() : true;

@@ -1,3 +1,4 @@
+﻿import { sessionClosed, waitForSessionClose } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -5,7 +6,7 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 
-// 隐藏的实际客户端使用独立数据库；系统复制、打开文件、发送和窗口聚焦只记录请求。
+// 隔离的实际客户端使用独立数据库；系统复制、打开文件、发送和窗口聚焦只记录请求。
 // 数据管理、图片导入、备份、窗口创建和 DOM 交互仍执行实际代码，不触碰正式客户端。
 const repo = process.cwd(), evidence = path.join(repo, '.build', 'library-ui-' + Date.now());
 await fs.mkdir(evidence, { recursive: true });
@@ -31,7 +32,7 @@ const hook = async view => view.evaluate(() => {
     if (cmd === 'deliver_content') return response({ status: 'submitted', completedSegments: 1, completedBlocks: 1, error: null });
     if (cmd === 'plugin:webview|create_webview_window') args = { ...args, options: { ...args.options, visible: false, focus: false, skipTaskbar: true } };
     if (cmd === 'plugin:dialog|confirm') return response(qa.confirm);
-    if (cmd === 'plugin:dialog|message') return response(args.buttons === 'OkCancel' && !qa.confirm ? 'Cancel' : 'Ok');
+    if (cmd === 'plugin:dialog|message') return response(args.buttons?.OkCancelCustom?.[qa.confirm ? 0 : 1] ?? (args.buttons === 'OkCancel' && !qa.confirm ? 'Cancel' : 'Ok'));
     if (cmd === 'plugin:dialog|open') return response(qa.paths);
     return original(input, { ...init, body: JSON.stringify(args) });
   };
@@ -53,7 +54,7 @@ const form = async (target, selector = 'dialog') => { await target.locator(selec
 const category = (name, kind = 'phrase', parentId = null) => invoke('save_category', { category: { id: '', name, kind, parentId, position: 0, background: '#84c394' } });
 const phrase = (title, rootId, groupId = null, blocks = [{ kind: 'text', text: '您好，欢迎使用闪语。' }], shortcut = '') => invoke('save_phrase', { phrase: { id: '', rootId, groupId, title, color: '#ff5100', background: '#ffffcc', shortcut, position: 0, segments: [{ blocks }] }, afterId: null });
 const requests = target => target.evaluate(() => window.__libraryQA.requests);
-const finish = async (target, name = '确定') => { const closed = target.waitForEvent('close'); await click(target.getByRole('button', { name, exact: true })); await closed; };
+const finish = async (target, name = '确定') => { await click(target.getByRole('button', { name, exact: true })); await waitForSessionClose(target); };
 const moveFirst = async target => { const first = target.getByRole('option').first(); await first.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))); await target.getByRole('option', { selected: true }).waitFor(); await first.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }))); };
 // 只派发本页的粘贴事件，不读写系统剪贴板；图片解码、落盘与保存仍走实际 Rust 服务。
 const pasteImage = (input, bytes) => input.evaluate((el, bytes) => {
@@ -62,7 +63,7 @@ const pasteImage = (input, bytes) => input.evaluate((el, bytes) => {
 }, bytes);
 async function deletion(id, isCategory = false) {
   if (isCategory) await right(page.getByRole('button', { name: id, exact: true })); else await right(row(id));
-  await menu('删除'); return view('delete-confirm', '.deletion-window');
+  await menu(isCategory ? '移入回收站' : '删除'); return view('delete-confirm', '.deletion-window');
 }
 async function searchRecycle(target, query) {
   await target.getByRole('textbox', { name: '搜索回收站' }).fill(query);
@@ -86,6 +87,8 @@ try {
     try { await invoke('save_settings', { settings: { ...initial.settings, dock: false, dockCommon: false, pinned: false, customHotkeys: false, searchHotkey: '8', windowHotkey: '9', commonHotkey: '0' } }); break; }
     catch (error) { if (i >= 30 || !String(error).includes('服务尚未启动')) throw error; await delay(100); }
   }
+  // 后台启动的隐藏主窗会进入休眠，交互验收先走实际唤醒路径。
+  await invoke('window_action', { action: 'show' });
   await check('设置局部保存不重读整库，保留数值草稿、焦点、滚动和当前页签', async () => {
     await click(page.getByRole('button',{name:'设置',exact:true}));
     const settings=await view('settings','.settings-window');
@@ -163,6 +166,22 @@ try {
     await invoke('delete_category', { libraryId: initial.libraryId, id: newCategory.id, keepPhrases: false, recycle: false });
   });
   const root = await category('客服'), group = await category('通用', 'phrase', root);
+  await check('列表只读取摘要，修改背景色和快捷键保留完整多段正文并拒绝旧修订', async () => {
+    const segments = ['长文本🌿'.repeat(100), '第二段\n保留换行'].map(text => ({ blocks: [{ kind: 'text', text }] }));
+    const id = await invoke('save_phrase', { phrase: { id: '', rootId: root, groupId: null, title: '摘要回归', color: '', background: '', shortcut: '', position: 0, segments } });
+    const summary = () => invoke('get_library', { cached: true, summary: true });
+    const key = lib => `private:${lib.libraryId}:phrase:${id}:${lib.privateRevisions['phrase:' + id]}`;
+    const before = await summary();
+    assert.equal([...before.phrases.find(p => p.id === id).segments[0].blocks[0].text].length, 160);
+    await invoke('change_phrase_metadata', { key: key(before), background: '#abcdef' });
+    await assert.rejects(invoke('change_phrase_metadata', { key: key(before), shortcut: 'Ctrl+F6' }), /已更新/);
+    await invoke('change_phrase_metadata', { key: key(await summary()), shortcut: 'Ctrl+F6' });
+    const original = (await invoke('get_library')).phrases.find(p => p.id === id);
+    assert.deepEqual(original.segments, segments);
+    assert.equal(original.background, '#abcdef');
+    assert.equal(original.shortcut, 'Ctrl+F6');
+    await invoke('delete_item', { kind: 'phrase', id, recycle: false });
+  });
   const textId = await phrase('文字话术', root), imageId = await phrase('进群图文', root, group);
   const sample = path.join(repo, 'src-tauri/icons/icon.png'), sourceFiles = ['原文件 A.txt', '原文件 B.txt', '原文件 C.txt', '原文件 D.txt'].map(name => path.join(evidence, name));
   for (const file of sourceFiles) await fs.writeFile(file, '源文件保留：' + path.basename(file));
@@ -214,7 +233,7 @@ try {
     await editor.evaluate(paths => window.__libraryQA.paths = paths, [sourceFiles[0]]); await click(editor.getByRole('button', { name: '文件', exact: true })); await click(editor.getByRole('button', { name: '本机文件', exact: true })); await editor.locator('.inline-file').waitFor();
     await click(editor.getByRole('button', { name: '添加分段', exact: true })); await editor.getByRole('textbox', { name: '第2段文字', exact: true }).fill('第二段\n保留中文与换行');
     await editor.screenshot({ path: path.join(evidence, 'inline-image-editor.png') }); await click(editor.getByRole('button', { name: '确定', exact: true }));
-    await editor.waitForEvent('close').catch(() => {});
+    await waitForSessionClose(editor);
     const saved = (await invoke('get_library')).phrases.find(p => p.id === imageId); assert.equal(saved.segments.length, 2);
     assert.deepEqual(saved.segments[0].blocks.map(b => b.kind), ['text', 'image', 'text', 'file', 'text']);
     assert.equal(saved.segments[0].blocks[0].text, '前文'); assert.match(saved.segments[0].blocks[2].text, /^\d{4}-\d{2}-\d{2}$/); assert.equal(saved.segments[0].blocks[4].text, '后文');
@@ -397,7 +416,7 @@ try {
     const bounds = await page.locator('.context-menu').evaluate(el => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, right: b.right, bottom: b.bottom, height: b.height, scroll: el.scrollHeight, overflow: getComputedStyle(el).overflowY }; });
     assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.right <= 300 && bounds.bottom <= 400); assert.ok(bounds.scroll > bounds.height); assert.equal(bounds.overflow, 'auto'); await page.screenshot({ path: path.join(evidence, 'file-menu-small-window.png') });
     assert.ok(await page.locator('.context-menu').evaluate(el => { const b = el.getBoundingClientRect(); return !!document.elementFromPoint(b.x + b.width / 2, Math.min(b.bottom - 5, 340))?.closest('.context-menu'); }));
-    for (const target of views) if (!target.isClosed()) assert.deepEqual(await target.locator('.client-window').evaluate(el => { const s = getComputedStyle(el); return [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomLeftRadius, s.borderBottomRightRadius]; }), ['0px', '0px', '0px', '0px']);
+    for (const target of views) if (!sessionClosed(target)) assert.deepEqual(await target.locator('.client-window').evaluate(el => { const s = getComputedStyle(el); return [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomLeftRadius, s.borderBottomRightRadius]; }), ['0px', '0px', '0px', '0px']);
   });
   // 缓存管理的批量删除只在本脚本独立库执行，素材与源文件逐项读取后核对保留。
   await page.setViewportSize({ width: 330, height: 720 });
@@ -418,21 +437,21 @@ try {
     for (let i = 0; i < assetNames.length; i++) assert.deepEqual(await fs.readFile(path.join(assetsDir, assetNames[i])), assetContents[i]);
     for (let i = 0; i < retainedSources.length; i++) assert.deepEqual(await fs.readFile(retainedSources[i]), sourceContents[i]);
   };
-  await check('缓存页按参考图分区，展示本地删除与缓存清理入口，窗口保持隐藏', async () => {
-    assert.deepEqual(await cacheView.locator('.cache-settings h2').allTextContents(), ['一键删除（请谨慎操作）', '清理本地缓存']);
-    assert.deepEqual(await cacheView.locator('.cache-settings .setting-buttons button').allTextContents(), ['个人话术', '常用短语', '清理缩略图', '清理临时文件']);
+  await check('缓存页按参考图分区，展示本地删除与缓存清理入口', async () => {
+    assert.deepEqual(await cacheView.locator('.cache-settings h2').allTextContents(), ['本地缓存', '删除内容']);
+    assert.deepEqual(await cacheView.locator('.cache-settings .setting-buttons button').allTextContents(), ['清理缩略图', '清理临时文件', '打开缓存文件夹', '删除个人话术', '删除常用短语']);
     assert.equal(await cacheView.getByText(/云端|公司话术|共享话术|表情/).count(), 0);
-    await click(cacheView.getByRole('button', { name: '打开本地缓存文件夹', exact: true }));
+    await click(cacheView.getByRole('button', { name: '打开缓存文件夹', exact: true }));
     assert.deepEqual((await requests(cacheView)).filter(c => c.cmd === 'open_directory').at(-1).args, { kind: 'cache' });
     const buttons = await cacheView.locator('.setting-buttons button').evaluateAll(els => els.map(el => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; }));
-    assert.equal(buttons[0].y, buttons[1].y); assert.equal(buttons[2].y, buttons[3].y); for (const button of buttons) assert.equal(button.height, 32);
-    assert.equal(await invoke('plugin:window|is_visible', {}, cacheView), false);
+    assert.equal(buttons[0].y, buttons[1].y); assert.equal(buttons[3].y, buttons[4].y); for (const button of buttons) assert.equal(button.height, 32);
+    assert.equal(await cacheView.locator('.cache-settings').count(), 1);
     await cacheView.screenshot({ path: path.join(evidence, 'cache-management-aligned.png') });
   });
   await check('两类整库删除均需确认，取消保留全部内容；个人话术默认勾选回收', async () => {
     const before = await currentLibrary();
     for (const label of ['个人话术', '常用短语']) {
-      await click(cacheView.getByRole('button', { name: label, exact: true })); await cacheView.locator('dialog[open]').waitFor();
+      await click(cacheView.getByRole('button', { name: '删除' + label, exact: true })); await cacheView.locator('dialog[open]').waitFor();
       if (label === '个人话术') { assert.equal(await cacheView.locator('input[name="recycle"]').isChecked(), true); await cacheView.screenshot({ path: path.join(evidence, 'cache-delete-phrases-confirm.png') }); }
       else { assert.ok((await cacheView.locator('dialog').textContent()).includes('删除后无法恢复')); await cacheView.screenshot({ path: path.join(evidence, 'cache-delete-common-confirm.png') }); }
       await click(cacheView.getByRole('button', { name: '取消', exact: true })); await cacheView.locator('dialog').waitFor({ state: 'detached' });
@@ -441,7 +460,7 @@ try {
   });
   await check('确认期间另一窗口新增内容，两类旧确认均拒绝删除并保留错误提示', async () => {
     for (const label of ['个人话术', '常用短语']) {
-      await click(cacheView.getByRole('button', { name: label, exact: true })); await cacheView.locator('dialog[open]').waitFor();
+      await click(cacheView.getByRole('button', { name: '删除' + label, exact: true })); await cacheView.locator('dialog[open]').waitFor();
       if (label === '个人话术') await phrase('确认期间新增', cacheRoot);
       else await invoke('save_common_phrase', { phrase: { id: '', text: '确认期间新增', position: 0 } });
       const before = await currentLibrary(), recycled = await currentRecycle();
@@ -461,32 +480,34 @@ try {
   });
   await check('删除全部个人话术默认进入回收站，保留其他本地内容并可完整还原', async () => {
     const before = await currentLibrary(), oldRecords = await currentRecycle();
-    await click(cacheView.getByRole('button', { name: '个人话术', exact: true })); await form(cacheView);
+    await click(cacheView.getByRole('button', { name: '删除个人话术', exact: true })); await form(cacheView);
     const after = await currentLibrary(); assert.equal(after.phrases.length, 0);
-    for (const key of ['categories', 'commonPhrases', 'files', 'settings']) assert.deepEqual(after[key], before[key]); await assertAssetsRetained();
+    assert.deepEqual(after.categories, before.categories.filter(c => c.kind === 'file'));
+    for (const key of ['commonPhrases', 'files', 'settings']) assert.deepEqual(after[key], before[key]); await assertAssetsRetained();
     const records = await currentRecycle(); const added = records.filter(r => !oldRecords.some(old => old.id === r.id));
-    assert.equal(added.length, before.phrases.length); assert.deepEqual(records.filter(r => oldRecords.some(old => old.id === r.id)), oldRecords);
+    assert.equal(added.length, before.categories.filter(c => c.kind === 'phrase' && !c.parentId).length); assert.deepEqual(records.filter(r => oldRecords.some(old => old.id === r.id)), oldRecords);
     await invoke('restore_recycled', { ids: added.map(r => r.id), withoutShortcuts: false });
     assert.deepEqual(orderedPhrases(await currentLibrary()), orderedPhrases(before)); assert.deepEqual(await currentRecycle(), oldRecords);
   });
   await check('常用短语确认后永久删除，只清空短语且不增加回收记录', async () => {
     const before = await currentLibrary(), oldRecords = await currentRecycle();
-    await click(cacheView.getByRole('button', { name: '常用短语', exact: true })); await form(cacheView);
+    await click(cacheView.getByRole('button', { name: '删除常用短语', exact: true })); await form(cacheView);
     const after = await currentLibrary(); assert.equal(after.commonPhrases.length, 0);
     for (const key of ['phrases', 'categories', 'files', 'settings']) assert.deepEqual(after[key], before[key]); assert.deepEqual(await currentRecycle(), oldRecords);
-    await assertAssetsRetained(); await cacheView.waitForFunction(() => [...document.querySelectorAll('.cache-settings button')].find(el => el.textContent === '常用短语')?.disabled);
+    await assertAssetsRetained(); await cacheView.waitForFunction(() => [...document.querySelectorAll('.cache-settings button')].find(el => el.textContent === '删除常用短语')?.disabled);
   });
   await check('话术明确取消回收后永久删除，空库禁用入口，最小设置窗口布局无溢出', async () => {
     const before = await currentLibrary(), oldRecords = await currentRecycle();
-    await click(cacheView.getByRole('button', { name: '个人话术', exact: true })); await click(cacheView.locator('input[name="recycle"]')); await form(cacheView);
+    await click(cacheView.getByRole('button', { name: '删除个人话术', exact: true })); await click(cacheView.locator('input[name="recycle"]')); await form(cacheView);
     const after = await currentLibrary(); assert.equal(after.phrases.length, 0);
-    for (const key of ['categories', 'files', 'settings']) assert.deepEqual(after[key], before[key]); assert.deepEqual(await currentRecycle(), oldRecords); await assertAssetsRetained();
-    await cacheView.waitForFunction(() => [...document.querySelectorAll('.cache-settings button')].find(el => el.textContent === '个人话术')?.disabled);
+    assert.deepEqual(after.categories, before.categories.filter(c => c.kind === 'file'));
+    for (const key of ['files', 'settings']) assert.deepEqual(after[key], before[key]); assert.deepEqual(await currentRecycle(), oldRecords); await assertAssetsRetained();
+    await cacheView.waitForFunction(() => [...document.querySelectorAll('.cache-settings button')].find(el => el.textContent === '删除个人话术')?.disabled);
     if (await cacheView.getByRole('status').count()) await click(cacheView.getByRole('status'));
     await cacheView.setViewportSize({ width: 480, height: 480 }); const geometry = await cacheView.locator('.settings-content').evaluate(el => ({ width: el.clientWidth, scroll: el.scrollWidth })); assert.ok(geometry.scroll <= geometry.width + 1);
     await cacheView.screenshot({ path: path.join(evidence, 'cache-management-empty-compact.png') });
   });
-  const report = { date: new Date().toISOString(), scope: 'recycle-file-library-inline-images-local-cache', checks: results.length, results, limits: ['实际客户端保持隐藏并使用独立测试数据；未操作正式客户端或实体键鼠', '发送、剪贴板复制和系统打开只验证请求身份与参数，实际系统效果未在本轮验收', '中文与换行通过DOM输入验证，实体中文输入法、不同DPI和多显示器未在本轮验收', '新装、升级、卸载未在本轮重验'] };
+  const report = { date: new Date().toISOString(), scope: 'recycle-file-library-inline-images-local-cache', checks: results.length, results, limits: ['实际客户端使用独立测试数据；未操作正式客户端或实体键鼠', '发送、剪贴板复制和系统打开只验证请求身份与参数，实际系统效果未在本轮验收', '中文与换行通过DOM输入验证，实体中文输入法、不同DPI和多显示器未在本轮验收', '新装、升级、卸载未在本轮重验'] };
   await fs.writeFile(path.join(evidence, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify({ evidence, checks: results.length }, null, 2));
 } catch (error) {
   for (const target of views) if (!target.isClosed()) await target.screenshot({ path: path.join(evidence, 'failure-' + (target.url().split('#')[1]?.split('?')[0] || 'main') + '.png') }).catch(() => {});

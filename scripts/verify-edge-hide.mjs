@@ -1,3 +1,4 @@
+import { sessionClosed } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -387,7 +388,7 @@ try {
       assert.equal(await settingsPage.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       await settingsPage.screenshot({ path: path.join(evidence, 'settings-' + width + '.png') });
     }
-    await settingsPage.getByRole('button', { name: '关闭窗口' }).evaluate(el => el.click()); await poll(() => settingsPage.isClosed(), '关闭设置');
+    await settingsPage.getByRole('button', { name: '关闭窗口' }).evaluate(el => el.click()); await poll(() => sessionClosed(settingsPage), '关闭设置');
   });
   await check('设置打开及设置输入期间左右贴边仍收起，设置窗口位置和焦点不变', async () => {
     for (const side of ['left', 'right']) {
@@ -405,7 +406,7 @@ try {
       await atEdge(side); await expanded(side); await away(); await hidden(side);
       const after = await native(['-Handle', String(settingsWindow.handle)]);
       assert.deepEqual(after.rect, before.rect); assert.equal((await inspect()).foreground, settingsWindow.handle);
-      await settingsPage.getByRole('button', { name: '关闭窗口' }).evaluate(el => el.click()); await poll(() => settingsPage.isClosed(), '关闭设置');
+      await settingsPage.getByRole('button', { name: '关闭窗口' }).evaluate(el => el.click()); await poll(() => sessionClosed(settingsPage), '关闭设置');
     }
   });
   await check('手动隐藏与非托盘最小化清除边条，重新显示恢复完整尺寸', async () => {

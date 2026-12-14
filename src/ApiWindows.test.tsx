@@ -14,6 +14,33 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({ WebviewWindow: class {
 } }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+it('空闲编辑器接受新会话后等页面就绪再显示，不提前展示旧内容', async () => {
+  const editor = { show: vi.fn(), setFocus: vi.fn() };
+  windows.getByLabel.mockResolvedValue(editor);
+  windows.invoke.mockImplementation(async name => name === 'begin_window_session' ? 'reused' : undefined);
+  await openWindow('editor', 'p2', '', 'cloud:1:asset', 'root', 'group');
+  const session = windows.invoke.mock.calls.find(([name]) => name === 'begin_window_session')?.[1];
+  expect(new URLSearchParams(session.query).get('id')).toBe('p2');
+  expect(windows.created).not.toHaveBeenCalled();
+  expect(editor.show).not.toHaveBeenCalled();
+  expect(editor.setFocus).not.toHaveBeenCalled();
+  windows.invoke.mockReset();
+});
+
+it('云目录未返回时主窗口已可用，过期目录不会覆盖后续刷新', async () => {
+  let finish!: (files: unknown[]) => void;
+  const first = { libraryId: 'a', phrases: [], files: [{ id: 'cached', cloud: {} }] };
+  windows.invoke.mockImplementation(async name => name === 'refresh_linked_files'
+    ? new Promise(resolve => { finish = resolve; }) : first);
+  const hook = renderHook(() => useLibrary());
+  await waitFor(() => expect(hook.result.current.library?.files[0].id).toBe('cached'));
+  windows.invoke.mockResolvedValue({ libraryId: 'b', phrases: [], files: [] });
+  await act(() => hook.result.current.refresh());
+  await act(async () => finish([{ id: 'stale' }]));
+  expect(hook.result.current.library?.files).toEqual([]);
+  expect(hook.result.current.library?.libraryId).toBe('b');
+});
+
 it('从云文件新建话术遇到已有编辑器只聚焦，拒绝替换已有草稿', async () => {
   const editor = { show: vi.fn(async () => {}), setFocus: vi.fn(async () => {}) }; windows.getByLabel.mockResolvedValue(editor);
   await expect(openWindow('editor', '', '', 'cloud:1:asset', 'root', 'group')).rejects.toThrow('请先完成或关闭当前话术编辑窗口');
@@ -23,10 +50,13 @@ it('从云文件新建话术遇到已有编辑器只聚焦，拒绝替换已有�
 it('异步查询窗口期间切换个人库，编辑窗口仍携带入口原库和分类', async () => {
   windows.invoke.mockResolvedValue({ libraryId: 'original', phrases: [] });
   const hook = renderHook(() => useLibrary()); await waitFor(() => expect(hook.result.current.library?.libraryId).toBe('original'));
-  let resolve!: (value: null) => void; windows.getByLabel.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  let resolve!: (value: string) => void;
+  windows.invoke.mockImplementation(async name => name === 'begin_window_session'
+    ? new Promise<string>(done => { resolve = done; }) : { libraryId: 'changed', phrases: [] });
   const opening = openWindow('editor', '', '', 'cloud:1:asset', 'root', 'group');
-  windows.invoke.mockResolvedValue({ libraryId: 'changed', phrases: [] }); await hook.result.current.refresh();
-  resolve(null); await opening;
+  await waitFor(() => expect(resolve).toBeDefined());
+  await act(() => hook.result.current.refresh());
+  resolve('create'); await opening;
   const query = new URLSearchParams(windows.created.mock.calls[0][1].url.split('?')[1]);
   expect(query.get('libraryId')).toBe('original'); expect(query.get('categoryId')).toBe('root'); expect(query.get('groupId')).toBe('group');
 });

@@ -1,6 +1,6 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { App } from './App';
+import { App } from './WindowHost';
 import { call, openWindow, useLibrary } from './api';
 
 const callbacks = vi.hoisted(() => new Map<string, (event: { payload: string }) => void>());

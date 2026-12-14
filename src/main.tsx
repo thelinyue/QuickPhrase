@@ -10,4 +10,4 @@ void startDiagnosticObserver().catch(() => {});
 const root = createRoot(document.getElementById('root')!);
 if (location.hash.split('?')[0] === '#minimized-float') root.render(<React.StrictMode><MinimizedFloat /></React.StrictMode>);
 else if (location.hash.split('?')[0] === '#common-menu') void import('./CommonMenu').then(({ CommonMenuWindow }) => root.render(<React.StrictMode><CommonMenuWindow /></React.StrictMode>));
-else void import('./App').then(({ App }) => root.render(<React.StrictMode><App /></React.StrictMode>));
+else void import('./WindowHost').then(({ App }) => root.render(<React.StrictMode><App /></React.StrictMode>));

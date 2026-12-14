@@ -55,6 +55,33 @@ pub struct Phrase {
     pub segments: Vec<Segment>,
 }
 impl Phrase {
+    /// 主列表仅展示单行摘要和素材类型、数量。编辑、预览、搜索和发送各自读取原文。
+    pub(crate) fn retain_summary(&mut self) {
+        let summary: String = self
+            .text()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(160)
+            .collect();
+        let mut blocks = vec![Block::Text { text: summary }];
+        for block in self.segments.drain(..).flat_map(|segment| segment.blocks) {
+            match block {
+                Block::Text { .. } => {}
+                Block::Image { name, .. } => blocks.push(Block::Image {
+                    path: String::new(),
+                    name,
+                }),
+                Block::File { name, .. } => blocks.push(Block::File {
+                    path: String::new(),
+                    name,
+                }),
+            }
+        }
+        self.segments.push(Segment { blocks });
+    }
+
     pub fn text(&self) -> String {
         self.segments
             .iter()

@@ -54,14 +54,15 @@ function DockIllustration({ settings }: { settings: Settings }) {
 
 /** 设置只展示本地可用功能；保存完成后通知各窗口，原生窗口行为也使用同一份设置。
  * 点击行为的新字段使用旧规则作为默认值，升级或恢复旧备份不会自动启用直接发送。 */
-type SettingsWindowProps = { library: Library; initialTab: string; initialCategoryId?: string; initialTeamId?: string };
+type SettingsWindowProps = { onCacheActive?: (active: boolean) => void; library: Library; initialTab: string; initialCategoryId?: string; initialTeamId?: string };
 export function SettingsWindow(props: SettingsWindowProps) {
   return <SettingsSaveScope><SettingsContent {...props} /></SettingsSaveScope>;
 }
-function SettingsContent({ library, initialTab, initialCategoryId = '', initialTeamId = '' }: SettingsWindowProps) {
+function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId = '', initialTeamId = '' }: SettingsWindowProps) {
   const [tab, setTab] = useState(tabs.includes(accountTab(initialTab)) ? accountTab(initialTab) : tabs[0]); const [saving, setSaving] = useState(false);
   const notices = useNotices(); const setMessage = notices.error;
   const { settings, change, errors, busy, pending, flush } = useSettingsSave(library.settings, library.libraryId, library.settingsRevision);
+  useEffect(() => { onCacheActive?.(tab === '缓存管理'); }, [onCacheActive, tab]);
   const prepare = useSettingsPreparation(), navigating = useRef(false);
   const closeBusy = useCloseBusy();
   useSettingsCommit(async () => {
@@ -139,7 +140,7 @@ function SettingsContent({ library, initialTab, initialCategoryId = '', initialT
   async function clear(kind: string) { try { await call('clear_cache', { kind }); setCache(await call<number>('cache_info')); notices.success('缓存已清理'); } catch (e) { setMessage(String(e)); } }
   /** 确认窗口固定本次内容主键；其他窗口新增或删除后由后端拒绝旧列表，避免误删未确认内容。 */
   function deleteLocal(kind: 'phrase' | 'common') {
-    const ids = (kind === 'phrase' ? library.phrases : library.commonPhrases).map(item => item.id); const label = kind === 'phrase' ? '个人话术' : '常用短语';
+    const ids = kind === 'phrase' ? library.deletionIds ?? library.phrases.map(item => item.id) : library.commonPhrases.map(item => item.id); const label = kind === 'phrase' ? '个人话术' : '常用短语';
     const libraryId = library.libraryId;
     const categoryIds = phraseCategories.map(c => c.id);
     const rootCount = phraseCategories.filter(c => !c.parentId).length;
@@ -206,7 +207,7 @@ function SettingsContent({ library, initialTab, initialCategoryId = '', initialT
   </div>;
   else if (tab === '缓存管理') content = <div className="cache-settings">
     <section className="setting-block"><div className="settings-section-heading"><h2 className="settings-heading">本地缓存</h2><span className="settings-hint">{(cache / 1024 / 1024).toFixed(2)} MB</span></div><div className="setting-buttons"><Button onClick={() => void clear('thumbnails')}>清理缩略图</Button><Button onClick={() => void clear('temp')}>清理临时文件</Button><Button variant="text" onClick={() => folder('cache')}>打开缓存文件夹</Button></div><p className="settings-hint">清理缓存会保留话术、图片素材和关联的原文件。</p></section>
-    <section className="setting-block"><h2 className="settings-heading">删除内容</h2><div className="setting-buttons"><Button danger disabled={!library.phrases.length && !phraseCategories.length} onClick={() => deleteLocal('phrase')}>删除个人话术</Button><Button danger disabled={!library.commonPhrases.length} onClick={() => deleteLocal('common')}>删除常用短语</Button></div></section>
+    <section className="setting-block"><h2 className="settings-heading">删除内容</h2><div className="setting-buttons"><Button danger disabled={(!!onCacheActive && !library.deletionIds) || (!(library.deletionIds ?? library.phrases).length && !phraseCategories.length)} onClick={() => deleteLocal('phrase')}>删除个人话术</Button><Button danger disabled={!library.commonPhrases.length} onClick={() => deleteLocal('common')}>删除常用短语</Button></div></section>
   </div>;
   else content = <><div className="about-brand"><img src="/shanyu.png" width="72" height="72" alt="" draggable={false} /><div><h2 className="settings-heading">闪语 QuickPhrase</h2><p>Windows 本地话术工具{appVersion && ` · v${appVersion}`}</p></div></div><UpdateSettings /><section className="setting-block"><div className="settings-section-heading"><h2 className="settings-heading">本地数据目录</h2><div className="setting-buttons"><Button variant="text" onClick={() => folder('data')}>打开数据文件夹</Button><Button disabled={!dataDirectory?.path || choosingDirectory || saving || pending} onClick={() => void chooseDataDirectory()}>{choosingDirectory ? '选择中…' : '更换目录'}</Button></div></div><p className="data-path">{dataDirectory?.path || '正在读取…'}</p>{dataDirectory?.message && <p role="status">{dataDirectory.message}</p>}<p className="settings-hint">升级与卸载会保留本地数据。</p></section></>;
   if (tab === '账号与团队') content = <TeamSettings />;

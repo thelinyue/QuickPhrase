@@ -35,6 +35,7 @@ mod update_activity;
 mod update_protocol;
 mod updater;
 mod wecom_replies;
+mod window_sessions;
 mod window_size;
 
 use delivery::{DeliveryReport, Mode};
@@ -138,14 +139,31 @@ fn shortcut_conflict(settings: &Settings, phrases: &[Phrase]) -> Result<()> {
     Ok(())
 }
 #[tauri::command]
-async fn get_library(state: State<'_, AppState>) -> Result<private_commands::ClientLibrary> {
+async fn get_library(
+    state: State<'_, AppState>,
+    cached: Option<bool>,
+    summary: Option<bool>,
+) -> Result<private_commands::ClientLibrary> {
     let epoch = state.teams.status().session_epoch;
     let mut library = private_commands::library(&state)?;
-    library.library.files = linked_files::view(&state).await?;
+    if summary.unwrap_or(false) {
+        for phrase in &mut library.library.phrases {
+            phrase.retain_summary();
+        }
+    }
+    library.library.files = if cached.unwrap_or(false) {
+        linked_files::cached_view(&state)?
+    } else {
+        linked_files::view(&state).await?
+    };
     if state.teams.status().session_epoch != epoch {
         return Err("账号已变化，旧资料已丢弃。".into());
     }
     Ok(library)
+}
+#[tauri::command]
+async fn refresh_linked_files(state: State<'_, AppState>) -> Result<Vec<model::LinkedFile>> {
+    linked_files::view(&state).await
 }
 #[tauri::command]
 fn search_content(state: State<AppState>, query: String) -> Result<Vec<store::SearchHit>> {
@@ -533,6 +551,32 @@ fn save_phrase(
     drop(store);
     changed(&app, &state)?;
     Ok(id)
+}
+/// 列表只携带摘要。快捷键和背景色更新在同一库和修订下读回完整正文，避免把摘要写入数据库。
+#[tauri::command]
+fn change_phrase_metadata(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    key: String,
+    shortcut: Option<String>,
+    background: Option<String>,
+) -> Result<String> {
+    let (mut phrase, revision, library_id) = {
+        let store = state.store.lock().unwrap();
+        let id = private_local::resolve_key(&store, &key, "phrase")?;
+        (
+            store.phrase(&id)?,
+            private_local::revision(&store, "phrase", &id)?,
+            private_local::identity(&store)?,
+        )
+    };
+    if let Some(value) = shortcut {
+        phrase.shortcut = value;
+    }
+    if let Some(value) = background {
+        phrase.background = value;
+    }
+    save_phrase(app, state, phrase, None, Some(revision), Some(library_id))
 }
 #[tauri::command]
 fn save_category(
@@ -1588,22 +1632,12 @@ fn change_data_directory(
     path: String,
 ) -> Result<()> {
     let handoff = update_activity::InstallHandoff::begin()?;
-    if app.webview_windows().keys().any(|label| {
-        label.starts_with("company-picker-")
-            || [
-                "editor",
-                "file-editor",
-                "common-editor",
-                "common-sort",
-                "category-sort",
-                "file-sort",
-                "team-management",
-                "user-management",
-                "delete-confirm",
-                "search-history-confirm",
-            ]
-            .contains(&label.as_str())
-    }) {
+    let sessions = app.state::<crate::window_sessions::Sessions>();
+    if app
+        .webview_windows()
+        .keys()
+        .any(|label| label == "search-history-confirm" || sessions.blocks_restart(label))
+    {
         return Err("请先保存并关闭编辑、排序或管理窗口。".into());
     }
     if state.delivery.busy.load(Ordering::Acquire)
@@ -1747,6 +1781,7 @@ pub fn run() {
     let page_launch = launch.clone();
     tauri::Builder::default()
         .manage(launch.clone())
+        .manage(window_sessions::Sessions::default())
         // 重复手动启动复用现有窗口；自启不能解除用户的手动隐藏。
         .plugin(tauri_plugin_single_instance::init(move |app, args, _| {
             if !args.iter().any(|arg| arg == "--autostart") {
@@ -1851,41 +1886,6 @@ pub fn run() {
             }
             updater::start_background(app.handle().clone());
             mcp::start(app.handle().clone());
-            tauri::WebviewWindowBuilder::new(
-                app,
-                "common-dock",
-                tauri::WebviewUrl::App("index.html#common-dock".into()),
-            )
-            .title("常用短语 · 闪语")
-            .inner_size(600.0, 34.0)
-            .decorations(false)
-            .resizable(false)
-            .skip_taskbar(true)
-            .focused(false)
-            .visible(false)
-            // Rust 创建的常驻窗口也关闭表单建议，与主窗口和动态编辑窗口一致。
-            .general_autofill_enabled(false)
-            .build()?;
-            // 短语菜单单独承载，窄底栏不会裁切；只管理短语，不承担聊天投递。
-            let menu = tauri::WebviewWindowBuilder::new(
-                app,
-                "common-menu",
-                tauri::WebviewUrl::App("index.html#common-menu".into()),
-            )
-            .title("短语菜单 · 闪语")
-            .inner_size(144.0, 130.0)
-            .decorations(false)
-            .shadow(true)
-            .resizable(false)
-            .skip_taskbar(true)
-            .always_on_top(true)
-            .focused(false)
-            .visible(false)
-            .general_autofill_enabled(false)
-            .build()?;
-            native
-                .common_menu_handle
-                .store(menu.hwnd()?.0 as i64, Ordering::Release);
             // 无激活浮层可以滚动和关闭，查看正文不会替换当前聊天输入目标。
             tauri::WebviewWindowBuilder::new(
                 app,
@@ -1904,45 +1904,7 @@ pub fn run() {
             .visible(false)
             .general_autofill_enabled(false)
             .build()?;
-            tauri::WebviewWindowBuilder::new(
-                app,
-                "shortcut-candidates",
-                tauri::WebviewUrl::App("index.html#shortcut-candidates".into()),
-            )
-            .title("快捷键候选 · 闪语")
-            .inner_size(370.0, 84.0)
-            .decorations(false)
-            .shadow(false)
-            .resizable(false)
-            .skip_taskbar(true)
-            .focused(false)
-            .focusable(false)
-            .always_on_top(true)
-            .visible(false)
-            .general_autofill_enabled(false)
-            .build()?;
             quick_search::prepare_window(app.handle()).map_err(std::io::Error::other)?;
-            // 恢复小条预先创建，首次最小化直接显示；页面独立于话术库与输入监测。
-            tauri::WebviewWindowBuilder::new(
-                app,
-                "minimized-float",
-                tauri::WebviewUrl::App("index.html#minimized-float".into()),
-            )
-            .title("悬浮窗 · 闪语")
-            .inner_size(88.0, 34.0)
-            .decorations(false)
-            .shadow(false)
-            .resizable(false)
-            .maximizable(false)
-            .minimizable(false)
-            .closable(false)
-            .skip_taskbar(true)
-            .focused(false)
-            .focusable(false)
-            .always_on_top(true)
-            .visible(false)
-            .general_autofill_enabled(false)
-            .build()?;
             native.start(app.handle()).map_err(std::io::Error::other)?;
             // 成员缓存和本机绑定在 TeamClient 创建时已恢复；必须在后台同步前加入监听表。
             // 未开启本人同步、离线或服务端内容未变化时，不会有后续内容通知补做这次刷新。
@@ -1950,11 +1912,9 @@ pub fn run() {
             team_commands::start(app.handle());
             private_sync.start(app.handle().clone());
             material_cache::start(app.handle().clone());
-            for label in ["main", "common-dock"] {
-                if let Some(window) = app.get_webview_window(label) {
-                    native::install_webview_shortcuts(&window, native.clone())
-                        .map_err(std::io::Error::other)?;
-                }
+            if let Some(window) = app.get_webview_window("main") {
+                native::install_webview_shortcuts(&window, native.clone())
+                    .map_err(std::io::Error::other)?;
             }
             use tauri::{
                 menu::{Menu, MenuItem},
@@ -2072,17 +2032,11 @@ pub fn run() {
             }
             search_history_confirm::window_event(window, event);
             quick_search::window_event(window, event);
+            let sessions = window.state::<window_sessions::Sessions>();
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                sessions.destroyed(window.label());
+            }
             if let Some(state) = window.try_state::<AppState>() {
-                if window.label() == "file-editor" || window.label().starts_with("company-picker-")
-                {
-                    let mut files = state.native.management_windows.file_windows.lock().unwrap();
-                    if matches!(event, tauri::WindowEvent::Destroyed) {
-                        files.remove(window.label());
-                    } else {
-                        files.insert(window.label().to_owned());
-                    }
-                }
-
                 if matches!(event, tauri::WindowEvent::Focused(false)) {
                     if let Ok(handle) = window.hwnd() {
                         // 原生失焦立即释放本窗口的输入标记，不清除另一窗口刚取得的输入锁。
@@ -2094,6 +2048,19 @@ pub fn run() {
                                 Ordering::Acquire,
                             );
                         }
+                    }
+                }
+                // 隐藏产生的失焦事件可能晚于会话结束，先清理输入标记，再跳过管理窗口登记。
+                if sessions.idle(window.label()) {
+                    return;
+                }
+                if window.label() == "file-editor" || window.label().starts_with("company-picker-")
+                {
+                    let mut files = state.native.management_windows.file_windows.lock().unwrap();
+                    if matches!(event, tauri::WindowEvent::Destroyed) {
+                        files.remove(window.label());
+                    } else {
+                        files.insert(window.label().to_owned());
                     }
                 }
                 let management_window = match window.label() {
@@ -2151,8 +2118,6 @@ pub fn run() {
                 search_history_confirm::open_search_history_confirm,
                 search_history_confirm::close_search_history_confirm,
                 common_menu::open_common_menu,
-                common_menu::get_common_menu,
-                common_menu::choose_common_menu,
                 common_menu::close_common_menu,
                 updater::get_update_status,
                 updater::save_update_config,
@@ -2228,6 +2193,12 @@ pub fn run() {
                 member_commands::set_member_subscription,
                 member_commands::download_member_materials,
                 get_library,
+                window_sessions::begin_window_session,
+                window_sessions::window_session,
+                window_sessions::finish_window_session,
+                window_sessions::release_idle_window,
+                refresh_linked_files,
+                private_commands::get_window_library,
                 diagnostics::diagnostics_status,
                 diagnostics::diagnostics_start,
                 diagnostics::diagnostics_stop,
@@ -2236,6 +2207,7 @@ pub fn run() {
                 diagnostics::diagnostics_frontend,
                 search_content,
                 save_phrase,
+                change_phrase_metadata,
                 validate_phrase_shortcut,
                 save_member_shortcut,
                 set_shortcut_input,

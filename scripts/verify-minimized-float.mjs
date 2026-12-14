@@ -1,3 +1,4 @@
+import { sessionClosed } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -13,7 +14,7 @@ const run = promisify(execFile), results = [], snapshots = [], handles = {};
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const output = path.join(evidence, 'native.json'), controls = path.join(evidence, 'control.json');
 const exe = path.join(repo, 'src-tauri/target/debug/QuickPhrase.exe'), data = path.join(evidence, 'data');
-let app, host, browser, page, floating, nonce = 0, env;
+let app, host, browser, page, nonce = 0, env;
 const read = async () => { try { return JSON.parse(await fs.readFile(output, 'utf8')); } catch { return null; } };
 const poll = async (fn, label) => { for (let i = 0; i < 160; i++) { const value = await fn(); if (value) return value; await delay(35); } throw new Error('等待超时：' + label); };
 const control = async (command, args = {}) => {
@@ -52,19 +53,7 @@ async function launch() {
   app = spawn(exe, ['--autostart'], { windowsHide: true, stdio: 'ignore', env });
   browser = await poll(async () => { try { return await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 1500 }); } catch { if (app.exitCode !== null) throw new Error('客户端提前退出'); return null; } }, 'WebView');
   page = await poll(() => browser.contexts()[0].pages().find(p => !new URL(p.url()).hash), '主页面'); await page.locator('.main-window').waitFor();
-  floating = await poll(() => browser.contexts()[0].pages().find(p => p.url().includes('#minimized-float')), '独立悬浮页面'); await floating.getByRole('button', { name: '打开闪语' }).waitFor({ state: 'attached' });
-  await floating.evaluate(() => {
-    const fetch = window.fetch.bind(window);
-    window.__floatQA = { commands: [], errors: [] };
-    window.fetch = async (input, init) => {
-      const url = new URL(typeof input === 'string' ? input : input.url);
-      const cmd = decodeURIComponent(url.pathname.slice(1));
-      window.__floatQA.commands.push(cmd);
-      try { return await fetch(input, init); }
-      catch (error) { window.__floatQA.errors.push({ cmd, error: String(error) }); throw error; }
-    };
-  });
-  for (const [name, title] of [['main', '闪语'], ['float', '悬浮窗 · 闪语'], ['bar', '常用短语 · 闪语']]) handles[name] = (await native(['-ProcessId', String(app.pid), '-Title', title])).handle;
+  for (const [name, title] of [['main', '闪语'], ['float', '悬浮窗 · 闪语']]) handles[name] = (await native(['-ProcessId', String(app.pid), '-Title', title])).handle;
 }
 async function stop() {
   if (app?.exitCode === null) { await invoke('window_action', { action: 'exit' }); await poll(() => app.exitCode !== null, '退出隔离客户端'); }
@@ -78,7 +67,7 @@ try {
   await check('新装默认开启，后台启动隐藏小条，独立入口不加载主App', async () => {
     assert.equal((await invoke('get_library')).settings.showFloatingOnMinimize, true);
     assert.equal(win(await inspect(), 'float').visible, false);
-    assert.equal(await floating.evaluate(() => performance.getEntriesByType('resource').some(entry => /\/App-[^/]+\.js/.test(entry.name))), false);
+    assert.equal(browser.contexts()[0].pages().some(p => p.url().includes('#minimized-float')), false);
   });
   await save({ dock: false, dockCommon: false, dockSearch: false, edgeAutoHide: false });
   for (const tray of [false, true]) for (const enabled of [false, true]) {
@@ -100,16 +89,12 @@ try {
   await check('最小化期间切换开关立即生效，并同步主题', async () => {
     await minimize(); await save({ showFloatingOnMinimize: false }); await minimized(false);
     await save({ showFloatingOnMinimize: true, theme: 'green' }); await minimized(true);
-    await poll(() => floating.evaluate(() => document.documentElement.dataset.theme === 'green'), '主题更新');
-    await floating.screenshot({ path: path.join(evidence, 'float-green.png') });
-    await save({ theme: 'default' }); await floating.screenshot({ path: path.join(evidence, 'float.png') });
+    const screenshot = name => native(['-Handle', String(handles.float), '-Screenshot', path.join(evidence, name)]);
+    await screenshot('float-green.png');
+    await save({ theme: 'default' }); await delay(100); await screenshot('float.png');
+    assert.notDeepEqual(await fs.readFile(path.join(evidence,'float-green.png')), await fs.readFile(path.join(evidence,'float.png')));
   });
-  await check('24像素图标完整显示，6DIP圆角外不拦截鼠标', async () => {
-    const geometry = await floating.locator('.minimized-float').evaluate(el => {
-      const image = el.querySelector('img').getBoundingClientRect();
-      return { width: image.width, height: image.height, radius: getComputedStyle(el).borderTopLeftRadius, overflow: el.scrollWidth > el.clientWidth };
-    });
-    assert.deepEqual(geometry, { width: 24, height: 24, radius: '6px', overflow: false });
+  await check('原生悬浮条圆角外不拦截鼠标', async () => {
     const f = win(await inspect(), 'float');
     for (const [x, y] of [[f.rect.left + 1, f.rect.top + 1], [f.rect.right - 2, f.rect.bottom - 2]]) {
       await control('pointer', { x, y }); assert.notEqual((await inspect()).windowAtCursor, handles.float);
@@ -160,7 +145,7 @@ try {
     for (const width of [594, 480]) { await settings.setViewportSize({ width, height: 620 }); assert.equal(await settings.evaluate(() => document.documentElement.scrollWidth > innerWidth), false); await settings.screenshot({ path: path.join(evidence, 'settings-' + width + '.png') }); }
     await settings.evaluate(() => window.__TAURI_INTERNALS__.invoke('plugin:window|minimize'));
     assert.equal(win(await inspect(), 'float').visible, false);
-    await settings.getByRole('button', { name: '关闭窗口' }).evaluate(el => el.click()); await poll(() => settings.isClosed(), '关闭设置');
+    await settings.getByRole('button', { name: '关闭窗口' }).evaluate(el => el.click()); await poll(() => sessionClosed(settings), '关闭设置');
     await save({ dock: true }); await control('focus'); await poll(async () => { const s = await inspect(); return win(s, 'main').visible && s; }, '跟随宿主');
     await control('viewer'); await poll(async () => !win(await inspect(), 'main').visible, '切换非吸附窗口隐藏');
     assert.equal(win(await inspect(), 'float').visible, false);
@@ -202,8 +187,6 @@ try {
 } catch (error) {
   console.error(error); process.exitCode = 1;
   snapshots.push({ name: 'failure', state: await inspect().catch(() => null) });
-  console.error(await floating?.evaluate(() => ({ ...window.__floatQA, title: document.querySelector('button')?.title })).catch(() => null));
-  await floating?.screenshot({ path: path.join(evidence, 'failure-float.png') }).catch(() => {});
   await page?.screenshot({ path: path.join(evidence, 'failure-main.png') }).catch(() => {});
 } finally {
   await stop().catch(() => {});

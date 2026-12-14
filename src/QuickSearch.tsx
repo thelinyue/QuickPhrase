@@ -35,19 +35,19 @@ export function QuickSearchHost({ library }: { library: Library }) {
 /** 同词刷新保留列表与选择；查询或授权变化立即禁止旧结果提交，原生仍核验修订。 */
 export function QuickSearch({ library, sessionId, initialSession }: { library: Library; sessionId: string; initialSession?: Session }) {
   const [session, setSession] = useState<Session | null>(initialSession || null), [query, setQuery] = useState(''), [index, setIndex] = useState(0);
-  const [snapshot, setSnapshot] = useState<{ stamp: string; query: string; scope: string; hits: SearchHit[] } | null>(null), [message, setMessage] = useState('');
-  const [failedStamp, setFailedStamp] = useState('');
+  const [snapshot, setSnapshot] = useState<{ stamp: object; query: string; scope: string; hits: SearchHit[] } | null>(null), [message, setMessage] = useState('');
+  const [failedStamp, setFailedStamp] = useState<object | null>(null);
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [busy, setBusy] = useState(false), [composing, setComposing] = useState(false);
   const input = useRef<HTMLInputElement>(null), locked = useRef(false), composingRef = useRef(false);
   const root = useRef<HTMLElement>(null);
   const enterSubmit = useEnterSubmit(); const { status } = useTeams();
-  const members = useMembers(status);
+  const members = useMembers(status, 'status');
   // 同步时间、离线提示和重复通知不影响搜索；共享缓存真正就绪时再更新内容版本。
   const scope = JSON.stringify([library.libraryId, status.server, status.user?.id, status.sessionEpoch, status.user?.disabled, status.user?.mustChangePassword, status.memberPhraseSync, members?.subscription, status.teams.map(t => [t.teamId, t.membershipVersion, t.lifecycleVersion])]);
   const teamContent = JSON.stringify(status.teams.map(t => [t.teamId, t.version, status.teamContentVersions?.[t.teamId]]));
-  const source = useMemo(() => JSON.stringify([library.phrases, library.settings.searchMode, members?.phrases, teamContent]), [library.phrases, library.settings.searchMode, members?.phrases, teamContent]);
-  const stamp = JSON.stringify([query, scope, source]);
+  // 搜索在 Rust 中执行，库刷新只需要使当前查询失效，不序列化整库正文。
+  const stamp = useMemo(() => ({ query, scope }), [query, scope, library.phrases, library.settings.searchMode, members?.phrases, teamContent]);
   const currentStamp = useRef(stamp); currentStamp.current = stamp;
   const valid = !!session && session.libraryId === library.libraryId;
   const expanded = !!query.trim();
@@ -99,7 +99,6 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
   const visible = valid && snapshot?.query === query && snapshot.scope === scope;
   const hits = visible ? snapshot.hits : [];
   const selected = useRef<SearchHit | undefined>(undefined); selected.current = hits[index];
-  const selectedKey = hits[index] ? searchHitKey(hits[index]) : '';
   const previousQuery = useRef('');
   const close = async (removeTrigger = false) => { dismissPhrasePreview(); try { await call('close_quick_search', { sessionId, ...(removeTrigger ? { removeTrigger: true } : {}) }); } catch (e) { setMessage(String(e)); } };
   useCloseGuard({ beforeClose: async () => { await close(); return false; } });
@@ -114,7 +113,7 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
     let active = true;
     if (!query.trim()) { previousQuery.current = query; setSnapshot({ stamp, query, scope, hits: [] }); return; }
     if (snapshot?.stamp === stamp && failedStamp !== stamp) return;
-    setFailedStamp('');
+    setFailedStamp(null);
     // 只对输入防抖，后台内容更新立即刷新，避免状态通知反复推迟120ms计时。
     const delay = previousQuery.current === query ? 0 : 120;
     previousQuery.current = query;
@@ -123,12 +122,11 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
         const found = orderSearchResults(results.filter(hit => hit.kind === 'phrase'));
         const key = selected.current && searchHitKey(selected.current);
         setIndex(Math.max(0, found.findIndex(hit => searchHitKey(hit) === key)));
-        setSnapshot(previous => ({ stamp, query, scope, hits: previous?.query === query && previous.scope === scope && JSON.stringify(previous.hits) === JSON.stringify(found) ? previous.hits : found }));
+        setSnapshot({ stamp, query, scope, hits: found });
       }
     }).catch(e => { if (active) { setMessage(`搜索失败：${String(e)}`); setFailedStamp(stamp); } }); }, delay);
     return () => { active = false; clearTimeout(timer); };
   }, [stamp, valid, composing]);
-  useEffect(() => { root.current?.querySelector('[data-quick-search-results] [aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }); }, [selectedKey]);
   async function send(hit: SearchHit, triggerKey?: number) {
     if (locked.current || pending || failedStamp === stamp || composingRef.current || currentStamp.current !== stamp || !valid) return;
     dismissPhrasePreview(); locked.current = true; setBusy(true); setMessage('');
@@ -175,7 +173,7 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
     </div>
     <div hidden={!expanded} className="quick-search-results" role="listbox" aria-label="搜索结果" aria-busy={!!query.trim() && pending} data-quick-search-results>
       <div className="quick-search-content">
-      {!expanded ? null : hits.length ? <SearchResults results={hits} renderRow={(hit, row) => <PhraseRow key={searchHitKey(hit)} phrase={hit.phrase || undefined} index={row} selected={row === index} busy={busy || pending || failedStamp === stamp} settings={library.settings} query={query} searchSendOnly onSelect={() => setIndex(row)} onDeliver={(_, triggerKey) => void send(hit, triggerKey)} onContext={event => event.preventDefault()} />} /> : failedStamp === stamp ? <p className="quick-search-empty">搜索失败，请修改关键词重试</p> : !visible && pending ? <p className="quick-search-empty">正在搜索…</p> : <p className="quick-search-empty">没有匹配的话术</p>}
+      {!expanded ? null : hits.length ? <SearchResults selectedIndex={index} results={hits} renderRow={(hit, row) => <PhraseRow key={searchHitKey(hit)} phrase={hit.phrase || undefined} index={row} selected={row === index} busy={busy || pending || failedStamp === stamp} settings={library.settings} query={query} searchSendOnly onSelect={() => setIndex(row)} onDeliver={(_, triggerKey) => void send(hit, triggerKey)} onContext={event => event.preventDefault()} />} /> : failedStamp === stamp ? <p className="quick-search-empty">搜索失败，请修改关键词重试</p> : !visible && pending ? <p className="quick-search-empty">正在搜索…</p> : <p className="quick-search-empty">没有匹配的话术</p>}
       </div></div>
     <footer hidden={!expanded} className="quick-search-footer"><span>{busy ? '正在提交 · Esc 停止' : '↑↓ 选择 · Enter 发送'}</span></footer>
     <div className="quick-search-notice"><Feedback message={message} clear={() => setMessage('')} /></div>

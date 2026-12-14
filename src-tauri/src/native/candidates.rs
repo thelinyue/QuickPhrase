@@ -238,7 +238,6 @@ mod window {
         NativeState,
     };
     use std::{mem::size_of, sync::atomic::Ordering};
-    use tauri::Emitter;
     use windows::Win32::{
         Foundation::*,
         Graphics::Gdi::*,
@@ -459,7 +458,8 @@ mod window {
                 }
             }
             if let Some(app) = self.app.get() {
-                let _ = app.emit_to("shortcut-candidates", "shortcut-candidates", payload);
+                let queued = app.clone();
+                let _ = app.run_on_main_thread(move || super::super::popups::refresh(&queued));
             }
         }
         pub fn cancel_candidates(&self) {

@@ -48,6 +48,8 @@ impl Store {
           CREATE TABLE IF NOT EXISTS phrases(id TEXT PRIMARY KEY,root_id TEXT NOT NULL REFERENCES categories(id) ON DELETE CASCADE,group_id TEXT REFERENCES categories(id) ON DELETE CASCADE,title TEXT NOT NULL,color TEXT NOT NULL,background TEXT NOT NULL,shortcut TEXT NOT NULL,position INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS segments(id TEXT PRIMARY KEY,phrase_id TEXT NOT NULL REFERENCES phrases(id) ON DELETE CASCADE,position INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS blocks(id TEXT PRIMARY KEY,segment_id TEXT NOT NULL REFERENCES segments(id) ON DELETE CASCADE,position INTEGER NOT NULL,content TEXT NOT NULL);
+          CREATE INDEX IF NOT EXISTS segments_by_phrase ON segments(phrase_id,position);
+          CREATE INDEX IF NOT EXISTS blocks_by_segment ON blocks(segment_id,position);
           CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY,category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE CASCADE,path TEXT NOT NULL,name TEXT NOT NULL,position INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS common_phrases(id TEXT PRIMARY KEY,text TEXT NOT NULL,position INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1),content TEXT NOT NULL);
@@ -284,7 +286,7 @@ impl Store {
     fn segments(&self, phrase_id: &str) -> Result<Vec<Segment>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id FROM segments WHERE phrase_id=?1 ORDER BY position")
+            .prepare_cached("SELECT id FROM segments WHERE phrase_id=?1 ORDER BY position")
             .map_err(db_error)?;
         let ids = stmt
             .query_map([phrase_id], |r| r.get::<_, String>(0))
@@ -295,7 +297,7 @@ impl Store {
         for id in ids {
             let mut stmt = self
                 .conn
-                .prepare("SELECT content FROM blocks WHERE segment_id=?1 ORDER BY position")
+                .prepare_cached("SELECT content FROM blocks WHERE segment_id=?1 ORDER BY position")
                 .map_err(db_error)?;
             let values = stmt
                 .query_map([id], |r| r.get::<_, String>(0))
@@ -310,19 +312,19 @@ impl Store {
         }
         Ok(result)
     }
-    fn phrases(&self) -> Result<Vec<Phrase>> {
+    pub(crate) fn phrases(&self) -> Result<Vec<Phrase>> {
         let mut stmt = self.conn.prepare("SELECT id,root_id,group_id,title,color,background,shortcut,position FROM phrases ORDER BY position,rowid").map_err(db_error)?;
-        let mut phrases = stmt
-            .query_map([], read_phrase)
-            .map_err(db_error)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error)?;
-        for p in &mut phrases {
-            p.segments = self.segments(&p.id)?;
+        // 保持外层读游标，分段和内容复用预编译语句及同一个 SQLite 读取快照。
+        let mut phrases = Vec::new();
+        let rows = stmt.query_map([], read_phrase).map_err(db_error)?;
+        for row in rows {
+            let mut phrase = row.map_err(db_error)?;
+            phrase.segments = self.segments(&phrase.id)?;
+            phrases.push(phrase);
         }
         Ok(phrases)
     }
-    fn files(&self) -> Result<Vec<LinkedFile>> {
+    pub(crate) fn files(&self) -> Result<Vec<LinkedFile>> {
         let mut stmt = self
             .conn
             .prepare("SELECT id,category_id,path,name,position,cloud,custom_name FROM files ORDER BY position,rowid")

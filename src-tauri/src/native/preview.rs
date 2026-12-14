@@ -98,12 +98,25 @@ mod platform {
         ((work.bottom - y).max(y - work.top) - gap - vertical_inset).max(0) as f64 / scale
     }
     impl PreviewState {
-        unsafe fn hide(&mut self, preview: HWND) {
+        unsafe fn hide(&mut self, preview: HWND, app: Option<&tauri::AppHandle>) {
             self.payload = None;
+            // 隐藏后卸载图片和长正文，避免最后一条预览的解码缓冲常驻。
+            if let Some(app) = app {
+                let _ = app.emit_to(
+                    "phrase-preview",
+                    "phrase-preview",
+                    Option::<PreviewPayload>::None,
+                );
+            }
             self.outside = None;
             let _ = ShowWindow(preview, SW_HIDE);
         }
-        pub unsafe fn update(&mut self, preview: HWND, foreground: HWND) {
+        pub unsafe fn update(
+            &mut self,
+            preview: HWND,
+            foreground: HWND,
+            app: Option<&tauri::AppHandle>,
+        ) {
             if self.payload.is_none() {
                 return;
             }
@@ -116,7 +129,7 @@ mod platform {
                 || (pid(foreground) != std::process::id() && pid(foreground) != self.foreground_pid)
                 || GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0
             {
-                self.hide(preview);
+                self.hide(preview, app);
                 return;
             }
             let mut point = POINT::default();
@@ -130,7 +143,7 @@ mod platform {
             } else if self.outside.get_or_insert_with(Instant::now).elapsed()
                 >= Duration::from_millis(200)
             {
-                self.hide(preview);
+                self.hide(preview, app);
             }
         }
     }
@@ -283,7 +296,7 @@ mod platform {
             }
             if let Some(windows) = self.windows.get() {
                 unsafe {
-                    state.hide(hwnd(windows.2));
+                    state.hide(hwnd(windows.2), self.app.get());
                 }
             }
         }

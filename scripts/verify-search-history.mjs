@@ -1,3 +1,4 @@
+import { layoutWindow } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -60,7 +61,7 @@ async function start() {
   const context = browser.contexts()[0]; context.setDefaultTimeout(7000);
   page = context.pages().find(p => !new URL(p.url()).hash);
   assert.ok(page); await page.locator('.main-window').waitFor();
-  for (let i = 0; i < 80; i++) { dock = context.pages().find(p => new URL(p.url()).hash === '#common-dock'); if (dock) break; await delay(100); }
+  dock = await layoutWindow(context, 'common-dock');
   assert.ok(dock); await dock.locator('.common-dock').waitFor();
   await hook(page); await hook(dock);
   const initial = await invoke('get_library'); assert.equal(initial.dataDir, data); libraryId = initial.libraryId;

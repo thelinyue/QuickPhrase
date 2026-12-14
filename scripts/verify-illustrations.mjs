@@ -1,3 +1,5 @@
+import { layoutWindow } from './window-session.mjs';
+import { waitForSessionClose, releaseStandby } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -191,7 +193,8 @@ try {
     assert.equal((await invoke('get_library')).phrases.length, 0);
   });
   await check('弹窗自身×与Esc共用草稿确认，不穿透父编辑器，关闭后恢复入口焦点', async () => {
-    if (!editor.isClosed()) await editor.waitForEvent('close');
+    await waitForSessionClose(editor);
+    await releaseStandby(context, 'editor');
     const query = new URLSearchParams({ libraryId: initial.libraryId, categoryId: phraseRoot });
     await invoke('plugin:webview|create_webview_window', { options: { label: 'editor', url: `index.html#editor?${query}`, title: '关闭规则隔离验收', width: 480, height: 480, decorations: false, visible: false, focus: false, skipTaskbar: true } });
     const target = await view('editor', '.editor-window');
@@ -417,7 +420,7 @@ try {
   const id = await invoke('save_phrase', { phrase: { id: '', rootId: phraseRoot, groupId: null, title, color: '#ff5100', background: '', shortcut: 'Ctrl+1', position: 0, segments: [{ blocks: [{ kind: 'text', text: '默认与自定义颜色保持独立' }] }] }, afterId: null });
   await page.getByText(title, { exact: true }).waitFor();
   const row = page.locator(`[data-row="${id}"]`); await click(row); await page.mouse.move(315, 12);
-  const preview = context.pages().find(p => p.url().includes('#phrase-preview')), candidates = context.pages().find(p => p.url().includes('#shortcut-candidates'));
+  const preview = context.pages().find(p => p.url().includes('#phrase-preview')), candidates = await layoutWindow(context, 'shortcut-candidates');
   for (const target of [preview, candidates]) { assert.ok(target); await hook(target); views.add(target); }
   const item = (await invoke('get_library')).phrases.find(p => p.id === id);
   const showPreview = (theme, titleColor, fontSize = 14) => invoke('plugin:event|emit', { event: 'phrase-preview', payload: { phrase: item, fontSize, titleColor, theme, maxHeight: 180 } });
@@ -555,7 +558,7 @@ try {
     const search = await measure(searchRow); assert.equal(search.copy.right - search.badge.right, 4);
     await screenshot(page, 'shortcut-overlay-search'); await click(page.getByRole('button', { name: '清空搜索', exact: true }));
     await page.getByRole('textbox', { name: '搜索话术、文件', exact: true }).press('Escape');
-    const dock = context.pages().find(p => p.url().includes('#common-dock')); assert.ok(dock); await hook(dock); views.add(dock);
+    const dock = await layoutWindow(context, 'common-dock'); assert.ok(dock); await hook(dock); views.add(dock);
     await dock.setViewportSize({ width: 330, height: 300 });
     await dock.evaluate(item => { window.__illustrationQA.searchFixture = [{ id: item.id, kind: 'phrase', file: null, sourceLabel: '共享来源', phrase: { ...item, ready: false, shortcut: 'Ctrl+Shift+Alt+1+2' } }]; }, item);
     await dock.locator('input').first().fill(title); const dockRow = dock.locator('[data-row]').first(); await dockRow.locator('.row-shortcut').waitFor({ state: 'attached' }); await dockRow.hover(); await dockRow.locator('.row-shortcut').waitFor();
@@ -842,6 +845,7 @@ try {
     const routes = [['editor', 480, 480], ['file-editor', 450, 230], ['settings', 480, 480], ['user-management', 480, 440], ['team-management', 560, 440], ['company-files', 760, 480], ['usage-guide', 620, 440], ['common-editor', 360, 160], ['common-sort', 380, 350], ['category-sort', 380, 350], ['file-sort', 380, 350], ['recycle-bin', 640, 400], ['delete-confirm', 384, 256]];
     const windows = [];
     for (const [route, width, height] of routes) {
+      await releaseStandby(context, route);
       let target = context.pages().find(p => !p.isClosed() && p.url().includes('#' + route));
       if (!target) {
         const query = new URLSearchParams({ libraryId: initial.libraryId, categoryId: phraseRoot });
