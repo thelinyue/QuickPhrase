@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { NoticeKind } from './notices';
+import { noticeAutoDismissMs, type NoticeKind } from './notices';
 import { Button } from './ui';
 
 interface Props {
@@ -10,11 +10,13 @@ interface Props {
   dismiss: () => void;
 }
 
-/** 每条回执单独计时。收起详情只改变显示，明确关闭才从原队列移除。 */
+/** 成功提示 3.5 秒、错误与警告提示 6 秒在窗口可见且未悬停、聚焦或展开时自动消失；
+ * 进度提示不自动消失。收起详情只改变显示，仍可展开或手动关闭提前移除。 */
 export function FooterNotice({ message, title, kind, count, dismiss }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [hidden, setHidden] = useState(() => document.hidden);
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const detailId = useId();
@@ -23,10 +25,27 @@ export function FooterNotice({ message, title, kind, count, dismiss }: Props) {
   const important = kind === 'error' || kind === 'warning';
 
   useEffect(() => {
-    if (kind !== 'success' || hovered || focused || expanded) return;
-    const timer = window.setTimeout(() => dismissRef.current(), 3500);
+    const syncVisibility = () => setHidden(document.hidden);
+    const windowBlur = () => {
+      // Windows WebView2 切回目标窗口时控件可能不触发 DOM blur，需在窗口失焦时收起并重置交互态。
+      setFocused(false);
+      setHovered(false);
+      setExpanded(false);
+    };
+    document.addEventListener('visibilitychange', syncVisibility);
+    window.addEventListener('blur', windowBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility);
+      window.removeEventListener('blur', windowBlur);
+    };
+  }, []);
+
+  useEffect(() => {
+    const duration = noticeAutoDismissMs(kind);
+    if (!duration || hidden || hovered || focused || expanded) return;
+    const timer = window.setTimeout(() => dismissRef.current(), duration);
     return () => window.clearTimeout(timer);
-  }, [kind, hovered, focused, expanded]);
+  }, [message, title, kind, hidden, hovered, focused, expanded]);
 
   useEffect(() => {
     if (!expanded) return;

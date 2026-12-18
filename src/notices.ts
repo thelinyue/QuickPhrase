@@ -3,6 +3,13 @@ import { useCallback, useRef, useState } from 'react';
 export type NoticeKind = 'success' | 'error' | 'warning' | 'progress';
 export interface Notice { id: number; kind: NoticeKind; message: string; title?: string }
 
+/** 底栏与常用短语栏提示自动消失时长；进度提示在结束或手动取消前保持显示。 */
+export function noticeAutoDismissMs(kind: NoticeKind): number | null {
+  if (kind === 'success') return 3500;
+  if (kind === 'error' || kind === 'warning') return 6000;
+  return null;
+}
+
 /** 普通成功不能覆盖尚未关闭的错误；相同错误只保留一份，避免后台重复通知刷屏。 */
 export function useNotices() {
   const nextId = useRef(0);

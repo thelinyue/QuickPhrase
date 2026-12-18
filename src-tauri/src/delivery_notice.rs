@@ -16,7 +16,18 @@ pub struct DeliveryNotices(Mutex<Vec<Pending>>);
 
 impl DeliveryNotices {
     pub fn push(&self, notice: Pending) {
-        self.0.lock().unwrap().push(notice);
+        let mut items = self.0.lock().unwrap();
+        // 未开始投递的相同失败回执只保留最新一条，避免连续失败在底栏堆积延长显示。
+        if notice.status == "failed" {
+            items.retain(|item| {
+                item.library_id != notice.library_id
+                    || item.session_epoch != notice.session_epoch
+                    || item.origin != notice.origin
+                    || item.status != "failed"
+                    || item.message != notice.message
+            });
+        }
+        items.push(notice);
     }
     pub fn list(&self, library_id: &str, session_epoch: u64) -> Vec<Pending> {
         self.0
@@ -58,5 +69,36 @@ mod tests {
         assert_eq!(notices.list("a", 1)[0].id, 2);
         assert_eq!(notices.list("b", 2)[0].id, 3);
         assert!(notices.list("a", 2).is_empty());
+    }
+
+    #[test]
+    fn duplicate_failed_notices_keep_latest_while_interrupted_stays_individual() {
+        let notices = DeliveryNotices::default();
+        let notice = |id, status: &str, message: &str| Pending {
+            id,
+            library_id: "a".into(),
+            session_epoch: 1,
+            origin: "main".into(),
+            status: status.into(),
+            message: message.into(),
+        };
+        notices.push(notice(
+            1,
+            "failed",
+            "无法核对目标的文字输入光标，已停止发送。",
+        ));
+        notices.push(notice(
+            2,
+            "failed",
+            "无法核对目标的文字输入光标，已停止发送。",
+        ));
+        notices.push(notice(3, "failed", "另一条失败"));
+        notices.push(notice(4, "interrupted", "请先检查目标"));
+        notices.push(notice(5, "interrupted", "请先检查目标"));
+        let items = notices.list("a", 1);
+        assert_eq!(
+            items.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![2, 3, 4, 5]
+        );
     }
 }

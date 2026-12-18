@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { useCommonMenu } from './CommonMenu';
 import { call, closeWindow, openWindow, useTeams } from './api';
 import { Button, IconButton, Icon, Titlebar, useEnterSubmit } from './ui';
-import { useNotices } from './notices';
+import { noticeAutoDismissMs, useNotices, type NoticeKind } from './notices';
 import { useDeliveryProgress } from './useDeliveryProgress';
 import { deliveryClick, useDeliveryButtons } from './useDeliveryButtons';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
@@ -106,8 +106,19 @@ export function CommonDockWindow({ library }: { library: Library }) {
   const showPending = !!pendingDelivery && (pendingDelivery.status === 'interrupted' || (!pendingDeliveries.problem && notices.current?.kind !== 'warning'));
   const showDeliveryProblem = !showPending && !!pendingDeliveries.problem && notices.current?.kind !== 'warning';
   const showProgress = !showPending && !showDeliveryProblem && !!deliveryProgress.waiting && (!notices.current || notices.current.kind === 'success' || notices.current.kind === 'progress');
-  const activeNotice = showPending ? { message: pendingDelivery.message, kind: pendingDelivery.status === 'interrupted' ? 'warning' : 'error', title: pendingDelivery.status === 'interrupted' ? '请先检查目标，操作已中断' : undefined } : showDeliveryProblem ? { message: pendingDeliveries.problem, kind: 'warning', title: '请先检查目标，投递结果暂不可用' } : showProgress ? undefined : notices.current;
+  const activeNotice: { message: string; kind: NoticeKind; title?: string } | undefined = showPending ? { message: pendingDelivery.message, kind: pendingDelivery.status === 'interrupted' ? 'warning' as const : 'error' as const, title: pendingDelivery.status === 'interrupted' ? '请先检查目标，操作已中断' : undefined } : showDeliveryProblem ? { message: pendingDeliveries.problem, kind: 'warning' as const, title: '请先检查目标，投递结果暂不可用' } : showProgress ? undefined : notices.current;
+  const activeNoticeKey = showPending ? `pending-${pendingDelivery!.id}` : showDeliveryProblem ? 'delivery-problem' : activeNotice && notices.current ? `notice-${notices.current.id}` : '';
   const [noticeExpanded, setNoticeExpanded] = useState(false); const noticeRef = useRef<HTMLDivElement>(null);
+  const [noticeHovered, setNoticeHovered] = useState(false);
+  const [noticeFocused, setNoticeFocused] = useState(false);
+  const [documentHidden, setDocumentHidden] = useState(() => document.hidden);
+  const dismissActiveNotice = () => {
+    if (showPending) void pendingDeliveries.dismiss(pendingDelivery!.id).catch(e => setMessage(String(e)));
+    else if (showDeliveryProblem) pendingDeliveries.dismissProblem();
+    else if (notices.current) notices.dismiss(notices.current.id);
+  };
+  const dismissActiveNoticeRef = useRef(dismissActiveNotice);
+  dismissActiveNoticeRef.current = dismissActiveNotice;
   const content = useRef<HTMLElement>(null);
   const [hiding, setHiding] = useState(false); const hidingRef = useRef(false);
   useLayoutEffect(() => {
@@ -132,7 +143,27 @@ export function CommonDockWindow({ library }: { library: Library }) {
     void listen<string>('ui-action', e => { if (e.payload === 'common') { (content.current?.querySelector<HTMLElement>('[data-common][aria-selected="true"]') || content.current?.querySelector<HTMLElement>('[data-common],.add-common'))?.focus(); } }).then(un => { if (disposed) un(); else off = un; });
     return () => { disposed = true; off?.(); };
   }, []);
-  useEffect(() => { setNoticeExpanded(false); }, [pendingDelivery?.id, pendingDeliveries.problem, notices.current?.id]);
+  useEffect(() => {
+    const syncVisibility = () => setDocumentHidden(document.hidden);
+    const windowBlur = () => { setNoticeFocused(false); setNoticeHovered(false); };
+    document.addEventListener('visibilitychange', syncVisibility);
+    window.addEventListener('blur', windowBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility);
+      window.removeEventListener('blur', windowBlur);
+    };
+  }, []);
+  useEffect(() => {
+    setNoticeExpanded(false);
+    if (!activeNotice) { setNoticeHovered(false); setNoticeFocused(false); }
+  }, [activeNoticeKey, !!activeNotice]);
+  useEffect(() => {
+    if (!activeNotice || documentHidden || noticeHovered || noticeFocused || noticeExpanded) return;
+    const duration = noticeAutoDismissMs(activeNotice.kind);
+    if (!duration) return;
+    const timer = window.setTimeout(() => dismissActiveNoticeRef.current(), duration);
+    return () => window.clearTimeout(timer);
+  }, [activeNoticeKey, activeNotice?.kind, activeNotice?.message, activeNotice?.title, !!activeNotice, documentHidden, noticeHovered, noticeFocused, noticeExpanded]);
   async function deliver(id: string, mode: 'insert' | 'send', triggerKey?: number) {
     if (busyRef.current) return; busyRef.current = true; setBusy(true); const scope = noticeScopeRef.current;
     try {
@@ -155,8 +186,10 @@ export function CommonDockWindow({ library }: { library: Library }) {
     } catch (e) { setMessage(String(e)); } finally { hidingRef.current = false; setHiding(false); }
   }
   return <section className="client-window common-dock" ref={content} onContextMenu={e => e.preventDefault()}><div className="common-dock-content">
-    {activeNotice && <div className={`dock-notice dock-notice-${activeNotice.kind}`} ref={noticeRef}>
-      <div className="dock-notice-row" role="alert" title={activeNotice.message}><span className="dock-notice-mark" aria-hidden="true">!</span><span className="dock-notice-summary">{activeNotice.title || (noticeExpanded ? '提示详情' : activeNotice.message)}</span>{activeNotice.title && <span className="visually-hidden">{activeNotice.message}</span>}{pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0) > 1 && <small>{pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0)} 条</small>}<Button variant="ghost" type="button" aria-expanded={noticeExpanded} onClick={() => setNoticeExpanded(value => !value)}>{noticeExpanded ? '收起' : '查看'}</Button><IconButton type="button" aria-label="关闭提示" title="关闭提示" onClick={() => showPending ? void pendingDeliveries.dismiss(pendingDelivery!.id).catch(e => setMessage(String(e))) : showDeliveryProblem ? pendingDeliveries.dismissProblem() : notices.current && notices.dismiss(notices.current.id)}>×</IconButton></div>
+    {activeNotice && <div className={`dock-notice dock-notice-${activeNotice.kind}`} ref={noticeRef}
+      onMouseEnter={() => setNoticeHovered(true)} onMouseLeave={() => setNoticeHovered(false)}
+      onFocusCapture={() => setNoticeFocused(true)} onBlurCapture={e => { if (!e.currentTarget.contains(e.relatedTarget)) setNoticeFocused(false); }}>
+      <div className="dock-notice-row" role="alert" title={activeNotice.message}><span className="dock-notice-mark" aria-hidden="true">!</span><span className="dock-notice-summary">{activeNotice.title || (noticeExpanded ? '提示详情' : activeNotice.message)}</span>{activeNotice.title && <span className="visually-hidden">{activeNotice.message}</span>}{pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0) > 1 && <small>{pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0)} 条</small>}<Button variant="ghost" type="button" aria-expanded={noticeExpanded} onClick={() => setNoticeExpanded(value => !value)}>{noticeExpanded ? '收起' : '查看'}</Button><IconButton type="button" aria-label="关闭提示" title="关闭提示" onClick={dismissActiveNotice}>×</IconButton></div>
       {noticeExpanded && <div className="dock-notice-detail">{activeNotice.message}</div>}
     </div>}
     {!activeNotice && deliveryProgress.waiting && <div className="dock-notice dock-notice-progress" ref={noticeRef}><div className="dock-notice-row" role="status"><span className="dock-notice-summary">{deliveryProgress.summary}</span><Button variant="ghost" type="button" onClick={() => void call('cancel_delivery', { operationId: deliveryProgress.waiting!.operation }).catch(e => setMessage(String(e)))}>停止</Button></div></div>}

@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CommonDockWindow, CommonPhraseBar, commonNavigationIndex } from './CommonPhrases';
 import { call, useTeams } from './api';
@@ -8,7 +8,7 @@ import type { Library, Settings } from './types';
 vi.mock('./api', () => ({ call: vi.fn(), closeWindow: vi.fn(), openWindow: vi.fn(), useTeams: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
 beforeEach(() => { const status = { server: '', username: '', user: null, teams: [], offline: false }; vi.mocked(useTeams).mockReturnValue({ status, version: 0, loaded: true }); });
-afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); Reflect.deleteProperty(document, 'hidden'); vi.useRealTimers(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 function bar(mode: Settings['commonSingleClick'] = 'select', compact = false, busy = false) {
   const onDeliver = vi.fn();
   const library = { commonPhrases: [{ id: 'B', text: '谢谢', position: 0 }], settings: { commonSingleClick: mode, commonHeight: 144, dockCommonRows: 0 } } as Library;
@@ -119,4 +119,38 @@ it('底栏部分执行时，摘要优先提醒检查目标', async () => {
   expect((await screen.findByRole('alert')).querySelector('.dock-notice-summary')?.textContent).toBe('请先检查目标，操作已中断');
   fireEvent.click(screen.getByRole('button', { name: '查看' }));
   expect(document.querySelector('.dock-notice-detail')?.textContent).toContain('已执行部分内容');
+});
+
+it('底栏投递失败提示 6 秒后自动消失，查看详情或悬停期间暂停并在收起后重新计时', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const message = '无法核对目标的文字输入光标，已停止发送。';
+  vi.mocked(call).mockImplementation(async name => name === 'get_target' ? { hwnd: 1, focus: 2, pid: 3 } : name === 'deliver_content' ? { status: 'failed', completedSegments: 0, completedBlocks: 0, error: message } : undefined);
+  const library = { commonPhrases: [{ id: 'B', text: '谢谢', position: 0 }], settings: { commonSingleClick: 'select', dockCommon: true, commonHeight: 144, dockCommonRows: 0 } } as Library;
+  render(<CommonDockWindow library={library} />);
+  await act(async () => { fireEvent.click(screen.getByRole('option', { name: '谢谢' })); });
+  const notice = document.querySelector('.dock-notice')!;
+  expect(notice.textContent).toContain(message);
+
+  act(() => vi.advanceTimersByTime(5999));
+  expect(screen.getByRole('alert')).toBeTruthy();
+
+  fireEvent.mouseEnter(notice);
+  act(() => vi.advanceTimersByTime(10000));
+  expect(screen.getByRole('alert')).toBeTruthy();
+  fireEvent.mouseLeave(notice);
+
+  fireEvent.click(screen.getByRole('button', { name: '查看' }));
+  expect(document.querySelector('.dock-notice-detail')?.textContent).toBe(message);
+  act(() => vi.advanceTimersByTime(10000));
+  expect(screen.getByRole('alert')).toBeTruthy();
+
+  const collapse = screen.getByRole('button', { name: '收起' });
+  fireEvent.click(collapse);
+  fireEvent.blur(collapse, { relatedTarget: document.body });
+  expect(document.querySelector('.dock-notice-detail')).toBeNull();
+  act(() => vi.advanceTimersByTime(5999));
+  expect(screen.getByRole('alert')).toBeTruthy();
+  act(() => vi.advanceTimersByTime(1));
+  expect(screen.queryByRole('alert')).toBeNull();
 });
