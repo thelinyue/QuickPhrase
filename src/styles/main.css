@@ -16,7 +16,7 @@
 .main-titlebar button:disabled { opacity: .5; }
 .main-footer button:disabled { opacity: .5; }
 /* 图标按最终朝向绘制，避免旋转后细线与像素错位；开关不叠加开启背景。 */
-.titlebar-actions button:is([aria-label="吸附"], [aria-label="置顶"]) svg { width: 20px; height: 20px; }
+.titlebar-actions button:is([aria-label="吸附"], [aria-label="置顶"], .dock-side-toggle) svg { width: 20px; height: 20px; }
 .titlebar-actions button[aria-label="置顶"][aria-pressed="true"] svg { fill: currentColor; }
 .scope-bar { display: flex; height: 36px; align-items: center; gap: var(--space-1); padding: 4px 8px; background: color-mix(in srgb, var(--blue) 10%, white); color: var(--theme-muted); flex-shrink: 0; }
 .scope-name { padding: 0 8px; height: 28px; line-height: 28px; color: var(--theme-muted); background: transparent; }

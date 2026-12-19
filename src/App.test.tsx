@@ -724,3 +724,33 @@ it('左侧吸附配置更新主窗口方向标记、发送箭头与吸附图标�
   rerender(<MainWindow library={{ ...leftLibrary, settings: { ...leftLibrary.settings, dock: false } }} refresh={vi.fn(async () => {})} />);
   expect(screen.getByRole('button', { name: '吸附' }).querySelector('path[mask]')?.getAttribute('d')).toBe('M17 4H9a6 6 0 0 0 0 12h8v-3H9a3 3 0 0 1 0-6h8V4Z');
 });
+
+it('标题栏左右吸附切换按钮在关闭吸附时仍可点，防连点并在保存失败时回滚', async () => {
+  let saved: Library = { ...library, libraryId: 'private-dock', settingsRevision: 1, settings: { ...library.settings, dock: false, dockSide: 'right' } };
+  let release: (() => void) | undefined; let fail = false;
+  vi.mocked(call).mockImplementation(async (name, args) => {
+    if (name !== 'patch_settings') return null;
+    await new Promise<void>(resolve => { release = resolve; });
+    if (fail) throw new Error('写入失败');
+    saved = { ...saved, settingsRevision: (saved.settingsRevision ?? 0) + 1, settings: { ...saved.settings, ...(args as { patch: Partial<Library['settings']> }).patch } };
+    return { settings: saved.settings, revision: saved.settingsRevision };
+  });
+  const { rerender } = render(<MainWindow library={saved} refresh={vi.fn(async () => {})} />);
+  const toLeft = screen.getByRole('button', { name: '切换到左侧吸附' }) as HTMLButtonElement;
+  expect(toLeft.disabled).toBe(false);
+  expect(toLeft.querySelector('path')?.getAttribute('d')).toBe('M3 4v12M17 10H7M11 6l-4 4 4 4');
+  fireEvent.click(toLeft); fireEvent.click(toLeft);
+  await waitFor(() => expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'patch_settings')).toHaveLength(1));
+  expect(toLeft.disabled).toBe(true);
+  await act(async () => release?.());
+  await waitFor(() => expect(screen.getByRole('button', { name: '切换到右侧吸附' }).querySelector('path')?.getAttribute('d')).toBe('M17 4v12M3 10h10M9 6l4 4-4 4'));
+  expect(document.querySelector('.main-window')?.getAttribute('data-dock-side')).toBe('left');
+  rerender(<MainWindow library={saved} refresh={vi.fn(async () => {})} />);
+  fail = true;
+  fireEvent.click(screen.getByRole('button', { name: '切换到右侧吸附' }));
+  await waitFor(() => expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'patch_settings')).toHaveLength(2));
+  await act(async () => release?.());
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('写入失败'));
+  expect(document.querySelector('.main-window')?.getAttribute('data-dock-side')).toBe('left');
+  expect((screen.getByRole('button', { name: '切换到右侧吸附' }) as HTMLButtonElement).disabled).toBe(false);
+});
