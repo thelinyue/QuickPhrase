@@ -85,6 +85,7 @@ const paths: Record<string, string> = {
   document: 'M5 2.5h9l2 2v13H5zM8 6h5M8 9h5M8 12h4', file: 'M5 2.5h7l4 4v11H5zM12 2.5v4h4M8 10h5M8 13h4',
   search: 'M14.5 8.5a6 6 0 1 1-12 0 6 6 0 0 1 12 0M13 13l4 4', pencil: 'm4 12 9-9 3 3-9 9-4 1zM11 5l3 3',
   dock: 'M3 4h8a6 6 0 0 1 0 12H3v-3h8a3 3 0 0 0 0-6H3V4Z',
+  'dock-left': 'M17 4H9a6 6 0 0 0 0 12h8v-3H9a3 3 0 0 1 0-6h8V4Z',
   // 图钉缩小顶帽、延长针尖，空心与实心共用轮廓，切换时不偏移。
   pin: 'm12.5 2.5 5 5-2.5 1-3 3v3L5.5 8h3l3-3 1-2.5ZM8.5 11.5 3 17', minus: 'M4 10h12', close: 'm5 5 10 10M15 5 5 15',
   menu: 'M3 5h14M3 10h14M3 15h14', settings: 'M8 2h4l.5 2 1 .5 2-.5 2 3.5-1.5 1.5v1l1.5 1.5-2 3.5-2-.5-1 .5-.5 2H8l-.5-2-1-.5-2 .5-2-3.5L4 10.5v-1L2.5 8 4.5 4.5l2 .5 1-.5zM12.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0',
@@ -109,13 +110,17 @@ const paths: Record<string, string> = {
   play: 'M6 3l11 7-11 7z',
 };
 /** 关闭斜线与磁铁交叉处留出透明间隙，避免小尺寸下堆成黑块；遮罩随按钮背景自然变化。 */
-function DockOffIcon() {
+function DockOffIcon({ dockName = 'dock' }: { dockName?: 'dock' | 'dock-left' }) {
   const maskId = useId();
   const slash = 'M2.5 17.5l15-15';
-  return <svg viewBox="0 0 20 20" aria-hidden="true"><defs><mask id={maskId}><rect width="20" height="20" fill="white" stroke="none" /><path d={slash} stroke="black" strokeWidth="4" /></mask></defs><path d={paths.dock} mask={`url(#${maskId})`} /><path d={slash} /></svg>;
+  return <svg viewBox="0 0 20 20" aria-hidden="true"><defs><mask id={maskId}><rect width="20" height="20" fill="white" stroke="none" /><path d={slash} stroke="black" strokeWidth="4" /></mask></defs><path d={paths[dockName]} mask={`url(#${maskId})`} /><path d={slash} /></svg>;
 }
 export function iconPath(name: string) { return paths[name] || paths.document; }
-export function Icon({ name }: { name: string }) { return name === 'dock-off' ? <DockOffIcon /> : <svg viewBox="0 0 20 20" aria-hidden="true"><path d={iconPath(name)} /></svg>; }
+export function Icon({ name }: { name: string }) {
+  if (name === 'dock-off') return <DockOffIcon dockName="dock" />;
+  if (name === 'dock-left-off') return <DockOffIcon dockName="dock-left" />;
+  return <svg viewBox="0 0 20 20" aria-hidden="true"><path d={iconPath(name)} /></svg>;
+}
 /** 空值和历史橙色均表示默认标题色，由当前主题的 CSS 接管。
  * 单条话术自定义色优先于全局自定义色；只解析显示值，不改写库中的旧记录。 */
 export function phraseTitleColor(color?: string, defaultColor?: string) {

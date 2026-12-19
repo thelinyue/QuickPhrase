@@ -75,6 +75,12 @@
 .content-row.forced-hover .row-send { visibility: visible; }
 .send-arrow { width: 14px; height: 14px; fill: currentColor; stroke: none; }
 .row-send:disabled { opacity: .45; }
+/* 左侧吸附时聊天窗口位于右侧：仅将发送列与选中标记移至右侧贴近目标，正文与分组保持从左到右阅读顺序。
+ * 限定在主窗口作用域内，避免影响独立快捷搜索浮窗。 */
+.main-window[data-dock-side="left"] .group-toggle { padding: 0 2px 0 8px; }
+.main-window[data-dock-side="left"] .content-row { padding: 0 2px 0 8px; }
+.main-window[data-dock-side="left"] .content-row.selected { box-shadow: inset -2px 0 var(--blue); }
+.main-window[data-dock-side="left"] .row-send { order: 1; margin-left: 2px; }
 .row-icon { margin: 0 5px 0 0; width: 13px; height: 14px; color: var(--theme-muted); display: inline-flex; justify-content: center; align-items: center; flex-shrink: 0; }
 .row-index { font-size: inherit; flex-shrink: 0; color: var(--theme-muted); margin-right: 5px; }
 .row-title { color: var(--phrase-title-color); font-weight: 500; margin-right: 7px; flex-shrink: 1; max-width: 44%; overflow: hidden; text-overflow: ellipsis; }

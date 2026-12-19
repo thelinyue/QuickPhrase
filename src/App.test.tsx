@@ -703,3 +703,24 @@ it('主窗口话术投递成功或窗口失焦后清除选中态，失败时保�
   act(() => callbacks.get('tauri://blur')!({ payload: null }));
   expect(row.classList.contains('selected')).toBe(false);
 });
+
+it('左侧吸附配置更新主窗口方向标记、发送箭头与吸附图标方向，不影响右侧默认', async () => {
+  const leftLibrary: Library = { ...library, settings: { ...library.settings, dockSide: 'left', dock: true } };
+  const rightLibrary: Library = { ...library, settings: { ...library.settings, dockSide: 'right', dock: false } };
+  vi.mocked(call).mockImplementation(async name => name === 'search_scoped_content' ? [{ id: 'A', kind: 'phrase', phrase: library.phrases[0], file: null }] : null);
+  const { rerender } = render(<MainWindow library={leftLibrary} refresh={vi.fn(async () => {})} />);
+  const main = document.querySelector('.main-window')!;
+  expect(main.getAttribute('data-dock-side')).toBe('left');
+  expect(document.querySelector('[data-row="A"] .send-arrow path')?.getAttribute('d')).toBe('M2 1 14 8 2 15v-4L9 8 2 5z');
+  expect(screen.getByRole('button', { name: '吸附' }).querySelector('path')?.getAttribute('d')).toBe('M17 4H9a6 6 0 0 0 0 12h8v-3H9a3 3 0 0 1 0-6h8V4Z');
+  const search = screen.getByRole('textbox', { name: '搜索话术、文件' });
+  fireEvent.focus(search);
+  fireEvent.change(search, { target: { value: 'A' } });
+  await waitFor(() => expect(document.querySelector('#search-results [data-row="A"] .send-arrow path')?.getAttribute('d')).toBe('M2 1 14 8 2 15v-4L9 8 2 5z'));
+  rerender(<MainWindow library={rightLibrary} refresh={vi.fn(async () => {})} />);
+  expect(main.getAttribute('data-dock-side')).toBe('right');
+  expect(document.querySelector('[data-row="A"] .send-arrow path')?.getAttribute('d')).toBe('M14 1 2 8l12 7v-4L7 8l7-3z');
+  expect(screen.getByRole('button', { name: '吸附' }).querySelector('mask')).toBeTruthy();
+  rerender(<MainWindow library={{ ...leftLibrary, settings: { ...leftLibrary.settings, dock: false } }} refresh={vi.fn(async () => {})} />);
+  expect(screen.getByRole('button', { name: '吸附' }).querySelector('path[mask]')?.getAttribute('d')).toBe('M17 4H9a6 6 0 0 0 0 12h8v-3H9a3 3 0 0 1 0-6h8V4Z');
+});

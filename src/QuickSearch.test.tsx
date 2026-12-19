@@ -78,6 +78,17 @@ it('结果悬停复用全文预览，改词和键盘选择撤销迟到请求，�
   expect(calls.lastIndexOf('hide_phrase_preview')).toBeLessThan(calls.lastIndexOf('deliver_quick_search'));
 });
 
+it('主窗口设置为左侧吸附时，快捷搜索仍保持默认左向发送箭头且无主窗作用域标记', async () => {
+  const leftLibrary = { ...library, settings: { ...library.settings, dockSide: 'left' as const } };
+  render(<QuickSearch library={leftLibrary} sessionId="session" />);
+  const input = screen.getByRole('textbox', { name: '搜索话术' });
+  await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(false));
+  fireEvent.change(input, { target: { value: '正文' } });
+  const row = await screen.findByRole('option', { name: /正文A/ });
+  expect(row.closest('.main-window')).toBeNull();
+  expect(row.querySelector('.send-arrow path')?.getAttribute('d')).toBe('M14 1 2 8l12 7v-4L7 8l7-3z');
+});
+
 it('展开尺寸仍在提交时清空，等待旧请求完成后收起且不并发提交尺寸', async () => {
   vi.useFakeTimers();
   let finish!: () => void, inFlight = 0, maximum = 0;

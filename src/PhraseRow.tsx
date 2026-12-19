@@ -3,9 +3,9 @@ import { IconButton, FileIcon, Highlight, Icon, phraseTitleColor, useEnterSubmit
 import { usePhraseHover } from './PhrasePreview';
 import { labelOf, textOf, type Phrase, type LinkedFile, type Settings } from './types';
 
-interface Props { deliveryKey?: string; searchSendOnly?: boolean; phrase?: Phrase; file?: LinkedFile; index: number; selected: boolean; busy: boolean; settings: Settings; query?: string; onSelect: (e: MouseEvent) => void; onDeliver: (mode: 'insert' | 'send', triggerKey?: number) => void; onContext: (e: MouseEvent) => void }
+interface Props { deliveryKey?: string; searchSendOnly?: boolean; sendDirection?: 'left' | 'right'; phrase?: Phrase; file?: LinkedFile; index: number; selected: boolean; busy: boolean; settings: Settings; query?: string; onSelect: (e: MouseEvent) => void; onDeliver: (mode: 'insert' | 'send', triggerKey?: number) => void; onContext: (e: MouseEvent) => void }
 /** 行内容和发送按钮分开处理。发送始终使用该行身份，固定按钮列保证显隐时文字不移动。 */
-export function PhraseRow({ deliveryKey, searchSendOnly = false, phrase, file, index, selected, busy, settings, query, onSelect, onDeliver, onContext }: Props) {
+export function PhraseRow({ deliveryKey, searchSendOnly = false, sendDirection = 'left', phrase, file, index, selected, busy, settings, query, onSelect, onDeliver, onContext }: Props) {
   const hover = usePhraseHover(phrase, busy);
   const enterSubmit = useEnterSubmit();
   const label = file?.name || (phrase ? labelOf(phrase) : '');
@@ -25,7 +25,7 @@ export function PhraseRow({ deliveryKey, searchSendOnly = false, phrase, file, i
       onMouseDown={e => { if (e.button === 0) e.preventDefault(); }}
       onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); if (!busy && !e.nativeEvent.isComposing && enterSubmit()) onDeliver('send', 13); } }}
       onClick={e => { e.stopPropagation(); if (!busy && e.detail < 2) onDeliver('send'); }} onDoubleClick={e => e.stopPropagation()}>
-      <svg className="send-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M14 1 2 8l12 7v-4L7 8l7-3z" /></svg>
+      <svg className="send-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d={sendDirection === 'right' ? 'M2 1 14 8 2 15v-4L9 8 2 5z' : 'M14 1 2 8l12 7v-4L7 8l7-3z'} /></svg>
     </IconButton>
     <span className="row-icon" title={file ? undefined : hasImage ? '含图片话术' : hasFile ? '含文件话术' : '文字话术'}>{file ? <FileIcon path={file.path || file.sourceName || file.name} /> : <Icon name={phraseIcon} />}</span>
     {settings.showNumbers && <span className="row-index">{index + 1}.</span>}
