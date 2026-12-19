@@ -33,19 +33,22 @@ describe('常用短语统一单击插入', () => {
     fireEvent.keyUp(button,{key:'Enter'});fireEvent.keyDown(button,{key:'Enter'});expect(action).toHaveBeenCalledTimes(2);
     fireEvent.blur(window);fireEvent.keyDown(button,{key:'Enter',repeat:true});expect(action).toHaveBeenCalledTimes(3);
   });
-  it.each([false, true])('点击栏外或焦点移出后取消短语选中，横条模式=%s', compact => {
+  it.each([false, true])('单击投递不残留选中态；聚焦选中后点击栏外或失焦取消，横条模式=%s', compact => {
     bar('select', compact); const phrase = screen.getByRole('option', { name: '谢谢' });
-    fireEvent.click(phrase); expect(phrase.getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(phrase); expect(phrase.getAttribute('aria-selected')).toBe('false');
+    fireEvent.focus(phrase); expect(phrase.getAttribute('aria-selected')).toBe('true');
     fireEvent.click(document.body); expect(phrase.getAttribute('aria-selected')).toBe('false');
-    fireEvent.click(phrase); fireEvent.click(screen.getByRole('region', { name: '常用短语' }));
+    fireEvent.focus(phrase); fireEvent.click(screen.getByRole('region', { name: '常用短语' }));
     expect(phrase.getAttribute('aria-selected')).toBe('false');
-    fireEvent.click(phrase); fireEvent.blur(phrase, { relatedTarget: document.body });
+    fireEvent.focus(phrase); fireEvent.blur(phrase, { relatedTarget: document.body });
+    expect(phrase.getAttribute('aria-selected')).toBe('false');
+    fireEvent.focus(phrase); fireEvent.blur(window);
     expect(phrase.getAttribute('aria-selected')).toBe('false');
   });
-  it('默认单击插入，双击不追加重复投递', async () => {
+  it('默认单击插入且不保留选中态，双击不追加重复投递', async () => {
     const action = bar(); const phrase = screen.getByRole('option', { name: '谢谢' });
     await userEvent.click(phrase); expect(action.mock.calls).toEqual([['B', 'insert']]); action.mockClear();
-    expect(phrase.getAttribute('aria-selected')).toBe('true');
+    expect(phrase.getAttribute('aria-selected')).toBe('false');
     await userEvent.dblClick(phrase); expect(action.mock.calls).toEqual([['B', 'insert']]);
   });
   it.each(['select', 'insert', 'send'] as const)('两处面板旧配置为%s时，双击仍只插入一次', async mode => {

@@ -683,3 +683,23 @@ it('共享A界面全局搜索同ID的个人与共享B结果，编辑按结果来
   fireEvent.keyDown(screen.getByRole('textbox', { name: '搜索话术、文件' }), { key: 'Escape' });
   await screen.findByText('售前小组话术'); expect(screen.queryByText('共享B结果')).toBeNull();
 });
+
+it('主窗口话术投递成功或窗口失焦后清除选中态，失败时保留以便定位', async () => {
+  view();
+  const row = document.querySelector('[data-row="A"]')!;
+  fireEvent.click(row);
+  expect(row.classList.contains('selected')).toBe(true);
+  fireEvent.click(within(row as HTMLElement).getByRole('button', { name: '直接发送 A' }));
+  await waitFor(() => expect(row.classList.contains('selected')).toBe(false));
+
+  vi.mocked(call).mockImplementation(async name => name === 'get_target' ? { hwnd: 1, focus: 2, pid: 3 } : name === 'deliver_content' ? { status: 'failed', completedSegments: 0, completedBlocks: 0, error: '目标变化' } : name === 'search_scoped_content' ? [] : null);
+  fireEvent.click(row);
+  expect(row.classList.contains('selected')).toBe(true);
+  fireEvent.click(within(row as HTMLElement).getByRole('button', { name: '直接发送 A' }));
+  await screen.findByRole('alert');
+  expect(row.classList.contains('selected')).toBe(true);
+
+  await waitFor(() => expect(callbacks.has('tauri://blur')).toBe(true));
+  act(() => callbacks.get('tauri://blur')!({ payload: null }));
+  expect(row.classList.contains('selected')).toBe(false);
+});

@@ -34,11 +34,17 @@ export function CommonPhraseBar({ library, compact = false, busy, onDeliver, onE
   const deliveryKey = (id: string) => library.libraryId ? `private:${library.libraryId}:common:${id}:${library.privateRevisions?.[`common:${id}`] || 0}` : id;
   const send = (id: string, mode: 'insert' | 'send', triggerKey?: number) => { const key = deliveryKey(id); if (triggerKey === undefined) onDeliver(key, mode); else onDeliver(key, mode, triggerKey); };
   const enterSubmit = useEnterSubmit();
-  // 选中只属于当前短语栏；点击其他区域或移出焦点后恢复普通背景，避免残留黄色。
+  // 选中只属于当前短语栏；点击其他区域、失焦或窗口失焦后恢复普通背景，避免残留高亮。
   useEffect(() => {
     const clear = (e: globalThis.MouseEvent) => { if (!(e.target as Element).closest('[data-common]') || !barRef.current?.contains(e.target as Node)) setSelected(''); };
-    document.addEventListener('click', clear); return () => document.removeEventListener('click', clear);
-  }, []);
+    const clearAll = () => setSelected('');
+    let disposed = false; let off: (() => void) | undefined;
+    document.addEventListener('click', clear);
+    window.addEventListener('blur', clearAll);
+    // Windows 切换前台窗口时 WebView 可能不触发 DOM blur，以原生窗口失焦补齐清除。
+    void listen('tauri://blur', clearAll, { target: { kind: 'Window', label: compact ? 'common-dock' : 'main' } }).then(un => { if (disposed) un(); else off = un; });
+    return () => { disposed = true; off?.(); document.removeEventListener('click', clear); window.removeEventListener('blur', clearAll); };
+  }, [compact]);
   const run = (action: () => unknown) => { try { void Promise.resolve(action()).catch(e => onError(String(e))); } catch (e) { onError(String(e)); } };
   const add = () => openWindow('common-editor');
   async function popup(e: MouseEvent, phrase?: CommonPhrase) {
@@ -54,7 +60,7 @@ export function CommonPhraseBar({ library, compact = false, busy, onDeliver, onE
     {compact && <Button variant="ghost" className="common-label" aria-label="常用短语菜单" title="常用短语菜单" onClick={e => run(() => popup(e))}>常用短语<span className="common-menu-arrow" /></Button>}
     <div className="common-phrase-list" role="listbox" aria-label="常用短语列表">{library.commonPhrases.map(phrase => <Button variant="ghost" key={phrase.id} role="option" aria-selected={selected === phrase.id} data-common={phrase.id} data-delivery-key={deliveryKey(phrase.id)} title={phrase.text} disabled={busy}
       onMouseDown={e => { if (e.button === 0) e.preventDefault(); }}
-      onClick={e => { setSelected(phrase.id); if (!busy && e.detail < 2) send(phrase.id, 'insert'); }} onContextMenu={e => run(() => popup(e, phrase))}
+      onClick={e => { if (!busy && e.detail < 2) send(phrase.id, 'insert'); }} onContextMenu={e => run(() => popup(e, phrase))}
       onFocus={() => setSelected(phrase.id)} onKeyDown={e => {
         if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
           e.preventDefault(); const box = e.currentTarget.getBoundingClientRect();

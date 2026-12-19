@@ -218,7 +218,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       const report = await call<DeliveryReport>('deliver_content', { id: visibleKey, kind, mode, target, ...(click ? { ticket: click.ticket } : {}), ...(triggerKey ? { triggerKey } : {}) });
       if (scope !== noticeScopeRef.current) return;
       if (report.noticeStored) void pendingDeliveries.refresh();
-      if (report.status === 'submitted') { notices.success(mode === 'send' ? `已提交 ${report.completedSegments} 段话术` : '已提交插入操作'); if (settings.exitSearch) clearSearch(); if (usage) await history.record(usage); }
+      if (report.status === 'submitted') { notices.success(mode === 'send' ? `已提交 ${report.completedSegments} 段话术` : '已提交插入操作'); setSelected(''); if (kind === 'file') setSelectedFiles([]); if (settings.exitSearch) clearSearch(); if (usage) await history.record(usage); }
       else if (!report.noticeStored && mode === 'send') sendProblem(report.error || '请检查目标输入区和已发送内容。', report.status === 'interrupted');
       else if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '已中断，请核对聊天窗口');
       else if (!report.noticeStored) setMessage(report.error || '操作已停止');
@@ -237,8 +237,8 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     on<string>('ui-action', action => { if (action === 'search') { setFocusSearch(true); if (!libraryRef.current.settings.showSearch) void changeSettings('showSearch', true); } if (action === 'show') { clearSearch(); setHistoryActive(false); listRef.current?.focus(); } if (action === 'common') { setHistoryActive(false); setKind('phrase'); setFocusCommon(true); if (!libraryRef.current.settings.showCommon) void changeSettings('showCommon', true); } if (action === 'settings') run(() => openWindow('settings')); });
     on<DeliveryReport>('shortcut-delivery', report => { if (report.noticeStored) void pendingDeliveries.refresh(); if (report.status === 'submitted') { if (libraryRef.current.settings.exitSearch) clearSearch(); } else if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '已中断，请核对聊天窗口'); else if (!report.noticeStored) setMessage(report.error || '快捷键操作已停止'); });
     void listen<string>('search-history-focus', e => { if (e.payload === libraryRef.current.libraryId) { setQuery(''); setFocusSearch(true); } }).then(un => disposed ? un() : unlisteners.push(un));
-    // Windows 切换前台窗口时 WebView 可能仍报告 DOM 有焦点，以原生窗口失焦补齐收起。
-    void listen('tauri://blur', () => setHistoryActive(false), { target: { kind: 'Window', label: 'main' } }).then(un => disposed ? un() : unlisteners.push(un));
+    // Windows 切换前台窗口时 WebView 可能仍报告 DOM 有焦点，以原生窗口失焦补齐收起并清除话术选中态。
+    void listen('tauri://blur', () => { setHistoryActive(false); setSelected(''); }, { target: { kind: 'Window', label: 'main' } }).then(un => disposed ? un() : unlisteners.push(un));
     on<string>('native-error', setMessage); on<boolean>('delivery-busy', value => { nativeBusyRef.current = value; setNativeBusy(value); });
     void call<string | null>('native_status').then(e => { if (e) setMessage(e); });
     return () => { disposed = true; unlisteners.forEach(un => un()); };
