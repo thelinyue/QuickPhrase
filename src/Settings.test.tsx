@@ -230,7 +230,7 @@ describe('应用版本', () => {
     vi.mocked(getVersion).mockResolvedValue('0.1.1-rc.2');
     const { container } = render(<SettingsWindow library={library} initialTab="关于" />);
     expect(screen.getByRole('heading', { name: '闪语 QuickPhrase' })).toBeTruthy();
-    expect(await screen.findByText('Windows 本地话术工具 · v0.1.1-rc.2')).toBeTruthy();
+    expect(await screen.findByText('v0.1.1-rc.2')).toBeTruthy();
     const brand = container.querySelector('.settings-brand')!;
     expect(brand.textContent).toBe('闪语0.1.1-rc.2');
     expect(brand.querySelector('small')?.textContent).toBe('0.1.1-rc.2');

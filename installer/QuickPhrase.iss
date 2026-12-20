@@ -81,6 +81,7 @@ Name: "{autodesktop}\闪语"; Filename: "{app}\QuickPhrase.exe"; Tasks: desktopi
 
 [Run]
 Filename: "{app}\QuickPhrase.exe"; Description: "打开闪语(&L)"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\QuickPhrase.exe"; Flags: nowait runasoriginaluser skipifnotsilent; Check: IsInAppUpdate
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "{#StartupValue}"; Flags: uninsdeletevalue
@@ -164,6 +165,12 @@ end;
 
 const
   WebViewKey = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+
+function IsInAppUpdate: Boolean;
+begin
+  { 应用内更新需要自动重开。普通静默部署仍由调用方决定是否启动。 }
+  Result := ExpandConstant('{param:QUICKPHRASEUPDATE|0}') = '1';
+end;
 
 function IsUpgrade: Boolean;
 var PreviousPath: String;

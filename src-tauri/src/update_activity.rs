@@ -1,4 +1,4 @@
-//! 更新安装与用户操作互斥。计数覆盖整个异步任务，避免“检查空闲后又开始发送”的竞态。
+//! 重启交接后禁止开始新操作。数据目录迁移还要求已有异步任务全部完成。
 use std::sync::Mutex;
 
 static ACTIVITY: Mutex<(usize, bool)> = Mutex::new((0, false));
@@ -9,8 +9,11 @@ fn enter(state: &mut (usize, bool)) -> Result<(), String> {
     state.0 += 1;
     Ok(())
 }
-fn begin_install(state: &mut (usize, bool)) -> Result<(), String> {
-    if state.1 || state.0 != 0 {
+fn begin_install(state: &mut (usize, bool), require_idle: bool) -> Result<(), String> {
+    if state.1 {
+        return Err("正在退出并重启闪语，请稍候。".into());
+    }
+    if require_idle && state.0 != 0 {
         return Err("请等待发送、导入导出和文件传输完成。".into());
     }
     state.1 = true;
@@ -33,8 +36,15 @@ impl Drop for Activity {
 pub struct InstallHandoff(bool);
 impl InstallHandoff {
     pub fn begin() -> Result<Self, String> {
+        Self::acquire(true)
+    }
+    /// 点击立即更新已经授权退出，允许已有操作进入正常退出流程。
+    pub fn begin_update() -> Result<Self, String> {
+        Self::acquire(false)
+    }
+    fn acquire(require_idle: bool) -> Result<Self, String> {
         let mut state = ACTIVITY.lock().unwrap();
-        begin_install(&mut state)?;
+        begin_install(&mut state, require_idle)?;
         Ok(Self(false))
     }
     pub fn commit(mut self) {
@@ -63,13 +73,15 @@ mod tests {
     fn either_operation_or_installer_wins_exclusively() {
         let mut state = (0, false);
         enter(&mut state).unwrap();
-        assert!(begin_install(&mut state).is_err());
+        assert!(begin_install(&mut state, true).is_err());
         assert_eq!(state, (1, false));
-        state.0 -= 1;
-        begin_install(&mut state).unwrap();
+        begin_install(&mut state, false).unwrap();
         assert!(enter(&mut state).is_err());
-        assert!(begin_install(&mut state).is_err());
-        assert_eq!(state, (0, true));
+        assert!(begin_install(&mut state, false).is_err());
+        assert_eq!(state, (1, true));
+        state.0 -= 1;
+        state.1 = false;
+        begin_install(&mut state, true).unwrap();
         state.1 = false;
         enter(&mut state).unwrap();
     }

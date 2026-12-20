@@ -36,7 +36,9 @@ async function start() {
   browser = await until(async () => { try { return await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 1000 }); } catch { assert.equal(app.exitCode, null); return null; } }, 15000);
   context = browser.contexts()[0]; context.setDefaultTimeout(8000);
   main = await until(() => context.pages().find(p => !new URL(p.url()).hash)); await main.locator('.main-window').waitFor();
-  settings = await window('settings', 'settings?tab=%E5%85%B3%E4%BA%8E'); await settings.getByLabel('下载线路').waitFor();
+  settings = await window('settings', 'settings?tab=%E5%85%B3%E4%BA%8E');
+  await settings.getByRole('button', { name: '更新设置', exact: true }).click();
+  await settings.getByLabel('下载线路').waitFor();
 }
 async function stop() {
   if (app?.exitCode === null) await invoke('window_action', { action: 'exit' }).catch(() => {});
@@ -68,6 +70,7 @@ try {
     await settings.screenshot({ path: path.join(root, 'settings-custom.png') });
     await invoke('plugin:window|close', {}, settings).catch(e => { if (!/closed/.test(String(e))) throw e; });
     await until(() => settings.isClosed()); settings = await window('settings', 'settings?tab=%E5%85%B3%E4%BA%8E');
+    await settings.getByRole('button', { name: '更新设置', exact: true }).click();
     await until(async () => (await settings.getByLabel('下载线路').inputValue()) === 'custom');
   });
   await check('配置跨进程持久化，后台未在关闭自动检查后启动', async () => {
@@ -79,34 +82,26 @@ try {
     const file = path.join(fixture, 'SHA256SUMS.txt.minisig'), signature = await fs.readFile(file);
     await fs.writeFile(file, 'invalid signature'); await assert.rejects(invoke('qa_load_update'), /签名/);
     await fs.writeFile(file, signature); const status = await invoke('qa_load_update'); assert.equal(status.phase, 'ready');
-    await settings.getByRole('button', { name: '退出并安装', exact: true }).waitFor();
+    await settings.getByRole('button', { name: '立即更新', exact: true }).waitFor();
     await main.getByRole('button', { name: /最新版本 v9.9.9/ }).waitFor();
     await settings.screenshot({ path: path.join(root, 'settings-ready.png') });
   });
-  await check('编辑窗口阻止安装；关闭后启动失败保留应用并释放操作互斥', async () => {
+  await check('有编辑窗口时仍尝试安装；启动失败保留应用及编辑窗口', async () => {
     const editor = await window('editor', 'editor');
-    await assert.rejects(invoke('install_update'), /关闭编辑/);
     assert.equal((await invoke('get_update_status')).manualInstallAvailable, false);
-    await invoke('ensure_update_idle'); await invoke('plugin:window|close', {}, editor).catch(e => { if (!/closed/.test(String(e))) throw e; }); await until(() => editor.isClosed());
     await assert.rejects(invoke('install_update'), /无法启动安装器/); assert.equal(app.exitCode, null);
     await invoke('ensure_update_idle'); const failed = await invoke('get_update_status'); assert.equal(failed.phase, 'ready'); assert.equal(failed.manualInstallAvailable, true);
+    assert.equal(editor.isClosed(), false);
     await settings.getByRole('button', { name: '打开下载目录', exact: true }).waitFor();
     await invoke('open_update_download_directory');
   });
-  await check('免安装转安装说明、稍后和取消确认不启动安装器', async () => {
-    await click(settings.getByRole('button', { name: '稍后', exact: true })); assert.equal(app.exitCode, null);
-    await click(settings.getByRole('button', { name: '退出并安装', exact: true }));
-    const dialog = settings.getByRole('dialog'); await dialog.waitFor(); assert.match(await dialog.textContent(), /免安装版将转为安装版/);
-    await settings.screenshot({ path: path.join(root, 'install-confirm.png') });
-    await click(dialog.getByRole('button', { name: '取消', exact: true })); assert.equal(app.exitCode, null);
-  });
-  await check('真实启动已验证的隔离程序后退出，数据目录仍然保留', async () => {
+  await check('编辑窗口仍打开时，点击一次即启动已验证的安装程序并退出，隔离数据目录保留', async () => {
     const source = path.join(root, 'installer-fixture.cs'), executable = path.join(root, 'installer-fixture.exe');
     await fs.writeFile(source, 'using System; using System.IO; using System.Reflection; class InstallerFixture { static void Main() { File.WriteAllText(Environment.GetEnvironmentVariable("QUICKPHRASE_QA_INSTALL_MARKER"), Assembly.GetExecutingAssembly().Location); } }');
     const csc = path.join(process.env.WINDIR, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
     const built = spawnSync(csc, ['/nologo', '/target:winexe', '/out:' + executable, source], { windowsHide: true, encoding: 'utf8' }); assert.equal(built.status, 0, built.stdout + built.stderr);
     await signedFixture(await fs.readFile(executable)); await invoke('qa_load_update');
-    await invoke('install_update').catch(e => { if (!/closed|disposed|destroyed|Target/.test(String(e))) throw e; });
+    await click(settings.getByRole('button', { name: '立即更新', exact: true })).catch(e => { if (!/closed|disposed|destroyed|Target/.test(String(e))) throw e; });
     await until(() => app.exitCode !== null); await until(async () => { try { return await fs.readFile(marker, 'utf8'); } catch { return null; } });
     await fs.access(path.join(data, 'shanyu.sqlite3'));
     const installedPath = await fs.readFile(marker, 'utf8'), temporary = path.dirname(installedPath);
@@ -114,6 +109,6 @@ try {
     await delay(300); await fs.rm(temporary, { recursive: true });
   });
 } finally {
-  await stop(); await fs.writeFile(path.join(root, 'report.json'), JSON.stringify({ checks, limits: ['成功交接使用签名的无界面测试程序；真实 Inno 安装向导及用户实际升级仍需另行验收。', '未操作真实聊天、剪贴板或用户安装。'], screenshots: ['settings-custom.png', 'settings-ready.png', 'install-confirm.png'] }, null, 2));
+  await stop(); await fs.writeFile(path.join(root, 'report.json'), JSON.stringify({ checks, limits: ['成功交接使用签名的无界面测试程序；真实 Inno 安装和用户实际升级仍需另行验收。', '未操作真实聊天、剪贴板或用户安装。'], screenshots: ['settings-custom.png', 'settings-ready.png'] }, null, 2));
   console.log('更新验收记录：' + root);
 }

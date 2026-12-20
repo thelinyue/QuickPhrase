@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -20,11 +20,19 @@ use tauri::{Emitter, Manager, State};
 use tokio_util::sync::CancellationToken;
 
 const META: &str = "githubUpdater";
+const CACHE_PREFIX: &str = "QuickPhrase-update-cache-";
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Preferences {
     config: Config,
     last_check: u64,
+    cached: Option<CachedPackage>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct CachedPackage {
+    directory: String,
+    version: String,
+    installer_pid: Option<u32>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,9 +47,11 @@ pub struct Status {
     revision: u64,
     manual_install_available: bool,
     startup_release: bool,
+    check_source: String,
+    check_error: String,
 }
 struct ReadyPackage {
-    directory: tempfile::TempDir,
+    directory: Option<tempfile::TempDir>,
     path: PathBuf,
 }
 struct Inner {
@@ -87,7 +97,12 @@ impl Updater {
         Self(Mutex::new(Inner {
             status: Status {
                 config: preferences.config.clone(),
-                phase: "idle".into(),
+                phase: if preferences.cached.is_some() {
+                    "checking"
+                } else {
+                    "idle"
+                }
+                .into(),
                 release: None,
                 downloaded: 0,
                 total: None,
@@ -96,6 +111,8 @@ impl Updater {
                 revision: 0,
                 manual_install_available: false,
                 startup_release: false,
+                check_source: String::new(),
+                check_error: String::new(),
             },
             preferences,
             release: None,
@@ -119,6 +136,111 @@ impl Inner {
         let json = serde_json::to_string(&self.preferences).map_err(db_error)?;
         tx.execute("INSERT INTO sync_meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [META, &json]).map_err(db_error)?;
         tx.commit().map_err(db_error)
+    }
+
+    fn set_cache(
+        &mut self,
+        store: &Store,
+        cached: Option<CachedPackage>,
+    ) -> Result<Option<CachedPackage>> {
+        let previous = std::mem::replace(&mut self.preferences.cached, cached);
+        if let Err(error) = self.persist(store) {
+            self.preferences.cached = previous;
+            return Err(error);
+        }
+        Ok(previous)
+    }
+}
+
+fn is_reparse(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+impl CachedPackage {
+    fn directory(&self, root: &Path) -> Result<PathBuf> {
+        if !self
+            .directory
+            .strip_prefix(CACHE_PREFIX)
+            .is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+        {
+            return Err("更新缓存目录无效。".into());
+        }
+        let directory = root.join(&self.directory);
+        let metadata = fs::symlink_metadata(&directory).map_err(db_error)?;
+        if !metadata.is_dir() || is_reparse(&metadata) {
+            return Err("更新缓存目录无效。".into());
+        }
+        Ok(directory)
+    }
+
+    fn restore(&self, root: &Path, public_key: &str) -> Result<(Release, ReadyPackage)> {
+        let directory = self.directory(root)?;
+        let mut files = Vec::new();
+        for (name, limit) in protocol::SIGNED_FILES {
+            let path = directory.join(name);
+            let metadata = fs::symlink_metadata(&path).map_err(db_error)?;
+            if !metadata.is_file() || is_reparse(&metadata) || metadata.len() > limit {
+                return Err("更新缓存校验材料无效。".into());
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(path)
+                .map_err(db_error)?
+                .take(limit + 1)
+                .read_to_end(&mut bytes)
+                .map_err(db_error)?;
+            if bytes.len() as u64 > limit {
+                return Err("更新缓存校验材料过大。".into());
+            }
+            files.push(bytes);
+        }
+        let release =
+            protocol::verify_metadata(public_key, &files[0], &files[1], &files[2], &self.version)?;
+        let name = release.manifest.installer();
+        let path = [
+            directory.join(&name),
+            directory.join(format!("ugreen_{name}")),
+        ]
+        .into_iter()
+        .find(|path| {
+            fs::symlink_metadata(path)
+                .is_ok_and(|metadata| metadata.is_file() && !is_reparse(&metadata))
+        })
+        .ok_or("更新安装包已丢失。")?;
+        let _file = verified_installer(&path, &release.hash)?;
+        Ok((
+            release,
+            ReadyPackage {
+                directory: None,
+                path,
+            },
+        ))
+    }
+
+    fn remove(self, root: &Path) {
+        // 只回收本次更新器登记的固定文件。用户添加的文件和重解析目录不递归处理。
+        let Ok(directory) = self.directory(root) else {
+            return;
+        };
+        let Ok(version) = semver::Version::parse(&self.version) else {
+            return;
+        };
+        let name = format!("QuickPhrase-Setup-{version}-x64.exe");
+        for name in protocol::SIGNED_FILES
+            .map(|(name, _)| name.to_owned())
+            .into_iter()
+            .chain([format!("ugreen_{name}"), name])
+        {
+            let _ = fs::remove_file(directory.join(name));
+        }
+        let _ = fs::remove_dir(directory);
     }
 }
 fn now() -> u64 {
@@ -144,21 +266,24 @@ pub fn save_update_config(
         return Err("请等待检查完成，或取消下载后再修改线路。".into());
     }
     let previous = inner.preferences.clone();
+    let route_changed = previous.config.route != config.route
+        || previous.config.custom_proxy != config.custom_proxy
+        || previous.config.store_url != config.store_url;
     inner.preferences.config = config.clone();
     if let Err(e) = inner.persist(&state.device_store.lock().unwrap()) {
         inner.preferences = previous;
         return Err(e);
     }
     inner.status.config = config;
-    // 新线路必须重新核对固定版本，不保留旧线路的待安装文件。
-    inner.release = None;
-    inner.ready = None;
-    inner.manual_path = None;
-    inner.status.manual_install_available = false;
+    // 已验证的完整安装包与线路设置独立；未下载的候选需按新线路重新检查。
+    if route_changed && inner.ready.is_none() && inner.manual_path.is_none() {
+        inner.release = None;
+        inner.status.release = None;
+        inner.status.phase = "idle".into();
+        inner.status.message.clear();
+    }
     inner.status.startup_release = false;
-    inner.status.release = None;
-    inner.status.phase = "idle".into();
-    inner.status.message.clear();
+    inner.status.check_error.clear();
     Ok(inner.publish(&app))
 }
 
@@ -169,8 +294,7 @@ pub fn check_update(app: tauri::AppHandle) -> Result<Status> {
 fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
     let state = app.state::<AppState>();
     let mut inner = state.updater.0.lock().unwrap();
-    if inner.busy() || (automatic && (!inner.preferences.config.automatic || inner.ready.is_some()))
-    {
+    if inner.busy() || (automatic && !inner.preferences.config.automatic) {
         return Ok(inner.status.clone());
     }
     let previous = inner.preferences.last_check;
@@ -180,12 +304,15 @@ fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
         return Err(e);
     }
     inner.status.last_check = inner.preferences.last_check;
-    inner.ready = None;
-    inner.manual_path = None;
-    inner.status.manual_install_available = false;
+    let ready = inner.ready.is_some() || inner.manual_path.is_some();
+    let previous_message = inner.status.message.clone();
     inner.status.startup_release = false;
-    inner.release = None;
-    inner.status.release = None;
+    if !ready {
+        inner.release = None;
+        inner.status.release = None;
+    }
+    inner.status.check_error.clear();
+    inner.status.check_source.clear();
     inner.status.message.clear();
     inner.status.phase = "checking".into();
     inner.status.downloaded = 0;
@@ -194,11 +321,33 @@ fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
     let snapshot = inner.publish(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let result = protocol::check(&config, &app.package_info().version.to_string()).await;
+        let mut source = "";
+        let result = protocol::check(
+            &config,
+            &app.package_info().version.to_string(),
+            &mut source,
+        )
+        .await;
         let state = app.state::<AppState>();
         let mut inner = state.updater.0.lock().unwrap();
+        inner.status.check_source = source.into();
+        let cached = inner.ready.is_some() || inner.manual_path.is_some();
         match result {
+            Ok(candidate)
+                if cached
+                    && candidate.as_ref().is_none_or(|candidate| {
+                        let current = inner.release.as_ref().unwrap();
+                        candidate.manifest.version().ok() <= current.manifest.version().ok()
+                    }) =>
+            {
+                inner.status.phase = "ready".into();
+                inner.status.startup_release = automatic;
+                inner.status.message = previous_message;
+            }
             Ok(Some(release)) => {
+                inner.ready = None;
+                inner.manual_path = None;
+                inner.status.manual_install_available = false;
                 inner.status.release = Some(release.manifest.clone());
                 inner.release = Some(release);
                 inner.status.startup_release = automatic;
@@ -207,11 +356,20 @@ fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
             }
             Ok(None) => {
                 inner.status.phase = "current".into();
-                inner.status.message = "当前已是最新正式版。".into();
+                inner.status.message = if previous_message.starts_with("已升级到 ") {
+                    previous_message
+                } else {
+                    "此来源暂无更新的正式版。".into()
+                };
             }
             Err(e) => {
-                inner.status.phase = "error".into();
-                inner.status.message = e;
+                inner.status.check_error = e.clone();
+                inner.status.phase = if cached { "ready" } else { "error" }.into();
+                inner.status.message = if cached || previous_message.starts_with("已升级到 ") {
+                    previous_message
+                } else {
+                    e
+                };
             }
         }
         inner.publish(&app);
@@ -220,32 +378,148 @@ fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
 }
 
 pub fn start_background(app: tauri::AppHandle) {
-    // 隔离验收默认不访问外网；真实线路探测使用独立的 Rust 验收命令。
-    #[cfg(debug_assertions)]
-    if std::env::var_os("SHANYU_TEST_DATA_DIR").is_some() {
-        return;
-    }
     tauri::async_runtime::spawn(async move {
+        restore_cache(&app).await;
+        // 隔离验收恢复本地状态，但不访问外网。
+        #[cfg(debug_assertions)]
+        if std::env::var_os("SHANYU_TEST_DATA_DIR").is_some() {
+            return;
+        }
         if let Err(e) = start_check(&app, true) {
             log::warn!("自动更新检查暂时无法启动：{e}");
         }
     });
 }
 
+#[cfg(windows)]
+fn installer_running(pid: u32, version: &str) -> bool {
+    use windows::{
+        core::PWSTR,
+        Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{
+                GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        },
+    };
+    // 核对进程名和退出状态，避免退出后复用的 PID 阻挡重试。
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut code = 0;
+        let mut path = [0u16; 4096];
+        let mut length = path.len() as u32;
+        let active = GetExitCodeProcess(process, &mut code).is_ok()
+            && code == 259
+            && QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                PWSTR(path.as_mut_ptr()),
+                &mut length,
+            )
+            .is_ok();
+        let _ = CloseHandle(process);
+        if !active {
+            return false;
+        }
+        let path = String::from_utf16_lossy(&path[..length as usize]);
+        let name = format!("QuickPhrase-Setup-{version}-x64.exe");
+        Path::new(&path)
+            .file_name()
+            .is_some_and(|file| file == name.as_str() || file == format!("ugreen_{name}").as_str())
+    }
+}
+
+#[cfg(not(windows))]
+fn installer_running(_: u32, _: &str) -> bool {
+    false
+}
+
+async fn restore_cache(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let Some(cached) = state.updater.0.lock().unwrap().preferences.cached.clone() else {
+        return;
+    };
+    let root = state.device_store.lock().unwrap().dir.clone();
+    let current = &app.package_info().version;
+    let target = semver::Version::parse(&cached.version).ok();
+    let installed = target.as_ref().is_some_and(|version| version <= current);
+    if let Some(pid) = cached.installer_pid {
+        while installer_running(pid, &cached.version) {
+            {
+                let mut inner = state.updater.0.lock().unwrap();
+                if inner.status.phase != "installing" {
+                    inner.status.phase = "installing".into();
+                    inner.status.message = "安装向导仍在运行。".into();
+                    inner.publish(app);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+    let result = if installed {
+        None
+    } else {
+        let cached = cached.clone();
+        let root = root.clone();
+        Some(
+            tauri::async_runtime::spawn_blocking(move || {
+                cached.restore(&root, protocol::PUBLIC_KEY)
+            })
+            .await,
+        )
+    };
+    let mut inner = state.updater.0.lock().unwrap();
+    if let Some(Ok(Ok((release, package)))) = result {
+        inner.status.release = Some(release.manifest.clone());
+        inner.release = Some(release);
+        inner.ready = Some(package);
+        inner.status.phase = "ready".into();
+        inner.status.message = if cached.installer_pid.is_some() {
+            "闪语仍在运行原版本，可以继续更新。"
+        } else {
+            "安装包已通过校验，可以立即更新。"
+        }
+        .into();
+    } else {
+        inner.status.phase = "idle".into();
+        inner.status.message = if !installed {
+            "已保存的更新包不可用，请重新检查并下载。".into()
+        } else if cached.installer_pid.is_some() && target.as_ref() == Some(current) {
+            format!("已升级到 v{current}。")
+        } else {
+            String::new()
+        };
+        if let Ok(Some(previous)) = inner.set_cache(&state.device_store.lock().unwrap(), None) {
+            previous.remove(&root);
+        }
+    }
+    inner.publish(app);
+}
+
 #[tauri::command]
-pub fn download_update(
-    app: tauri::AppHandle,
-    install_after_download: Option<bool>,
-) -> Result<Status> {
+pub fn download_update(app: tauri::AppHandle) -> Result<Status> {
     let state = app.state::<AppState>();
     let mut inner = state.updater.0.lock().unwrap();
-    if inner.busy() || inner.ready.is_some() || inner.manual_path.is_some() {
+    if inner.busy() {
         return Ok(inner.status.clone());
+    }
+    inner.status.startup_release = false;
+    inner.cancel = CancellationToken::new();
+    let cancel = inner.cancel.clone();
+    if inner.ready.is_some() || inner.manual_path.is_some() {
+        inner.status.phase = "installing".into();
+        inner.status.message = "正在准备安装更新。".into();
+        let status = inner.publish(&app);
+        drop(inner);
+        tauri::async_runtime::spawn(async move { finish_update(&app).await });
+        return Ok(status);
     }
     let release = inner.release.clone().ok_or("请先检查更新。")?;
     let config = inner.preferences.config.clone();
-    inner.cancel = CancellationToken::new();
-    let cancel = inner.cancel.clone();
+    let root = state.device_store.lock().unwrap().dir.clone();
     inner.status.phase = "downloading".into();
     inner.status.message.clear();
     inner.status.downloaded = 0;
@@ -262,9 +536,9 @@ pub fn download_update(
                 return Err("该版本安装器已变化，请重新检查更新。".to_string());
             }
             let dir = tempfile::Builder::new()
-                .prefix("QuickPhrase-update-")
-                .tempdir()
-                .map_err(|_| "无法创建更新临时目录。".to_string())?;
+                .prefix(CACHE_PREFIX)
+                .tempdir_in(&root)
+                .map_err(|_| "无法创建更新缓存目录。".to_string())?;
             let mut tick = std::time::Instant::now();
             let path =
                 protocol::download(&config, &verified, dir.path(), &cancel, |done, total| {
@@ -279,33 +553,55 @@ pub fn download_update(
                     inner.publish(&app);
                 })
                 .await?;
-            Ok::<_, String>(ReadyPackage {
-                directory: dir,
-                path,
-            })
+            for ((name, _), bytes) in protocol::SIGNED_FILES
+                .into_iter()
+                .zip(&verified.signed_files)
+            {
+                tokio::fs::write(dir.path().join(name), bytes)
+                    .await
+                    .map_err(db_error)?;
+            }
+            Ok::<_, String>((dir, path, verified))
         };
         let result = download.await;
-        let auto_install = {
+        let (superseded, install) = {
             let state = app.state::<AppState>();
             let mut inner = state.updater.0.lock().unwrap();
-            // 取消和安装交接用同一把锁决定先后。交接一旦开始，下载按钮不能再取消安装。
-            let mut auto_install = false;
+            let mut superseded = None;
             if cancel.is_cancelled() {
                 inner.status.phase = "available".into();
                 inner.status.message = "下载已取消。".into();
             } else {
                 match result {
-                    Ok(package) => {
-                        inner.ready = Some(package);
-                        auto_install = install_after_download == Some(true);
-                        inner.status.phase =
-                            if auto_install { "installing" } else { "ready" }.into();
-                        inner.status.message = if auto_install {
-                            "正在验证并启动安装向导。"
-                        } else {
-                            "下载及签名验证完成，可以退出并安装。"
+                    Ok((dir, path, verified)) => {
+                        let cache = CachedPackage {
+                            directory: dir
+                                .path()
+                                .file_name()
+                                .unwrap()
+                                .to_string_lossy()
+                                .into_owned(),
+                            version: verified.manifest.version.clone(),
+                            installer_pid: None,
+                        };
+                        match inner.set_cache(&state.device_store.lock().unwrap(), Some(cache)) {
+                            Ok(previous) => {
+                                let _ = dir.keep();
+                                superseded = previous;
+                                inner.status.release = Some(verified.manifest.clone());
+                                inner.release = Some(verified);
+                                inner.ready = Some(ReadyPackage {
+                                    directory: None,
+                                    path,
+                                });
+                                inner.status.phase = "installing".into();
+                                inner.status.message = "下载及签名验证完成，正在准备安装。".into();
+                            }
+                            Err(error) => {
+                                inner.status.phase = "error".into();
+                                inner.status.message = format!("无法保存更新安装包。{error}");
+                            }
                         }
-                        .into();
                     }
                     Err(e) => {
                         inner.status.phase = "error".into();
@@ -314,19 +610,13 @@ pub fn download_update(
                 }
             }
             inner.publish(&app);
-            auto_install
+            (superseded, inner.status.phase == "installing")
         };
-        if auto_install {
-            if let Err(error) = install_ready(&app, true).await {
-                let state = app.state::<AppState>();
-                let mut inner = state.updater.0.lock().unwrap();
-                // 安装开始前遇到业务占用时保留安装包，用户处理完后可手动继续。
-                if inner.status.phase == "installing" {
-                    inner.status.phase = "ready".into();
-                    inner.status.message = error;
-                    inner.publish(&app);
-                }
-            }
+        if let Some(previous) = superseded {
+            previous.remove(&root);
+        }
+        if install {
+            finish_update(&app).await;
         }
     });
     Ok(status)
@@ -338,25 +628,22 @@ pub fn cancel_update(state: State<AppState>) {
         inner.cancel.cancel();
     }
 }
+
+async fn finish_update(app: &tauri::AppHandle) {
+    if let Err(error) = install_ready(app, true).await {
+        let state = app.state::<AppState>();
+        let mut inner = state.updater.0.lock().unwrap();
+        // 验证和启动失败已更新状态，此处只处理交接尚未开始的失败。
+        if inner.status.phase == "installing" {
+            inner.status.phase = "ready".into();
+            inner.status.message = error;
+            inner.publish(app);
+        }
+    }
+}
 #[tauri::command]
 pub fn ensure_update_idle() -> Result<()> {
     update_activity::ensure_idle()
-}
-
-fn check_windows(app: &tauri::AppHandle) -> Result<()> {
-    let sessions = app.state::<crate::window_sessions::Sessions>();
-    if app
-        .webview_windows()
-        .keys()
-        .any(|label| sessions.blocks_restart(label))
-    {
-        return Err("请先保存并关闭编辑、排序或管理窗口，再安装更新。".into());
-    }
-    let state = app.state::<AppState>();
-    if state.transfer.is_active() || state.teams.has_active_company_transfers() {
-        return Err("请等待导入导出和文件传输完成。".into());
-    }
-    Ok(())
 }
 
 /// 验证时禁止其他进程写入/删除安装器；文件句柄一直保留到安装器进程创建成功。
@@ -371,6 +658,11 @@ fn verified_installer(path: &std::path::Path, expected: &str) -> Result<fs::File
     let mut file = options
         .open(path)
         .map_err(|_| "更新安装包已丢失或被占用，请重新下载。")?;
+    if !file.metadata().is_ok_and(|metadata| {
+        metadata.is_file() && !is_reparse(&metadata) && metadata.len() <= protocol::MAX_INSTALLER
+    }) {
+        return Err("更新安装包无效，请重新下载。".into());
+    }
     let mut hash = Sha256::new();
     let mut buffer = [0_u8; 65536];
     loop {
@@ -422,7 +714,7 @@ pub fn qa_load_update(app: tauri::AppHandle, state: State<AppState>) -> Result<S
     inner.status.release = Some(release.manifest.clone());
     inner.release = Some(release);
     inner.ready = Some(ReadyPackage {
-        directory: dir,
+        directory: Some(dir),
         path,
     });
     inner.manual_path = None;
@@ -464,12 +756,12 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
 }
 
 async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
-    let handoff = update_activity::InstallHandoff::begin()?;
-    check_windows(app)?;
+    let handoff = update_activity::InstallHandoff::begin_update()?;
     let (path, hash) = {
         let state = app.state::<AppState>();
         let mut inner = state.updater.0.lock().unwrap();
-        if inner.status.phase != if automatic { "installing" } else { "ready" } {
+        let expected = if automatic { "installing" } else { "ready" };
+        if inner.status.phase != expected {
             return Err("请等待更新下载及校验完成。".into());
         }
         let release = inner.release.as_ref().ok_or("请先下载更新。")?;
@@ -493,16 +785,17 @@ async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
     let launch_failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let failed = launch_failed.clone();
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    let install_app = app.clone();
-    // 窗口创建同样在 UI 线程串行执行；最终重查窗口后才启动安装器，不强制丢弃草稿。
+    // 安装器进程创建成功后才走正常退出流程。失败时继续保留应用与现有窗口。
     let scheduled = app.run_on_main_thread(move || {
         let result = result.and_then(|(path, _locked_file)| {
-            check_windows(&install_app)?;
-            std::process::Command::new(path).spawn().map_err(|_| {
-                failed.store(true, std::sync::atomic::Ordering::Release);
-                "无法启动安装器，请检查系统权限或安全软件后重试。".to_string()
-            })?;
-            Ok(())
+            let child = std::process::Command::new(path)
+                .args(["/SP-", "/SILENT", "/NORESTART", "/QUICKPHRASEUPDATE=1"])
+                .spawn()
+                .map_err(|_| {
+                    failed.store(true, std::sync::atomic::Ordering::Release);
+                    "无法启动安装器，请检查系统权限或安全软件后重试。".to_string()
+                })?;
+            Ok(child.id())
         });
         let _ = sender.send(result);
     });
@@ -516,17 +809,31 @@ async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
     let state = app.state::<AppState>();
     let mut inner = state.updater.0.lock().unwrap();
     match result {
-        Ok(()) => {
+        Ok(pid) => {
             // 安装器仍需要源文件，不能随 Rust 状态析构删除；系统临时目录由系统后续回收。
-            if let Some(package) = inner.ready.take() {
-                let _ = package.directory.keep();
+            if let Some(directory) = inner.ready.take().and_then(|package| package.directory) {
+                let _ = directory.keep();
+            }
+            if let Some(mut cached) = inner.preferences.cached.clone().filter(|cache| {
+                inner
+                    .status
+                    .release
+                    .as_ref()
+                    .is_some_and(|release| release.version == cache.version)
+            }) {
+                cached.installer_pid = Some(pid);
+                if let Err(error) =
+                    inner.set_cache(&state.device_store.lock().unwrap(), Some(cached))
+                {
+                    log::warn!("无法保存升级交接结果：{error}");
+                }
+                inner.status.message = "安装向导已启动。".into();
+                inner.publish(app);
             }
             handoff.commit();
-            state
-                .native
-                .running
-                .store(false, std::sync::atomic::Ordering::Release);
-            app.exit(0);
+            drop(inner);
+            state.delivery.cancel(None);
+            crate::exit_application(app, &state);
             Ok(())
         }
         Err(e) => {
@@ -534,7 +841,9 @@ async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
             inner.status.message = e.clone();
             if launch_failed.load(std::sync::atomic::Ordering::Acquire) {
                 if let Some(package) = inner.ready.take() {
-                    let _ = package.directory.keep();
+                    if let Some(directory) = package.directory {
+                        let _ = directory.keep();
+                    }
                     inner.manual_path = Some(package.path);
                 }
                 inner.status.manual_install_available = inner.manual_path.is_some();
@@ -554,6 +863,10 @@ async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
                 inner.manual_path = None;
                 inner.status.manual_install_available = false;
                 inner.status.phase = "error".into();
+                let store = state.device_store.lock().unwrap();
+                if let Ok(Some(previous)) = inner.set_cache(&store, None) {
+                    previous.remove(&store.dir);
+                }
             }
             inner.publish(app);
             Err(e)
@@ -564,6 +877,56 @@ async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cached_installer_survives_reopen_and_rechecks_signed_files() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let cached = CachedPackage {
+            directory: format!("{CACHE_PREFIX}fixture"),
+            version: "1.2.3".into(),
+            installer_pid: Some(123),
+        };
+        let directory = root.path().join(&cached.directory);
+        fs::create_dir(&directory).unwrap();
+        let (key, sums, signature, manifest) = protocol::tests::fixture();
+        for ((name, _), bytes) in protocol::SIGNED_FILES
+            .into_iter()
+            .zip([sums, signature, manifest])
+        {
+            fs::write(directory.join(name), bytes).unwrap();
+        }
+        let installer = directory.join("ugreen_QuickPhrase-Setup-1.2.3-x64.exe");
+        fs::write(&installer, b"installer").unwrap();
+        Updater::new(&store)
+            .0
+            .lock()
+            .unwrap()
+            .set_cache(&store, Some(cached))
+            .unwrap();
+        let reopened = Updater::new(&store);
+        let saved = reopened
+            .0
+            .lock()
+            .unwrap()
+            .preferences
+            .cached
+            .clone()
+            .unwrap();
+        assert_eq!(saved.installer_pid, Some(123));
+        let (release, package) = saved.restore(root.path(), &key).unwrap();
+        assert_eq!(package.path, installer);
+        assert_eq!(release.manifest.notes, "新版说明");
+        fs::write(&installer, b"tampered").unwrap();
+        assert!(saved.restore(root.path(), &key).is_err());
+        fs::write(&installer, b"installer").unwrap();
+        fs::write(directory.join("release-manifest.json"), b"tampered").unwrap();
+        assert!(saved.restore(root.path(), &key).is_err());
+        fs::write(directory.join("user-data"), b"keep").unwrap();
+        saved.remove(root.path());
+        assert!(directory.join("user-data").is_file());
+        assert!(!installer.exists());
+    }
+
     #[test]
     fn preference_roundtrip_is_device_local_and_failed_package_cannot_execute() {
         let dir = tempfile::tempdir().unwrap();

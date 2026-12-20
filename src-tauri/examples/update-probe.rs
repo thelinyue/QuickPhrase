@@ -14,7 +14,12 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         }
         .normalize()?;
-        let release = check(&config, args.get(3).map(String::as_str).unwrap_or("0.0.0")).await?;
+        let release = check(
+            &config,
+            args.get(3).map(String::as_str).unwrap_or("0.0.0"),
+            &mut "",
+        )
+        .await?;
         let Some(release) = release else {
             println!("商店无更高版本");
             return Ok(());
@@ -98,6 +103,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         hash,
         store: None,
         download_name: None,
+        signed_files: Default::default(),
     };
     let dir = tempfile::tempdir()?;
     let path = download(

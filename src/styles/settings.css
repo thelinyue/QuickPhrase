@@ -41,9 +41,9 @@
 .settings-brand { margin-top: auto; text-align: center; padding: 0 0 25px; display: flex; flex-direction: column; gap: 5px; }
 .settings-brand small { color: var(--theme-muted); font-size: var(--font-caption); }
 .about-brand { display: flex; align-items: center; gap: var(--space-4); margin: 4px 0 14px; }
-.about-brand img { width: 72px; height: 72px; flex-shrink: 0; }
-.about-brand .settings-heading { display: flex; align-items: center; gap: var(--space-1); margin: 0 0 8px; }
-.about-brand p { margin: 0; line-height: 1.7; }
+.about-brand img { width: 40px; height: 40px; flex-shrink: 0; }
+.about-brand .settings-heading { margin: 0; }
+.about-brand span { color: var(--theme-muted); }
 /* 示意始终保持底部面板与聊天窗口同宽，左右切换只交换侧栏与聊天区域。 */
 .dock-illustration { max-width: 360px; margin: 16px 0 0; padding: 0; border: 0; background: var(--theme-surface); color: var(--theme-muted); }
 .dock-illustration figcaption { display: flex; align-items: center; font-size: var(--font-group); margin-bottom: 12px; font-weight: 600; color: var(--theme-title); }
@@ -190,7 +190,9 @@
 .update-config > label:not(:has(input[type="checkbox"])) { display: grid; grid-template-columns: 112px minmax(0, 1fr); }
 .update-config select { min-width: 0; max-width: 100%; flex: 1; }
 .update-config input[type="url"] { min-width: 0; max-width: 100%; flex: 1; }
-.update-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; line-height: 1.6; }
+.update-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: min(240px, 38vh); overflow-y: auto; line-height: 1.6; }
+.update-notes p, .update-notes ul { margin: 4px 0 8px; }
+.update-notes ul { padding-inline-start: 1.35em; }
 .update-settings progress { width: 100%; }
 .settings-sidebar nav button:hover:not(:disabled) { background: var(--theme-hover); }
 .settings-section + .settings-section { margin-top: var(--space-4); }

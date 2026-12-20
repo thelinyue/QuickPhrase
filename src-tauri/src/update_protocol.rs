@@ -117,7 +117,13 @@ pub struct Release {
     pub hash: String,
     pub store: Option<String>,
     pub download_name: Option<String>,
+    pub signed_files: [Vec<u8>; 3],
 }
+pub const SIGNED_FILES: [(&str, u64); 3] = [
+    ("SHA256SUMS.txt", 32 * 1024),
+    ("SHA256SUMS.txt.minisig", 4096),
+    ("release-manifest.json", 512 * 1024),
+];
 pub fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -128,6 +134,7 @@ pub fn verify_metadata(
     manifest: &[u8],
     version: &str,
 ) -> Result<Release> {
+    let signed_files = [checksums.to_vec(), signature.to_vec(), manifest.to_vec()];
     let public = minisign_verify::PublicKey::decode(public_key)
         .map_err(|_| "更新公钥无效，请联系项目维护者。")?;
     let signature = std::str::from_utf8(signature)
@@ -168,6 +175,7 @@ pub fn verify_metadata(
         hash,
         store: None,
         download_name: None,
+        signed_files,
     })
 }
 
@@ -212,8 +220,12 @@ pub async fn bytes(client: &Client, url: &str, limit: usize) -> Result<Vec<u8>> 
     }
     Ok(result)
 }
-pub async fn check(config: &Config, current: &str) -> Result<Option<Release>> {
-    check_using(config, current, PUBLIC_KEY, || {
+pub async fn check(
+    config: &Config,
+    current: &str,
+    source: &mut &'static str,
+) -> Result<Option<Release>> {
+    check_using(config, current, PUBLIC_KEY, source, || {
         check_github(config, current)
     })
     .await
@@ -222,6 +234,7 @@ async fn check_using<F, Fut>(
     config: &Config,
     current: &str,
     key: &str,
+    source: &mut &'static str,
     fallback: F,
 ) -> Result<Option<Release>>
 where
@@ -229,6 +242,7 @@ where
     Fut: std::future::Future<Output = Result<Option<Release>>>,
 {
     if !config.store_url.trim().is_empty() {
+        *source = "工具商店";
         match store::release_with_key(&config.store_url, None, key).await {
             Ok(release) => {
                 return Ok((release.manifest.version()?
@@ -239,6 +253,12 @@ where
             Err(error) => return Err(error.message),
         }
     }
+    *source = match config.route.as_str() {
+        "direct" => "GitHub 直连",
+        "backup" => "GitHub · 备用代理",
+        "custom" => "GitHub · 自定义代理",
+        _ => "GitHub · 默认代理",
+    };
     fallback().await
 }
 async fn check_github(config: &Config, current: &str) -> Result<Option<Release>> {
@@ -389,9 +409,9 @@ async fn save_download(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    fn fixture() -> (String, Vec<u8>, Vec<u8>, Vec<u8>) {
+    pub(crate) fn fixture() -> (String, Vec<u8>, Vec<u8>, Vec<u8>) {
         let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
         let manifest = serde_json::to_vec(&Manifest {
             version: "1.2.3".into(),
@@ -524,7 +544,7 @@ mod tests {
                 store_url: url,
                 ..Default::default()
             };
-            let result = check_using(&config, current, &key, || async {
+            let result = check_using(&config, current, &key, &mut "", || async {
                 panic!("有效商店响应不得查询官方")
             })
             .await
@@ -543,6 +563,7 @@ mod tests {
                 },
                 "1.0.0",
                 &key,
+                &mut "",
                 || async move {
                     captured.fetch_add(1, Ordering::SeqCst);
                     Ok(None)
@@ -561,6 +582,7 @@ mod tests {
             },
             "1.0.0",
             PUBLIC_KEY,
+            &mut "",
             || async { panic!("验签失败不能回退") }
         )
         .await

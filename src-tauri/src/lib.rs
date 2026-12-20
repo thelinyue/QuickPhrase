@@ -1707,14 +1707,17 @@ fn window_action(app: tauri::AppHandle, state: State<AppState>, action: String) 
         }
         "minimize" => state.native.minimize(),
         "exit" => {
-            state.native.persist_float_position();
-            state.teams.stop_company_uploads();
-            state.native.running.store(false, Ordering::Release);
-            app.exit(0);
+            exit_application(&app, &state);
         }
         _ => return Err("窗口操作无效。".into()),
     }
     Ok(())
+}
+fn exit_application(app: &tauri::AppHandle, state: &AppState) {
+    state.native.persist_float_position();
+    state.teams.stop_company_uploads();
+    state.native.running.store(false, Ordering::Release);
+    app.exit(0);
 }
 #[tauri::command]
 fn report_error(message: String) {
@@ -1943,12 +1946,7 @@ pub fn run() {
                         "toggle" => state.native.toggle(),
                         "search" => state.native.show("search"),
                         "settings" => state.native.show("settings"),
-                        "exit" => {
-                            state.native.persist_float_position();
-                            state.teams.stop_company_uploads();
-                            state.native.running.store(false, Ordering::Release);
-                            app.exit(0);
-                        }
+                        "exit" => exit_application(app, &state),
                         _ => {}
                     }
                 })
