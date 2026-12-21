@@ -149,7 +149,7 @@ describe.each([false])('主窗口搜索记录入口', dock => {
     if (entry.startsWith('context')) {
       fireEvent.contextMenu(row);
       if (dock) { await waitFor(() => expect(menus).toHaveLength(1)); menus[0].find(item => item.text === (entry === 'context-send' ? '直接发送' : '添加到输入区'))!.action(); }
-      else fireEvent.click(screen.getByRole('menuitem', { name: entry === 'context-send' ? '直接发送' : '添加到输入区（双击）' }));
+      else fireEvent.click(screen.getByRole('menuitem', { name: entry === 'context-send' ? '直接发送' : '添加到输入区' }));
     }
     await waitFor(() => expect(recorded()).toHaveLength(1));
     expect(recorded()[0][1]).toEqual({ libraryId: 'A', query: ' 新关键词 ' });
@@ -234,15 +234,15 @@ it.each(['phrase', 'file'] as const)('主窗口搜索结果的%s右键菜单保�
   expect(menu.contains(document.activeElement)).toBe(true);
   expect(results(false)).toBe(panel); expect(list.scrollTop).toBe(50);
   fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
-  const copy = within(menu).getByRole('menuitem', { name: kind === 'phrase' ? '复制正文到剪贴板' : '复制文件' });
+  const copy = within(menu).getByRole('menuitem', { name: kind === 'phrase' ? '复制话术' : '复制文件' });
   fireEvent.pointerDown(copy); act(() => copy.focus());
   expect(results(false)).toBe(panel); expect(input(false)).toHaveProperty('value', 'UPS');
   fireEvent.keyDown(copy, { key: 'Escape' });
   expect(screen.queryByRole('menu')).toBeNull(); expect(document.activeElement).toBe(row);
   expect(results(false)).toBe(panel);
   fireEvent.contextMenu(row);
-  fireEvent.click(screen.getByRole('menuitem', { name: kind === 'phrase' ? '复制正文到剪贴板' : '复制文件' }));
-  await waitFor(() => expect(call).toHaveBeenCalledWith(kind === 'phrase' ? 'copy_phrase_text' : 'copy_linked_files', kind === 'phrase' ? { id: '结果二' } : { ids: ['file1'] }));
+  fireEvent.click(screen.getByRole('menuitem', { name: kind === 'phrase' ? '复制话术' : '复制文件' }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith(kind === 'phrase' ? 'copy_phrase' : 'copy_linked_files', kind === 'phrase' ? { id: '结果二' } : { ids: ['file1'] }));
   expect(results(false)).toBe(panel); expect(deliveries()).toHaveLength(0);
   fireEvent.pointerDown(screen.getByRole('button', { name: '主菜单' }));
   expect(screen.queryByRole('region', { name: '搜索结果' })).toBeNull();
@@ -262,7 +262,7 @@ it('普通列表操作、搜索结果复制和序号投递回执不记录', asyn
   view(); fireEvent.doubleClick(screen.getByRole('option'));
   await waitFor(() => expect(deliveries()).toHaveLength(1)); expect(recorded()).toHaveLength(0);
   await search(false); fireEvent.contextMenu(within(results(false)).getAllByRole('option')[0]);
-  fireEvent.click(screen.getByRole('menuitem', { name: '复制正文到剪贴板' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: '复制话术' }));
   await act(async () => notify('shortcut-delivery', { status: 'submitted', completedSegments: 1, completedBlocks: 1, error: null }));
   expect(recorded()).toHaveLength(0);
 });

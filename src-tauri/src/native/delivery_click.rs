@@ -15,7 +15,12 @@ use windows::Win32::{
     Foundation::{POINT, RECT},
     Graphics::Gdi::ScreenToClient,
     System::DataExchange::GetClipboardSequenceNumber,
-    UI::{Input::KeyboardAndMouse::GetDoubleClickTime, WindowsAndMessaging::*},
+    UI::{
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_MENU, VK_SHIFT,
+        },
+        WindowsAndMessaging::*,
+    },
 };
 
 static CHAT: AtomicI64 = AtomicI64::new(0);
@@ -47,6 +52,7 @@ const CLICK_TTL: Duration = Duration::from_millis(500);
 #[derive(Default)]
 struct Gesture {
     down: Option<Press>,
+    origin: POINT,
     consumed: bool,
     last: Option<(Button, Instant)>,
 }
@@ -82,9 +88,22 @@ pub(super) unsafe fn press(state: &NativeState, mut point: POINT) -> bool {
         if !busy && (chat == 0 || GetForegroundWindow() != platform::hwnd(chat)) {
             return false;
         }
+        let origin = point;
         let Some(button) = hit(state, &mut point) else {
             return false;
         };
+        // 企微在前台时普通点击仍由原生接管。带整理修饰键的手势交还给列表。
+        if [VK_MENU, VK_CONTROL, VK_SHIFT]
+            .iter()
+            .any(|key| GetAsyncKeyState(key.0 as i32) < 0)
+            && state.delivery_buttons[button.panel]
+                .try_read()
+                .is_ok_and(|map| {
+                    map.version == button.version && map.drag_indices.contains(&button.index)
+                })
+        {
+            return false;
+        }
         gesture.consumed = true;
         if busy {
             return true;
@@ -116,6 +135,7 @@ pub(super) unsafe fn press(state: &NativeState, mut point: POINT) -> bool {
             return true;
         };
         let ticket = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+        gesture.origin = origin;
         gesture.down = Some(Press {
             button,
             target,
@@ -124,6 +144,17 @@ pub(super) unsafe fn press(state: &NativeState, mut point: POINT) -> bool {
         });
         true
     })
+}
+
+pub(super) fn moved(point: POINT) {
+    GESTURE.with_borrow_mut(|gesture| {
+        if gesture.down.is_some()
+            && (point.x.abs_diff(gesture.origin.x) >= 5 || point.y.abs_diff(gesture.origin.y) >= 5)
+        {
+            // 取消待发点击，但仍消费对应的松开事件。
+            gesture.down = None;
+        }
+    });
 }
 
 #[derive(Clone, Serialize)]
@@ -137,6 +168,7 @@ struct Click {
 }
 
 pub(super) unsafe fn release(state: &NativeState, mut point: POINT) -> bool {
+    moved(point);
     GESTURE.with_borrow_mut(|gesture| {
         if !std::mem::take(&mut gesture.consumed) {
             return false;

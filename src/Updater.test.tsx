@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { UpdateBadge, UpdateSettings, type UpdateStatus } from './Updater';
-import { call, openWindow } from './api';
+import { UpdateBadge, UpdateSettings, UpdateWindow, type UpdateStatus } from './Updater';
+import { call, closeWindow, openWindow } from './api';
 
 const updates = new Set<(event: { payload: UpdateStatus }) => void>();
 const unlisten = vi.fn();
-vi.mock('./api', () => ({ call: vi.fn(), openWindow: vi.fn(async () => {}) }));
+vi.mock('./api', () => ({ call: vi.fn(), openWindow: vi.fn(async () => {}), closeWindow: vi.fn(async () => {}) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async (_name, callback) => { updates.add(callback); return () => { updates.delete(callback); unlisten(); }; }) }));
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: vi.fn(async () => '0.2.6') }));
 vi.mock('@tauri-apps/api/window', () => ({
@@ -61,10 +61,20 @@ it('自定义线路缺地址不提交，恢复默认立即保存且不触发检�
   expect(call).not.toHaveBeenCalledWith('check_update'); expect(screen.queryByRole('alert')).toBeNull();
 });
 
-it('下载中禁止改线路，可取消，迟到的状态不覆盖新进度', async () => {
+it('下载中禁止改线路，设置页可以打开更新窗口', async () => {
   await mount();
-  publish({ phase: 'downloading', downloaded: 40, total: 100 });
+  publish({ phase: 'downloading', release: { version: '1.0.0', notes: '' }, downloaded: 40, total: 100 });
   expect((screen.getByLabelText('下载线路') as HTMLSelectElement).closest('fieldset')?.disabled).toBe(true);
+  expect(screen.queryByLabelText('更新下载进度')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '查看更新' }));
+  await waitFor(() => expect(openWindow).toHaveBeenCalledWith('update'));
+});
+
+it('独立窗口显示下载进度和取消操作，忽略迟到的状态', async () => {
+  render(<UpdateWindow />);
+  await screen.findByText('软件更新');
+  await waitFor(() => expect(call).toHaveBeenCalledWith('get_update_status'));
+  publish({ phase: 'downloading', downloaded: 40, total: 100 });
   expect((screen.getByLabelText('更新下载进度') as HTMLProgressElement).value).toBe(40);
   publish({ revision: 1, phase: 'idle' });
   expect(screen.getByLabelText('更新下载进度')).toBeTruthy();
@@ -72,17 +82,24 @@ it('下载中禁止改线路，可取消，迟到的状态不覆盖新进度', a
   await waitFor(() => expect(call).toHaveBeenCalledWith('cancel_update'));
 });
 
-it('重开设置恢复下载状态，不重新开始任务', async () => {
-  await mount({ ...initial, phase: 'downloading', downloaded: 80, total: 100 });
-  expect((screen.getByLabelText('更新下载进度') as HTMLProgressElement).value).toBe(80);
+it('关闭更新窗让下载继续，重开从后台恢复同一任务的进度', async () => {
+  vi.mocked(call).mockResolvedValue({ ...initial, phase: 'downloading', downloaded: 80, total: 100 });
+  render(<UpdateWindow />);
+  expect((await screen.findByLabelText('更新下载进度') as HTMLProgressElement).value).toBe(80);
+  fireEvent.click(screen.getByRole('button', { name: '后台下载' }));
+  expect(closeWindow).toHaveBeenCalledTimes(1);
+  expect(call).not.toHaveBeenCalledWith('cancel_update');
   cleanup(); expect(unlisten).toHaveBeenCalledTimes(1);
-  await mount({ ...initial, phase: 'downloading', downloaded: 90, total: 100 });
-  expect((screen.getByLabelText('更新下载进度') as HTMLProgressElement).value).toBe(90);
+  vi.mocked(call).mockResolvedValue({ ...initial, phase: 'downloading', downloaded: 90, total: 100 });
+  render(<UpdateWindow />);
+  expect((await screen.findByLabelText('更新下载进度') as HTMLProgressElement).value).toBe(90);
   expect(call).not.toHaveBeenCalledWith('download_update');
 });
 
 it('已有安装包时点击一次即可请求更新，无需二次确认', async () => {
-  await mount({ ...initial, phase: 'ready', release: { version: '1.0.0', notes: '<script>不作为HTML执行</script>' }, message: '已下载' });
+  vi.mocked(call).mockResolvedValue({ ...initial, phase: 'ready', release: { version: '1.0.0', notes: '<script>不作为HTML执行</script>' }, message: '已下载' });
+  render(<UpdateWindow />);
+  await screen.findByText('<script>不作为HTML执行</script>');
   expect(document.querySelector('.update-notes script')).toBeNull();
   expect(call).not.toHaveBeenCalledWith('download_update');
   fireEvent.click(screen.getByRole('button', { name: '立即更新' }));
@@ -90,23 +107,36 @@ it('已有安装包时点击一次即可请求更新，无需二次确认', asyn
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-it('关于页默认收起线路设置，并按模板顺序展示非空分组', async () => {
+it('手动检查到新版从关于页打开同一个独立更新窗口', async () => {
   vi.mocked(call).mockResolvedValue({ ...initial, phase: 'available', release: {
     version: '1.0.0', notes: '# 闪语\n\n## 修复\n- 修复发送状态\n\n## 新增\n- 切换吸附方向\n\n## 优化',
   } });
   render(<UpdateSettings />);
-  const download = await screen.findByRole('button', { name: '立即更新' });
+  const check = await screen.findByRole('button', { name: '检查更新' });
   expect(screen.queryByRole('combobox', { name: '下载线路' })).toBeNull();
   expect(screen.getByRole('button', { name: '更新设置' }).getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(check);
+  await waitFor(() => expect(openWindow).toHaveBeenCalledWith('update'));
+  cleanup();
+  render(<UpdateWindow />);
+  await screen.findByText('闪语 v1.0.0');
   expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual(['切换吸附方向', '修复发送状态']);
   expect(screen.queryByText('优化')).toBeNull();
-  expect(download.compareDocumentPosition(screen.getByText('切换吸附方向')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-it('下载失败可重试，配置有未保存修改时不能使用旧线路下载', async () => {
-  await mount({ ...initial, phase: 'error', release: { version: '1.0.0', notes: '' }, message: '校验失败' });
-  fireEvent.change(screen.getByLabelText('下载线路'), { target: { value: 'direct' } });
-  expect((screen.getByRole('button', { name: '重试更新' }) as HTMLButtonElement).disabled).toBe(true);
+it('校验、安装准备与重试都在独立窗口内，校验期间不显示下载进度', async () => {
+  const release = { version: '1.0.0', notes: '' };
+  vi.mocked(call).mockResolvedValue({ ...initial, phase: 'verifying', release, message: '正在校验安装包。' });
+  render(<UpdateWindow />);
+  await screen.findByText('正在校验安装包。');
+  expect(screen.queryByLabelText('更新下载进度')).toBeNull();
+  publish({ phase: 'installing', release, message: '正在启动安装，完成后将重新打开闪语。' });
+  screen.getByText('正在启动安装，完成后将重新打开闪语。');
+  publish({ revision: 3, phase: 'ready', release, manualInstallAvailable: true, message: '无法启动安装器。' });
+  expect(screen.getByRole('alert').textContent).toContain('无法启动安装器');
+  fireEvent.click(screen.getByRole('button', { name: '重试安装' }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith('download_update'));
+  expect(openWindow).not.toHaveBeenCalled();
 });
 
 it('无新版或检查失败时底栏保持品牌文字，验证通过后提示两个版本并手动进入更新页', async () => {
@@ -117,7 +147,7 @@ it('无新版或检查失败时底栏保持品牌文字，验证通过后提示�
   publish({ revision: 3, phase: 'available', release: { version: '0.2.7', notes: '' } });
   const badge = await screen.findByRole('button', { name: /当前版本 v0\.2\.6\s+最新版本 v0\.2\.7/ });
   expect(badge.title).toContain('点击查看并升级');
-  fireEvent.click(badge); expect(openWindow).toHaveBeenCalledWith('settings', '', '', '关于');
+  fireEvent.click(badge); expect(openWindow).toHaveBeenCalledWith('update');
   expect(call).not.toHaveBeenCalledWith('download_update'); expect(call).not.toHaveBeenCalledWith('install_update');
   publish({ revision: 4, phase: 'current', release: null });
   expect(screen.queryByRole('button')).toBeNull();
@@ -136,7 +166,7 @@ it('角标不占用顶部区域，下载和稍后安装期间持续提示', asyn
   expect(screen.getByRole('button', { name: /最新版本 v0.2.7/ })).toBeTruthy();
 });
 
-it('启动提示等待当前弹窗关闭，一次操作提交更新并返回应用', async () => {
+it('启动提示等待当前弹窗关闭，只自动打开一次独立更新窗口', async () => {
   const release = { version: '0.2.7', notes: '## 修复\n- 修复发送状态' };
   const available: UpdateStatus = { ...initial, startupRelease: true, phase: 'available', release };
   vi.mocked(call).mockImplementation(async name => name === 'get_usage_guide_state' ? { pending: false }
@@ -149,13 +179,10 @@ it('启动提示等待当前弹窗关闭，一次操作提交更新并返回应�
     await screen.findByRole('button', { name: /最新版本 v0.2.7/ });
     expect(screen.queryByText('发现新版本')).toBeNull();
     existing.remove();
-    await screen.findByText('发现新版本', {}, { timeout: 2000 });
-    expect(screen.getByText('修复发送状态')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '立即更新' }));
-    await waitFor(() => expect(screen.queryByText('发现新版本')).toBeNull());
-    expect(call).toHaveBeenCalledWith('download_update');
-    expect(call).not.toHaveBeenCalledWith('install_update');
+    await waitFor(() => expect(openWindow).toHaveBeenCalledWith('update'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(call).not.toHaveBeenCalledWith('download_update');
     publish({ revision: 3, phase: 'available', startupRelease: true, release });
-    expect(screen.queryByText('发现新版本')).toBeNull();
+    expect(openWindow).toHaveBeenCalledTimes(1);
   } finally { existing.remove(); }
 });

@@ -38,7 +38,7 @@ async function hook(target) {
       const response = value => new Response(JSON.stringify(value), { headers: { 'Tauri-Response': 'ok', 'Content-Type': 'application/json' } });
       if (cmd === 'get_target') return response({ hwnd: 1, focus: 2, pid: 3 });
       if (cmd === 'deliver_content') { qa.deliveries.push(args); return response({ status: qa.status, completedSegments: qa.status === 'submitted' ? 1 : 0, completedBlocks: qa.status === 'submitted' ? 1 : 0, error: qa.status === 'submitted' ? null : '隔离验证：操作已停止' }); }
-      if (['copy_phrase_text', 'copy_linked_files', 'open_linked_file'].includes(cmd)) throw new Error('隔离验证禁止系统复制或打开文件');
+      if (['copy_phrase', 'copy_linked_files', 'open_linked_file'].includes(cmd)) throw new Error('隔离验证禁止系统复制或打开文件');
       if (['plugin:window|show', 'plugin:window|set_focus', 'plugin:menu|popup', 'show_phrase_preview'].includes(cmd)) return response(null);
       if (cmd === 'set_common_dock_height') { qa.heights.push(args.height); qa.geometry = args; }
       return original(input, init);

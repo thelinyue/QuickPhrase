@@ -45,7 +45,7 @@ const hook = async view => view.evaluate(() => {
     // 仅给底部搜索种入未缓存状态的显示样本，不执行任何投递。
     if (cmd === 'resize_phrase_preview') (window.__illustrationQA.previewSizes ||= []).push(args.height);
     if (cmd === 'search_scoped_content' && window.__illustrationQA.searchFixture) return response(window.__illustrationQA.searchFixture);
-    if (['plugin:window|show', 'plugin:window|set_focus', 'plugin:menu|popup', 'copy_phrase_text', 'copy_linked_files', 'open_linked_file', 'open_directory', 'native_status'].includes(cmd)) return response(null);
+    if (['plugin:window|show', 'plugin:window|set_focus', 'plugin:menu|popup', 'copy_phrase', 'copy_linked_files', 'open_linked_file', 'open_directory', 'native_status'].includes(cmd)) return response(null);
     if (['deliver_content', 'get_target'].includes(cmd)) throw new Error('插画验收禁止执行系统发送');
     if (cmd === 'plugin:webview|create_webview_window') args = { ...args, options: { ...args.options, visible: false, focus: false, skipTaskbar: true } };
     if (cmd === 'get_recycle_bin') {

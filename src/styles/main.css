@@ -82,6 +82,23 @@
 .main-window[data-dock-side="left"] .content-row.selected { box-shadow: inset -2px 0 var(--blue); }
 .main-window[data-dock-side="left"] .row-send { order: 1; margin-left: 2px; }
 .row-icon { margin: 0 5px 0 0; width: 13px; height: 14px; color: var(--theme-muted); display: inline-flex; justify-content: center; align-items: center; flex-shrink: 0; }
+.reorder-grip { color: var(--theme-muted); cursor: grab; touch-action: none; }
+.reorder-grip:active, .dragging-order, .dragging-order button { cursor: grabbing; }
+.reorder-grip svg:not(.send-arrow) path { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
+.row-grip { color: var(--blue); cursor: pointer; }
+.row-grip svg:not(.send-arrow), .row-grip[data-picked] .send-arrow { display: none; }
+.row-grip[data-picked] { visibility: visible; cursor: grab; }
+.row-grip[data-picked] svg:not(.send-arrow) { display: block; color: var(--theme-muted); }
+.group-grip { position: absolute; left: 0; top: 0; width: 26px; height: 28px; opacity: 0; }
+.group-grip:hover, .group-grip:focus-visible { opacity: 1; background: var(--theme-group); }
+.category-tabs [data-drag-root] { touch-action: none; }
+.category-tabs [data-drop="before"] { box-shadow: inset 2px 0 var(--theme-accent); }
+.category-tabs [data-drop="after"] { box-shadow: inset -2px 0 var(--theme-accent); }
+.content-list [data-drop="before"] { box-shadow: inset 0 2px var(--theme-accent); }
+.content-list [data-drop="after"] { box-shadow: inset 0 -2px var(--theme-accent); }
+.main-window [data-drop="move"] { outline: 2px solid var(--theme-accent); outline-offset: -2px; }
+.dragging-order { user-select: none; }
+.drag-destination { position: absolute; z-index: 10; pointer-events: none; inset: 4px 10px auto; width: fit-content; max-width: calc(100% - 20px); padding: 4px 8px; border-radius: var(--theme-radius); background: var(--theme-accent); color: var(--theme-on-accent); font-size: var(--font-small); }
 .row-index { font-size: inherit; flex-shrink: 0; color: var(--theme-muted); margin-right: 5px; }
 .row-title { color: var(--phrase-title-color); font-weight: 500; margin-right: 7px; flex-shrink: 1; max-width: 44%; overflow: hidden; text-overflow: ellipsis; }
 .content-row:not(:has(.row-preview)) .row-title { flex: 1; max-width: none; }
@@ -175,11 +192,18 @@
 .toolbar-spacer { flex: 1; }
 .brand-name { font-size: var(--font-caption); padding: 0 6px; }
 .brand-update { display: inline-flex; flex-shrink: 0; }
-.startup-update-dialog[open] { display: flex; flex-direction: column; }
-.startup-update-dialog > p { flex-shrink: 0; margin: 0 0 var(--space-3); overflow-wrap: anywhere; }
-.startup-update-dialog .update-notes { min-height: 48px; margin-bottom: var(--space-3); }
-.startup-update-dialog .dialog-actions { flex: 0 0 auto; flex-wrap: wrap; margin-top: var(--space-2); }
-.startup-update-dialog progress { width: 100%; margin-top: var(--space-3); }
+.updater-window { display: flex; flex-direction: column; }
+.updater-body { flex: 1; min-height: 0; overflow: auto; padding: var(--space-4); }
+.updater-body h1 { margin: 0; font-size: 1.35em; }
+.updater-body header p { margin: var(--space-1) 0 var(--space-3); color: var(--theme-muted); }
+.updater-body .update-notes { max-height: none; overflow: visible; }
+.updater-footer { flex-shrink: 0; max-height: 55%; overflow: auto; padding: var(--space-3) var(--space-4); border-top: 1px solid var(--theme-control-line); }
+.updater-footer p { margin: 0 0 var(--space-3); overflow-wrap: anywhere; }
+.updater-progress { margin-bottom: var(--space-3); }
+.updater-progress div, .updater-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.updater-progress div { justify-content: space-between; }
+.updater-progress progress { width: 100%; height: 8px; accent-color: var(--theme-accent); }
+.updater-actions { justify-content: flex-end; }
 .main-footer .brand-update-button { position: relative; width: auto; padding: 0 17px 0 6px; font-size: var(--font-caption); }
 .brand-update-badge { position: absolute; top: 1px; right: 0; min-width: 15px; height: 15px; padding: 0 2px; border-radius: var(--radius-popover); background: #c93225; color: #fff; font-size: 10px; line-height: 15px; font-weight: 600; }
 #phrase-title::placeholder { color: var(--theme-muted); }

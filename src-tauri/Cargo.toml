@@ -1,6 +1,6 @@
 [package]
 name = "quickphrase"
-version = "0.2.25"
+version = "0.3.0"
 edition = "2021"
 description = "闪语 QuickPhrase Windows 本地话术工具"
 
@@ -27,6 +27,7 @@ serde_json = "1.0.152"
 rusqlite = { version = "0.40.2", features = ["bundled", "backup", "serialize"] }
 uuid = { version = "1.28.0", features = ["v4"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+base64 = "0.22.1"
 zip = { version = "9.0.1", default-features = false, features = ["deflate"] }
 calamine = "0.36.1"
 rust_xlsxwriter = "0.99.1"

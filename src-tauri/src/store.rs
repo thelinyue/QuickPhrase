@@ -324,6 +324,43 @@ impl Store {
         }
         Ok(phrases)
     }
+    pub fn reorder_phrases(
+        &mut self,
+        root: &str,
+        group: Option<&str>,
+        ids: &[String],
+        original: &[String],
+    ) -> Result<()> {
+        writable_ids(ids.iter().map(String::as_str).chain([root]).chain(group))?;
+        let tx = self.conn.transaction().map_err(db_error)?;
+        let current = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM phrases WHERE root_id=?1 AND coalesce(group_id,'')=coalesce(?2,'')
+                 ORDER BY position,rowid",
+            ).map_err(db_error)?;
+            let rows = stmt
+                .query_map(params![root, group], |row| row.get::<_, String>(0))
+                .map_err(db_error)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(db_error)?
+        };
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        if current != original
+            || unique.len() != current.len()
+            || ids.len() != current.len()
+            || current.iter().any(|id| !unique.contains(id))
+        {
+            return Err("话术顺序或列表已变化，请在列表刷新后重新排序。".into());
+        }
+        for (position, id) in ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE phrases SET position=?2 WHERE id=?1",
+                params![id, position as i64],
+            )
+            .map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)
+    }
     pub(crate) fn files(&self) -> Result<Vec<LinkedFile>> {
         let mut stmt = self
             .conn
@@ -840,6 +877,16 @@ impl Store {
         kind: &str,
         parent_id: Option<&str>,
     ) -> Result<()> {
+        self.reorder_categories_checked(ids, kind, parent_id, None)
+    }
+
+    pub(crate) fn reorder_categories_checked(
+        &mut self,
+        ids: &[String],
+        kind: &str,
+        parent_id: Option<&str>,
+        original: Option<&[String]>,
+    ) -> Result<()> {
         writable_ids(ids.iter().map(String::as_str).chain(parent_id))?;
         if let Some(parent) = parent_id {
             let valid: i64 = self.conn.query_row("SELECT count(*) FROM categories WHERE id=?1 AND kind='phrase' AND parent_id IS NULL", [parent], |r| r.get(0)).map_err(db_error)?;
@@ -847,7 +894,7 @@ impl Store {
                 return Err("原一级分类已不存在，请关闭排序窗口。".into());
             }
         }
-        let current: std::collections::HashSet<String> = self
+        let current: Vec<String> = self
             .categories()?
             .into_iter()
             .filter(|c| c.kind == kind && c.parent_id.as_deref() == parent_id)
@@ -855,11 +902,17 @@ impl Store {
             .collect();
         let unique: std::collections::HashSet<&String> = ids.iter().collect();
         if !["phrase", "file"].contains(&kind)
+            || original.is_some_and(|original| original != current)
             || ids.len() != current.len()
             || unique.len() != ids.len()
-            || ids.iter().any(|id| !current.contains(id))
+            || current.iter().any(|id| !unique.contains(id))
         {
-            return Err("分类列表已变化，请关闭排序窗口后重新打开。".into());
+            return Err(if original.is_some() {
+                "分类列表已变化，请在列表刷新后重新排序。"
+            } else {
+                "分类列表已变化，请重新打开排序窗口。"
+            }
+            .into());
         }
         let tx = self.conn.transaction().map_err(db_error)?;
         for (position, id) in ids.iter().enumerate() {
@@ -991,6 +1044,63 @@ impl Store {
             p.shortcut.clear();
         }
         self.save_phrase(p, None)
+    }
+
+    /// 拖放只变更归属和位置。素材、分段和快捷键保持原记录，任一来源失效时整批回滚。
+    pub fn move_phrases(&mut self, request: PhraseMove) -> Result<()> {
+        let PhraseMove {
+            source_root,
+            root_id,
+            group_id,
+            items,
+        } = request;
+        writable_ids(
+            items
+                .iter()
+                .flat_map(|item| [item.id.as_str(), item.group_id.as_deref().unwrap_or("")])
+                .chain([
+                    source_root.as_str(),
+                    root_id.as_str(),
+                    group_id.as_deref().unwrap_or(""),
+                ]),
+        )?;
+        let unique: std::collections::HashSet<_> = items.iter().map(|item| &item.id).collect();
+        if items.is_empty() || unique.len() != items.len() {
+            return Err("请选择有效的话术后再移动。".into());
+        }
+        let tx = self.conn.transaction().map_err(db_error)?;
+        check_phrase_category(&tx, &root_id, group_id.as_deref())?;
+        let end: i64 = tx
+            .query_row(
+                "SELECT coalesce(max(position),-1) FROM phrases
+             WHERE root_id=?1 AND coalesce(group_id,'')=coalesce(?2,'')",
+                params![root_id, group_id],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        for (index, item) in items.iter().enumerate() {
+            let position = end
+                .checked_add(index as i64 + 1)
+                .ok_or("目标顺序已超出范围，请重新排序后移动。")?;
+            let count = tx
+                .execute(
+                    "UPDATE phrases SET root_id=?2, group_id=?3, position=?4
+                 WHERE id=?1 AND root_id=?5 AND coalesce(group_id,'')=coalesce(?6,'')",
+                    params![
+                        item.id,
+                        root_id,
+                        group_id,
+                        position,
+                        source_root,
+                        item.group_id
+                    ],
+                )
+                .map_err(db_error)?;
+            if count != 1 {
+                return Err("选中的话术已变化，请在列表刷新后重新选择。".into());
+            }
+        }
+        tx.commit().map_err(db_error)
     }
     pub fn sort(&mut self, item_id: &str, kind: &str, position: usize) -> Result<()> {
         writable_ids([item_id])?;
@@ -1387,21 +1497,24 @@ fn read_phrase(r: &rusqlite::Row<'_>) -> rusqlite::Result<Phrase> {
     })
 }
 pub(crate) fn check_categories(conn: &Connection, p: &Phrase) -> Result<()> {
+    check_phrase_category(conn, &p.root_id, p.group_id.as_deref())
+}
+fn check_phrase_category(conn: &Connection, root_id: &str, group_id: Option<&str>) -> Result<()> {
     let root: i64 = conn
         .query_row(
             "SELECT count(*) FROM categories WHERE id=?1 AND kind='phrase' AND parent_id IS NULL",
-            [&p.root_id],
+            [root_id],
             |r| r.get(0),
         )
         .map_err(db_error)?;
     if root == 0 {
         return Err("请选择有效的一级分类。".into());
     }
-    if let Some(group) = &p.group_id {
+    if let Some(group) = group_id {
         if conn
             .query_row(
                 "SELECT count(*) FROM categories WHERE id=?1 AND parent_id=?2 AND kind='phrase'",
-                params![group, p.root_id],
+                params![group, root_id],
                 |r| r.get::<_, i64>(0),
             )
             .map_err(db_error)?
@@ -1482,6 +1595,22 @@ pub struct SearchHit {
     pub file: Option<LinkedFile>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhraseMove {
+    source_root: String,
+    root_id: String,
+    group_id: Option<String>,
+    items: Vec<PhraseMoveItem>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PhraseMoveItem {
+    id: String,
+    group_id: Option<String>,
+}
+
 #[cfg(test)]
 /// 既有业务测试显式准备分类夹具，避免把测试数据当成产品首次启动的默认内容。
 pub(crate) fn test_store(dir: &Path) -> Result<Store> {
@@ -1493,6 +1622,112 @@ pub(crate) fn test_store(dir: &Path) -> Result<Store> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn phrase_order_is_scoped_to_siblings_and_checks_the_original_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = test_store(dir.path()).unwrap();
+        let group = category(&store, "测试分组", Some("common"));
+        let mut phrase = sample();
+        phrase.group_id = Some(group.clone());
+        let first = store.save_phrase(phrase.clone(), None).unwrap();
+        let second = store.save_phrase(phrase.clone(), None).unwrap();
+        phrase.group_id = None;
+        let outside = store.save_phrase(phrase, None).unwrap();
+        let initial = vec![first.clone(), second.clone()];
+        let ordered = vec![second.clone(), first.clone()];
+        assert!(store
+            .reorder_phrases(
+                "common",
+                Some(&group),
+                &[outside.clone(), first.clone()],
+                &initial
+            )
+            .is_err());
+        store
+            .reorder_phrases("common", Some(&group), &ordered, &initial)
+            .unwrap();
+        assert!(store
+            .reorder_phrases("common", Some(&group), &initial, &initial)
+            .is_err());
+        assert_eq!(
+            store
+                .phrases()
+                .unwrap()
+                .into_iter()
+                .filter(|p| p.group_id.as_deref() == Some(&group))
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            ordered
+        );
+        assert_eq!(
+            store
+                .phrases()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.group_id.is_none())
+                .unwrap()
+                .id,
+            outside
+        );
+    }
+
+    #[test]
+    fn dragging_phrases_appends_in_order_and_rolls_back_stale_source_or_wrong_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = test_store(dir.path()).unwrap();
+        let from_group = category(&store, "来源分组", Some("common"));
+        let root = category(&store, "目标分类", None);
+        let group = category(&store, "目标分组", Some(&root));
+        let mut first = sample();
+        first.shortcut = "Ctrl+Alt+F8".into();
+        let a = store.save_phrase(first, None).unwrap();
+        let mut second = sample();
+        second.group_id = Some(from_group.clone());
+        let b = store.save_phrase(second, None).unwrap();
+        let mut existing = sample();
+        existing.root_id = root.clone();
+        existing.group_id = Some(group.clone());
+        let existing = store.save_phrase(existing, None).unwrap();
+        let batch = |second_group, destination_group| PhraseMove {
+            source_root: "common".into(),
+            root_id: root.clone(),
+            group_id: destination_group,
+            items: vec![
+                PhraseMoveItem {
+                    id: a.clone(),
+                    group_id: None,
+                },
+                PhraseMoveItem {
+                    id: b.clone(),
+                    group_id: second_group,
+                },
+            ],
+        };
+        assert!(store
+            .move_phrases(batch(None, Some(group.clone())))
+            .is_err());
+        assert_eq!(store.phrase(&a).unwrap().root_id, "common");
+        assert!(store
+            .move_phrases(batch(Some(from_group.clone()), Some(from_group.clone())))
+            .is_err());
+        assert_eq!(
+            store.phrase(&b).unwrap().group_id.as_deref(),
+            Some(from_group.as_str())
+        );
+        store
+            .move_phrases(batch(Some(from_group), Some(group.clone())))
+            .unwrap();
+        let ordered = store
+            .phrases()
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.group_id.as_deref() == Some(&group))
+            .map(|p| p.id)
+            .collect::<Vec<_>>();
+        assert_eq!(ordered, [existing, a.clone(), b]);
+        assert_eq!(store.phrase(&a).unwrap().shortcut, "Ctrl+Alt+F8");
+    }
+
     #[test]
     fn new_library_stays_empty_across_reopens() {
         let dir = tempfile::tempdir().unwrap();

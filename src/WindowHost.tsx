@@ -39,6 +39,7 @@ async function loadPage(route: string): Promise<Page> {
       const { SettingsWindow } = await import('./Settings');
       return ({ library, params, setCacheActive }) => <SettingsWindow onCacheActive={setCacheActive} library={library} initialTab={params.get('tab') || ''} initialCategoryId={params.get('categoryId') || ''} initialTeamId={params.get('teamId') || ''} />;
     }
+    case 'update': return (await import('./Updater')).UpdateWindow;
     case 'team-management': case 'user-management': {
       const { TeamManagementWindow } = await import('./TeamManagement');
       return ({ params }) => route === 'user-management' ? <TeamManagementWindow mode="users" /> : <TeamManagementWindow mode="teams" tab={params.get('tab') || ''} teamId={params.get('teamId') || ''} />;

@@ -3108,9 +3108,10 @@ dependencies = [
 
 [[package]]
 name = "quickphrase"
-version = "0.2.25"
+version = "0.3.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "calamine",
  "futures-util",
  "image",

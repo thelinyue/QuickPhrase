@@ -83,6 +83,15 @@ it('短语编辑有草稿才询问；排序只选中不算修改，移动后取�
   fireEvent.click(screen.getByRole('button', { name: '确定' })); await waitFor(() => expect(native.destroyed).toHaveBeenCalledOnce()); expect(confirm).toHaveBeenCalledOnce();
 });
 
+it('从本机文件新建时直接选择附件并填入编辑草稿', async () => {
+  location.hash = '#editor?tab=local-file';
+  render(<Editor library={library} id="" afterId="" categoryId="root" groupId="" />);
+  await screen.findByText('资料.pdf');
+  expect(screen.getByLabelText('话术标题（可不填）')).toHaveProperty('value', '资料.pdf');
+  expect(open).toHaveBeenCalledOnce();
+  expect(call).not.toHaveBeenCalledWith('save_phrase', expect.anything());
+});
+
 it('删除提交不能用原生关闭绕过，失败保留确认对象与回收选项', async () => {
   let fail!: (e: Error) => void; vi.mocked(call).mockImplementation(async command => command === 'delete_item' ? new Promise((_, reject) => { fail = reject; }) : null);
   render(<DeletionWindow library={library} id="p" kind="phrase" />); fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(screen.getByRole('button', { name: '确定' })); await act(() => native.close());

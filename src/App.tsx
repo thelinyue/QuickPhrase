@@ -23,13 +23,19 @@ import { CommonPhraseBar } from './CommonPhrases';
 import { useNotices } from './notices';
 import { useDeliveryProgress } from './useDeliveryProgress';
 import { deliveryClick, useDeliveryButtons } from './useDeliveryButtons';
+import { usePhraseDrag } from './usePhraseDrag';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
 import { categoryLabel, contentKey, searchHitKey, searchDeliveryKey, labelOf, type CompanyView, type Category, type DeliveryReport, type Library, type LinkedFile, type Phrase, type SearchHit, type TargetContext, type TeamView } from './types';
 
 type MenuItem = { label: string; action: () => unknown; enabled?: boolean; nextPage?: boolean; danger?: boolean; setting?: never }
   | { label: string; setting: 'showCommon' | 'showSearch' } | null;
 type MainSetting = 'dock' | 'pinned' | 'showCommon' | 'showSearch';
-interface Menu { x: number; y: number; bottom?: number; items: MenuItem[]; primary?: boolean; search?: boolean; categoryPage?: { title: string; manage: boolean; home: MenuItem[]; actions: MenuItem[] } }
+interface Menu {
+  x: number; y: number; bottom?: number; items: MenuItem[]; primary?: boolean; phrase?: boolean; search?: boolean;
+  categoryPage?: { title: string; manage: boolean; home: MenuItem[]; actions: MenuItem[] };
+  phrasePage?: { title: string; home: MenuItem[] };
+  returnLabel?: string;
+}
 // 搜索结果的菜单属于同一次搜索交互，获得焦点不能卸载结果；其他菜单仍按离开搜索处理。
 const searchInteractionSelector = '#search-bar,.search-history,.search-panel,[data-search-menu="true"]';
 
@@ -122,7 +128,9 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   useEffect(() => {
     if (!menu) return;
     const panel = document.querySelector<HTMLElement>('.context-menu');
-    const first = menu.categoryPage?.manage ? panel?.querySelector<HTMLElement>('.category-menu-back') : !menu.primary && panel?.querySelector<HTMLElement>('button:not(:disabled)');
+    const buttons = [...(panel?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') || [])];
+    const first = menu.returnLabel ? buttons.find(button => button.textContent === menu.returnLabel)
+      : menu.categoryPage?.manage || menu.phrasePage ? panel?.querySelector<HTMLElement>('.category-menu-back') : !menu.primary && buttons[0];
     (first || panel)?.focus();
   }, [menu]);
   useEffect(() => { setMenu(null); void nativeMenuRef.current?.close().catch(() => {}); }, [teamStatus.sessionEpoch, teamStatus.server, teamStatus.user?.id, teamStatus.offline, teamStatus.companyFiles, teamStatus.user?.mustChangePassword, scopeCanEdit, cloudAvailable, teamId, privateLibrary.libraryId]);
@@ -137,6 +145,14 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   useEffect(() => { const error = Object.values(settingsSave.errors).filter(Boolean).join(' '); if (error) setMessage(`设置保存失败：${error}`); }, [settingsSave.errors]);
   const [focusCommon, setFocusCommon] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const dragEnabled = kind === 'phrase' && !teamId && !(historyActive && query.trim()) && !busy && !dialog;
+  const drag = usePhraseDrag({
+    library: privateLibrary, root, scope: JSON.stringify([noticeScope, teamId, root, kind]), enabled: dragEnabled,
+    collapsed, container: mainRef, list: listRef, refresh, success: notices.success, error: setMessage,
+  });
+  const sorting = drag.dragging || drag.saving;
+  const displayRoot = drag.previewRoot || root;
   const listAreaRef = useRef<HTMLDivElement>(null), floatingToolsRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const area = listAreaRef.current, tools = floatingToolsRef.current;
@@ -206,7 +222,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   }, [focusCommon, settings.showCommon]);
   const deliver = useCallback(async (id: string, kind: string, mode: 'insert' | 'send', triggerKey?: number, usage?: SearchUsage) => {
     if (usage && (searchGuard.current.pending || searchGuard.current.query !== usage.query || searchGuard.current.scope !== searchScope || searchGuard.current.source !== searchStamp)) return;
-    if (localBusyRef.current || nativeBusyRef.current) return;
+    if (localBusyRef.current || nativeBusyRef.current || sorting) return;
     localBusyRef.current = true; setLocalBusy(true); const scope = noticeScopeRef.current;
     if (mode === 'send') setSending(scope);
     const sendProblem = (message: string, warning: boolean) => notices.show(message, warning ? 'warning' : 'error', '请先检查目标');
@@ -264,7 +280,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     return () => { active = false; clearTimeout(timer); };
   }, [query, searchScope, searchStamp, compositionVersion, searchVersion]);
   useEffect(() => { const close = (e: globalThis.MouseEvent) => { if (!(e.target as Element).closest('.context-menu,.display-options-trigger')) setMenu(null); }; const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !composing.current && !document.querySelector('dialog[open]')) { if (document.querySelector('.context-menu')) { e.preventDefault(); setMenu(null); menuTrigger.current?.focus(); } else { clearSearch(); setHistoryActive(false); } } }; const blur = () => setMenu(null); window.addEventListener('blur', blur); document.addEventListener('pointerdown', close); document.addEventListener('keydown', escape); return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); window.removeEventListener('blur', blur); }; }, []);
-  const popup = (items: MenuItem[], x: number, y: number, primary = false, bottom?: number, search = false) => { menuTrigger.current = document.activeElement as HTMLElement; setMenu({ items, primary, bottom, search, x: Math.max(2, Math.min(x, innerWidth - (primary ? 178 : 190))), y: Math.max(2, Math.min(y, innerHeight - items.reduce((n, i) => n + (i ? 32 : 7), 4))) }); };
+  const popup = (items: MenuItem[], x: number, y: number, primary = false, bottom?: number, search = false, phrase = false) => { menuTrigger.current = document.activeElement as HTMLElement; setMenu({ items, primary, phrase, bottom, search, x: Math.max(2, Math.min(x, innerWidth - (primary || phrase ? 178 : 190))), y: Math.max(2, Math.min(y, innerHeight - items.reduce((n, i) => n + (i ? 32 : 7), 4))) }); };
   // 原生分类菜单可展开到主窗口外，右键动作始终绑定被点击分类，而不是后来切换的选中项。
   async function categoryPopup(items: MenuItemOptions[], e: MouseEvent) {
     const position = new LogicalPosition(e.clientX, e.clientY); setMenu(null);
@@ -305,7 +321,6 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const cloudItems = (categoryId: string, groupId = ''): MenuItem[] => teamStatus.companyFiles ? [{ label: '从云文件新建话术', enabled: cloudAvailable && writableCategory(categoryId), action: () => newCloudFile(categoryId, groupId) }] : [];
   useEffect(() => { if (cloudTarget && !validCloudTarget(cloudTarget)) { setCloudTarget(null); setMessage('账号、分类或编辑权限已变化，请重新选择云文件。'); } }, [cloudTarget, teamStatus, teamId, privateLibrary.libraryId, library.categories, cloudAvailable]);
   function categoryDialog(c?: Category, parentId: string | null = null, categoryKind = kind) { if (categoryKind === 'phrase' && (!scopeCanEdit || c?.readOnly || (parentId && !writableCategory(parentId)))) return; setDialog({ title: c ? '重命名' : parentId ? '新增二级分类' : '新增一级分类', fields: <label>分类名称<input name="name" type="text" defaultValue={c?.name || ''} maxLength={40} required autoFocus /></label>, onSubmit: async form => { const category = c ? { ...c, name: String(form.get('name')) } : { id: '', name: String(form.get('name')), kind: categoryKind, parentId, position: library.categories.length, background: '' }; if (teamId && categoryKind === 'phrase') { await call('save_team_category', { teamId, expectedVersion: teamView!.team.version, expectedLifecycleVersion: teamView!.team.lifecycleVersion, category }); return; } const id = await call<string>('save_category', { category }); if (!c && !parentId) { if (categoryKind === 'phrase') setRoot(id); else setFileCategory(id); } await refresh(); } }); }
-  function sortDialog(id: string, kind: string, current: number, count: number) { setDialog({ title: '排序', fields: <label>分类中的位置<input type="number" name="position" min={1} max={Math.max(1, count)} defaultValue={current} required /></label>, onSubmit: async f => { await call('sort_item', { id, kind, position: Number(f.get('position')) }); await refresh(); } }); }
   async function deleteCategory(c: Category) {
     if (teamId && c.kind === 'phrase') { if (await confirm(`将「${c.name}」及其中的话术移入「${teamView?.team.name}」回收站？`, { title: '删除分类', kind: 'warning' })) await call('delete_team_content', { teamId, request: { expectedVersion: teamView!.team.version, expectedLifecycleVersion: teamView!.team.lifecycleVersion, kind: 'category', id: c.id } }); return; }
     if (c.kind === 'phrase') { await openWindow('delete-confirm', c.id, '', 'category'); return; }
@@ -325,7 +340,6 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     const targets = roots.filter(v => !v.readOnly && v.id !== (c.parentId || c.id));
     setDialog({ title: copy ? '复制到' : '移动到', fields: <><p>将「{c.name}」的话术和二级分组{copy ? '复制' : '移动'}到目标一级分类，同名二级分组合并到列表中第一组。{copy ? '复制的话术不保留快捷键。' : '完成后移除来源分类，保留话术快捷键。'}</p><label>目标一级分类<select name="target" required>{targets.map(v => <option key={v.id} value={v.id}>{categoryLabel(v, library.categories)}</option>)}</select></label></>, onSubmit: async f => { const targetId = String(f.get('target')); const count = await call<number>('move_copy_category', { id: c.id, targetId, copy }); if (!copy) setRoot(targetId); await refresh(); notices.success(`已${copy ? '复制' : '移动'}${count}条话术`); } });
   }
-  const categorySort = (parentId: string | null, categoryKind: 'phrase' | 'file' = 'phrase') => openWindow('category-sort', '', '', categoryKind, parentId || '');
   function categoryMenu(c: Category, e: MouseEvent) {
     (e.currentTarget as HTMLElement).focus(); menuTrigger.current = e.currentTarget as HTMLElement;
     if (c.readOnly) { e.preventDefault(); e.stopPropagation(); chooseCategory(c); popup(readOnlyCategoryItems(c), e.clientX, e.clientY); return; }
@@ -337,7 +351,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       { label: '新增分类', action: () => categoryDialog(undefined, null, 'file') },
       { label: '重命名', action: () => categoryDialog(c) },
       { label: '删除', action: () => deleteCategory(c) },
-      { label: '快速排序', enabled: fileCats.length > 1, action: () => categorySort(null, 'file') },
+      { label: '快速排序', enabled: fileCats.length > 1, action: () => openWindow('category-sort', '', '', 'file') },
     ], e.clientX, e.clientY); return; }
     const targets = roots.filter(v => !v.readOnly && v.id !== (c.parentId || c.id));
     const items: MenuItemOptions[] = [
@@ -349,42 +363,84 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       { text: '删除但保留话术', action: () => keepCategoryPhrases(c) },
       { text: '复制到', enabled: targets.length > 0, action: () => transferCategory(c, true) },
       { text: '移动到', enabled: targets.length > 0, action: () => transferCategory(c, false) },
-      { text: '快速排序二级分类', enabled: library.categories.filter(v => v.parentId === (c.parentId || c.id)).length > 1, action: () => run(() => categorySort(c.parentId || c.id)) },
     ];
     run(() => categoryPopup(items, e));
   }
-  async function phraseMenu(p: Phrase, e: MouseEvent, isSearch = false) { e.preventDefault(); (e.currentTarget as HTMLElement).focus(); setSelected(p.id); const usage = isSearch ? searchUsage() : undefined; const followed = p.contentRef?.source === 'member';
+  async function phraseMenu(p: Phrase, e: MouseEvent, isSearch = false) {
+    e.preventDefault();
+    const trigger = e.currentTarget as HTMLElement;
+    trigger.focus();
+    const { clientX, clientY } = e;
+    setSelected(p.id);
+    const usage = isSearch ? searchUsage() : undefined;
+    const followed = p.contentRef?.source === 'member';
     const guard = { ...searchGuard.current };
     const sourceTeam = p.contentRef?.source === 'team' ? p.contentRef.teamId : '';
     let sourceView: TeamView | null = sourceTeam && sourceTeam === teamId ? teamView : null;
     if (sourceTeam && !sourceView) { try { sourceView = await call<TeamView>('get_team_view', { teamId: sourceTeam }); } catch (error) { setMessage(String(error)); return; } }
     if (searchGuard.current.scope !== guard.scope || (isSearch && (searchGuard.current.pending || searchGuard.current.query !== guard.query || searchGuard.current.source !== guard.source))) return;
-    const canEdit = !!sourceView?.team.editable && !teamStatus.offline;
-    const library = privateLibrary;
-    popup([
-    { label: '添加到输入区（双击）', action: () => deliver(contentKey(p), 'phrase', 'insert', undefined, usage) }, { label: '直接发送', action: () => deliver(contentKey(p), 'phrase', 'send', undefined, usage) },
-    { label: '复制正文到剪贴板', action: () => call('copy_phrase_text', { id: contentKey(p) }) }, null,
-    ...(followed ? [
-      { label: '自定义快捷键', action: () => setShortcutPhrase({ ...p, shortcutEpoch: teamStatus.sessionEpoch }) },
-      { label: '下载全部素材', enabled: !!teamStatus.user && !teamStatus.offline, action: () => call('download_member_materials', { ids: [contentKey(p)], attachments: true }) },
-      { label: '分类只读，由来源成员维护', enabled: false, action: () => {} },
-    ] : sourceTeam ? [
-      { label: '下载全部素材', action: () => call('prepare_team_phrase', { id: p.id }) },
-      { label: '复制到个人话术', action: async () => { if (await confirm(`将「${labelOf(p)}」及其图片、文件复制到个人库？副本之后独立维护。`, { title: '复制到个人话术' })) await call('copy_team_to_private', { id: p.id }); } },
-      { label: '新增话术', enabled: canEdit, action: () => openWindow('editor', '', '', '', p.rootId, p.groupId || '', sourceTeam) }, ...(isSearch ? [] : cloudItems(p.rootId, p.groupId || '')),
-      { label: '编辑', enabled: canEdit, action: () => openWindow('editor', p.id, '', '', '', '', sourceTeam) },
-      { label: '移入回收站', enabled: canEdit, action: async () => { if (sourceView?.phrases.find(item => item.contentRef?.id === p.contentRef?.id)?.contentRef?.revision !== p.contentRef?.revision) throw new Error('话术已更新，请重新搜索后操作。'); if (await confirm(`将「${labelOf(p)}」移入「${sourceView?.team.name}」的回收站？`, { title: '删除话术', kind: 'warning' })) await call('delete_team_content', { teamId: sourceTeam, request: { expectedVersion: sourceView!.team.version, expectedLifecycleVersion: sourceView!.team.lifecycleVersion, kind: 'phrase', id: p.contentRef!.id } }); } },
-    ] : [
-    ...(p.ready === false ? [{ label: '下载素材', enabled: !!teamStatus.user && !teamStatus.offline, action: async () => { await call('download_private_materials', { ids: [p.id], attachments: true }); notices.success('素材下载完成'); } }] : []),
-    { label: '复制到共享话术', enabled: teamStatus.teams.some(t => t.editable), action: () => publishToTeam(p.id, 'phrase') },
-    { label: '新增话术', action: () => openWindow('editor', '', '', '', p.rootId, p.groupId || '', '') }, ...(isSearch ? [] : cloudItems(p.rootId, p.groupId || '')), { label: '插入一条话术', action: () => openWindow('editor', '', p.id) }, { label: '编辑', action: () => openWindow('editor', p.id) },
-    { label: '标题背景色', action: () => setDialog({ title: '标题背景色', fields: <><label>选择颜色<input name="color" type="color" defaultValue={p.background || '#fff2bc'} /></label><label><span><input name="reset" type="checkbox" />恢复默认背景</span></label></>, onSubmit: async f => { await call('change_phrase_metadata', { key: contentKey(p), background: f.has('reset') ? '' : String(f.get('color')) }); } }) },
-    { label: '自定义快捷键', action: () => setShortcutPhrase(p) },
-    { label: '排序', action: () => { const siblings = library.phrases.filter(v => v.rootId === p.rootId && v.groupId === p.groupId); sortDialog(p.id, 'phrase', siblings.findIndex(v => v.id === p.id) + 1, siblings.length); } },
-    ...[false, true].map(copy => ({ label: copy ? '复制到其他分类' : '移动到其他分类', action: () => setDialog({ title: copy ? '复制话术' : '移动话术', fields: <CategoryPicker categories={library.categories.filter(c => !c.readOnly)} rootId={p.rootId} groupId={p.groupId} />, onSubmit: async f => { await call('move_copy_phrase', { id: p.id, rootId: f.get('root'), groupId: f.get('group') || null, copy }); await refresh(); } }) })),
-    { label: '删除', action: () => openWindow('delete-confirm', p.id, '', 'phrase') },
-    ]),
-  ], e.clientX, e.clientY, false, undefined, isSearch); }
+    if (!trigger.isConnected || document.activeElement !== trigger) return;
+    const canEdit = !followed && (!sourceTeam || (!!sourceView?.team.editable && !teamStatus.offline && !teamStatus.user?.mustChangePassword));
+    const key = contentKey(p);
+    const items: MenuItem[] = [
+      { label: '添加到输入区', action: () => deliver(key, 'phrase', 'insert', undefined, usage) },
+      { label: '直接发送', action: () => deliver(key, 'phrase', 'send', undefined, usage) },
+      { label: '复制话术', action: () => copyPhrase(key) }, null,
+    ];
+    const page = (label: string, actions: MenuItem[]): MenuItem => ({
+      label, nextPage: true,
+      action: () => setMenu(current => current && { ...current, items: actions, phrasePage: { title: label, home: current.items }, returnLabel: undefined }),
+    });
+    if (followed) {
+      items.push(
+        { label: '自定义快捷键', action: () => setShortcutPhrase({ ...p, shortcutEpoch: teamStatus.sessionEpoch }) },
+        { label: '下载全部素材', enabled: !!teamStatus.user && !teamStatus.offline, action: () => call('download_member_materials', { ids: [key], attachments: true }) },
+      );
+    } else {
+      const newPhraseAt = (tab = '') => openWindow('editor', '', '', tab, p.rootId, p.groupId || '', sourceTeam);
+      if (canEdit) items.push({ label: '编辑话术', action: () => sourceTeam ? openWindow('editor', p.id, '', '', '', '', sourceTeam) : openWindow('editor', p.id) });
+      if (!sourceTeam) items.push(page('话术设置', [
+        { label: '标题背景色', action: () => setDialog({ title: '标题背景色', fields: <><label>选择颜色<input name="color" type="color" defaultValue={p.background || '#fff2bc'} /></label><label><span><input name="reset" type="checkbox" />恢复默认背景</span></label></>, onSubmit: async f => { await call('change_phrase_metadata', { key, background: f.has('reset') ? '' : String(f.get('color')) }); } }) },
+        { label: '自定义快捷键', action: () => setShortcutPhrase(p) },
+      ]));
+      if (canEdit) {
+        items.push(null, page('新建话术', [
+          { label: '在当前分类新建', action: () => newPhraseAt() },
+          ...(!sourceTeam ? [{ label: '在此条下方新建', action: () => openWindow('editor', '', p.id) }] : []),
+          { label: '从本机文件新建', action: () => newPhraseAt('local-file') },
+          ...(isSearch ? [] : cloudItems(p.rootId, p.groupId || '')),
+        ]));
+      }
+      const organize: MenuItem[] = [];
+      if (sourceTeam) {
+        organize.push(
+          { label: '下载全部素材', action: () => call('prepare_team_phrase', { id: p.id }) },
+          { label: '复制到个人话术', action: async () => { if (await confirm(`将「${labelOf(p)}」及其图片、文件复制到个人库？副本之后独立维护。`, { title: '复制到个人话术' })) await call('copy_team_to_private', { id: p.id }); } },
+        );
+      } else {
+        for (const copy of [false, true]) {
+          organize.push({ label: copy ? '复制到分类…' : '移动到分类…', action: () => setDialog({ title: copy ? '复制话术' : '移动话术', fields: <CategoryPicker categories={privateLibrary.categories.filter(c => !c.readOnly)} rootId={p.rootId} groupId={p.groupId} />, onSubmit: async f => { await call('move_copy_phrase', { id: p.id, rootId: f.get('root'), groupId: f.get('group') || null, copy }); await refresh(); } }) });
+        }
+        if (!teamStatus.offline && !teamStatus.user?.mustChangePassword && teamStatus.teams.some(t => t.editable)) organize.push({ label: '复制到共享话术…', action: () => publishToTeam(p.id, 'phrase') });
+        if (p.ready === false) organize.push({ label: '下载素材', enabled: !!teamStatus.user && !teamStatus.offline, action: async () => { await call('download_private_materials', { ids: [p.id], attachments: true }); notices.success('素材下载完成'); } });
+      }
+      items.push(page('整理话术', organize));
+      if (canEdit) items.push(null, {
+        label: '移入回收站', danger: true, action: async () => {
+          if (!sourceTeam) return openWindow('delete-confirm', p.id, '', 'phrase');
+          if (!sourceView || sourceView.phrases.find(item => item.contentRef?.id === p.contentRef?.id)?.contentRef?.revision !== p.contentRef?.revision) throw new Error('话术已更新，请重新搜索后操作。');
+          if (await confirm(`将「${labelOf(p)}」移入「${sourceView.team.name}」的回收站？`, { title: '删除话术', kind: 'warning' })) {
+            await call('delete_team_content', { teamId: sourceTeam, request: { expectedVersion: sourceView.team.version, expectedLifecycleVersion: sourceView.team.lifecycleVersion, kind: 'phrase', id: p.contentRef!.id } });
+          }
+        },
+      });
+    }
+    popup(items, clientX, clientY, false, undefined, isSearch, true);
+  }
+  async function copyPhrase(id: string) {
+    await call('copy_phrase', { id });
+    notices.success('已复制话术');
+  }
   function publishToTeam(id: string, contentKind: 'phrase' | 'category') {
     const phrases = privateLibrary.phrases.filter(p => contentKind === 'phrase' ? p.id === id : p.rootId === id);
     setDialog({ title: '复制到共享话术', submit: '确认复制', fields: <><p>将{contentKind === 'phrase' ? `「${labelOf(phrases[0])}」` : `该一级分类的 ${phrases.length} 条话术`}连同图片、附件复制到目标共享话术，新建独立分类。成员将可以看到这些内容。</p><label>目标共享话术<select name="team" required>{teamStatus.teams.filter(t => t.editable).map(t => <option key={t.teamId} value={t.teamId}>{t.name}</option>)}</select></label><div className="publish-preview">{phrases.slice(0, 20).map(p => <p key={p.id}>{labelOf(p)} · 图片 {p.segments.flatMap(s => s.blocks).filter(b => b.kind === 'image').length} · 文件 {p.segments.flatMap(s => s.blocks).filter(b => b.kind === 'file').length}</p>)}</div></>, onSubmit: async f => { await call('publish_private_to_team', { teamId: String(f.get('team')), id, kind: contentKind }); notices.success('已复制到共享话术'); } });
@@ -445,7 +501,6 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
         { label: '回收站', enabled: scopeCanEdit, action: () => openWindow('recycle-bin', '', '', '', '', '', teamId) },
         { label: '导入数据', enabled: scopeCanEdit, action: () => openWindow('settings', '', '', '导入数据', '', '', teamId) },
       ] : [
-        { label: '一级分类排序', enabled: transfer, action: () => categorySort(null) },
         { label: '复制到…', enabled: editable && transfer, action: () => c && transferCategory(c, true) },
         { label: '移动到…', enabled: editable && transfer, action: () => c && transferCategory(c, false) },
         { label: '复制到共享话术', enabled: editable && !teamStatus.offline && !teamStatus.user?.mustChangePassword && teamStatus.teams.some(t => t.editable), action: () => c && publishToTeam(c.id, 'category') },
@@ -467,6 +522,11 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       const page = current?.categoryPage;
       return current && page ? { ...current, items: manage ? page.actions : page.home, categoryPage: { ...page, manage } } : current;
     });
+  }
+  function backFromMenuPage() {
+    if (!menu?.phrasePage) { switchCategoryPage(false); return; }
+    const { title, home } = menu.phrasePage;
+    setMenu({ ...menu, items: home, phrasePage: undefined, returnLabel: title });
   }
   const topCategoryMenu = (e: MouseEvent) => showPrimaryCategoryMenu(roots.find(v => v.id === root), e);
   const displayOptionsOpen = !!menu?.items[0]?.setting;
@@ -492,7 +552,9 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const row = (p: Phrase | null, f: LinkedFile | null, index: number, isSearch = false, hit?: SearchHit) => {
     const id = (p?.id || f?.id)!;
     const deliveryKey = p ? hit ? searchDeliveryKey(hit) : contentKey(p) : id;
-    return <PhraseRow key={hit ? searchHitKey(hit) : id} deliveryKey={deliveryKey} sendDirection={settings.dockSide === 'left' ? 'right' : 'left'} phrase={p || undefined} file={f || undefined} index={index} settings={settings} selected={isSearch ? index === searchIndex : f ? selectedFiles.includes(id) : selected === id} query={isSearch ? query : undefined} busy={busy || (isSearch && searchPending)}
+    const reorder = !isSearch && p && dragEnabled && p.contentRef?.source !== 'member' && writableCategory(p.groupId || p.rootId)
+      ? { drop: drag.mark('phrase', id), picked: drag.selected.includes(id), press: (e: React.PointerEvent<HTMLDivElement>) => { if (e.button === 0) setSelected(''); drag.press('phrase', id, e); }, key: (e: React.KeyboardEvent<HTMLButtonElement>) => drag.key('phrase', id, e), clear: drag.clearSelection } : undefined;
+    return <PhraseRow key={hit ? searchHitKey(hit) : id} deliveryKey={sorting ? undefined : deliveryKey} sendDirection={settings.dockSide === 'left' ? 'right' : 'left'} phrase={p || undefined} file={f || undefined} index={index} settings={settings} selected={isSearch ? index === searchIndex : f ? selectedFiles.includes(id) : selected === id} query={isSearch ? query : undefined} busy={busy || sorting || (isSearch && searchPending)} reorder={reorder}
       onSelect={e => { if (f && !isSearch) selectFile(f, e); else setSelected(id); if (isSearch) setSearchIndex(index); }} onDeliver={(mode, triggerKey) => { if (isSearch && searchGuard.current.pending) return; void deliver(deliveryKey, f ? 'file' : 'phrase', mode, triggerKey, isSearch ? searchUsage() : undefined); }} onContext={e => { if (isSearch && searchPending) { e.preventDefault(); return; } p ? phraseMenu(p, e, isSearch) : fileMenu(f!, e, isSearch); }} />;
   };
   // 一次按二级分类归组。键盘、序号和素材预取使用完整顺序，滚动只更新行组件。
@@ -504,32 +566,40 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       groups.push({ offset: 0, count: visible.length });
     } else {
       const byGroup = new Map<string, Phrase[]>();
-      for (const phrase of library.phrases) {
-        if (phrase.rootId !== root || (phrase.groupId && collapsed.has(phrase.groupId))) continue;
+      for (const phrase of drag.sortingGroups ? [] : library.phrases) {
+        if (phrase.rootId !== displayRoot || (phrase.groupId && collapsed.has(phrase.groupId))) continue;
         const id = phrase.groupId || '';
         if (!byGroup.has(id)) byGroup.set(id, []);
         byGroup.get(id)!.push(phrase);
       }
-      for (const category of [undefined, ...library.categories.filter(c => c.parentId === root)]) {
+      for (const category of [undefined, ...library.categories.filter(c => c.parentId === displayRoot)]) {
         const items = byGroup.get(category?.id || '') || [];
         groups.push({ category, offset: visible.length, count: items.length });
         for (const phrase of items) visible.push({ id: phrase.id, kind, phrase, file: null });
       }
     }
     return { visible, groups };
-  }, [kind, library, root, fileCategory, collapsed]);
+  }, [kind, library, displayRoot, fileCategory, collapsed, drag.sortingGroups]);
   const content: ReactNode[] = [];
   for (const { category: c, offset, count } of groups) {
     if (c) {
-      const isCollapsed = collapsed.has(c.id); content.push(<div className={`group-heading${isCollapsed ? ' collapsed' : ''}`} key={c.id} data-group-id={c.id} tabIndex={-1} onContextMenu={e => categoryMenu(c, e)}><Button variant="ghost" className="group-toggle" aria-expanded={!isCollapsed} onClick={() => setCollapsed(previous => { const next = new Set(previous); if (next.has(c.id)) next.delete(c.id); else next.add(c.id); return next; })}><span className="group-arrow" />{c.name}</Button>{writableCategory(c.id) && <IconButton className="group-edit" aria-label={`编辑分类 ${c.name}`} onClick={() => categoryDialog(c)}><Icon name="pencil" /></IconButton>}</div>);
+      const isCollapsed = drag.sortingGroups || collapsed.has(c.id);
+      const reorder = dragEnabled && writableCategory(c.id);
+      const toggle = () => setCollapsed(previous => { const next = new Set(previous); if (next.has(c.id)) next.delete(c.id); else next.add(c.id); return next; });
+      content.push(<div className={`group-heading${isCollapsed ? ' collapsed' : ''}`} key={c.id} data-group-id={c.id} data-drag-group={reorder ? c.id : undefined} data-drop={drag.mark('group', c.id)} tabIndex={-1} onContextMenu={e => categoryMenu(c, e)}
+        onPointerDown={reorder ? e => { if (!(e.target as Element).closest('.group-edit')) drag.press('group', c.id, e); } : undefined}>
+        <Button variant="ghost" className="group-toggle" aria-expanded={!isCollapsed} onClick={toggle}><span className="group-arrow" />{c.name}</Button>
+        {reorder && <IconButton aria-label={`拖动分组 ${c.name}`} title="点击展开或折叠，按住拖动（Alt+↑/↓ 排序）" className="reorder-grip group-grip" onKeyDown={e => drag.key('group', c.id, e)} onClick={toggle}><Icon name="grip" /></IconButton>}
+        {writableCategory(c.id) && <IconButton className="group-edit" aria-label={`编辑分类 ${c.name}`} onClick={() => categoryDialog(c)}><Icon name="pencil" /></IconButton>}
+      </div>);
     }
     if (count) content.push(<WindowedRows key={`rows:${c?.id || ''}`} offset={offset} count={count} total={visible.length}
       renderRow={i => row(visible[i].phrase, visible[i].file, i)} />);
   }
-  const sequenceIds = JSON.stringify(settings.showSearch && historyActive && query.trim()
+  const sequenceIds = JSON.stringify(sorting ? [] : settings.showSearch && historyActive && query.trim()
     ? results.slice(0, 10).map(hit => hit.kind === 'phrase' ? searchDeliveryKey(hit) : null)
     : visible.slice(0, 10).map(item => item.phrase ? contentKey(item.phrase) : null));
-  const sequenceLoading = !!(teamId && !teamView) || pendingScope.current !== null || !!(settings.showSearch && historyActive && query.trim() && searchPending);
+  const sequenceLoading = sorting || !!(teamId && !teamView) || pendingScope.current !== null || !!(settings.showSearch && historyActive && query.trim() && searchPending);
   useEffect(() => { void call('sync_sequence_map', { ids: JSON.parse(sequenceIds), loading: sequenceLoading, generation: ++sequenceGeneration.current }).catch(e => setMessage(String(e))); }, [sequenceIds, sequenceLoading]);
   useEffect(() => { if (!teamId || !teamView) return; const ids = visible.filter(v => v.kind === 'phrase').map(v => v.id); const visibleRows = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-row]') || [])].filter(e => { const rect = e.getBoundingClientRect(); return rect.bottom > 0 && rect.top < innerHeight; }).map(e => e.dataset.row!); void call('preload_team_images', { teamId, ids: [...visibleRows, ...ids.filter(id => !visibleRows.includes(id))] }).catch(() => {}); }, [teamId, root, collapsed, sequenceIds]);
   useEffect(() => {
@@ -539,7 +609,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   }, [teamId, root, collapsed, sequenceIds, teamStatus.offline]);
   useEffect(() => { if (teamId || !privateLibrary.libraryId) return; const visibleRows = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-row]') || [])].filter(e => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; }).map(e => e.dataset.row!); const visibleIds = [...visibleRows, ...visible.filter(item => item.kind === 'phrase').map(item => item.id)]; const background = privateLibrary.phrases.filter(p => p.rootId === root).map(p => p.id); void call('download_private_materials', { ids: [...new Set([...visibleIds, ...background])].filter(id => !id.startsWith('member:')) }).catch(() => {}); }, [teamId, root, sequenceIds, privateLibrary.libraryId]);
   function listKey(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || (event.target as Element).closest('.row-send,.group-toggle,.group-edit')) return;
+    if (sorting || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || (event.target as Element).closest('.row-send,.group-toggle,.group-edit,.reorder-grip')) return;
     if (kind === 'file' && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); setSelectedFiles(visible.map(item => item.id)); return; }
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
@@ -553,14 +623,31 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     }
     if (event.key === 'Enter' && enterSubmit()) { event.preventDefault(); const item = visible.find(item => item.id === selected) || visible[0]; if (item) void deliver(item.id, item.kind, 'insert', 13); }
   }
-  return <section className="client-window main-window" data-dock-side={settings.dockSide} onFocusCapture={e => setHistoryActive(!!(e.target as Element).closest(searchInteractionSelector))} onBlurCapture={e => {
+  return <section ref={mainRef} className={`client-window main-window${drag.dragging ? ' dragging-order' : ''}`} data-dock-side={settings.dockSide} onFocusCapture={e => setHistoryActive(!!(e.target as Element).closest(searchInteractionSelector))} onBlurCapture={e => {
     if (e.relatedTarget && !(e.relatedTarget as Element).closest(searchInteractionSelector)) setHistoryActive(false);
-  }} onPointerDownCapture={e => setHistoryActive(!!(e.target as Element).closest(searchInteractionSelector))} onClickCapture={e => { if (!(e.target as Element).closest('.content-row,.context-menu,dialog')) setSelected(''); }} onContextMenu={e => { if (!(e.target as Element).closest('input,textarea')) e.preventDefault(); }}>
+  }} onPointerDownCapture={e => setHistoryActive(!!(e.target as Element).closest(searchInteractionSelector))} onClickCapture={e => {
+    const target = e.target as Element;
+    const picking = (e.ctrlKey || e.shiftKey || e.metaKey) && target.closest('[data-drag-phrase]');
+    if (!picking && !target.closest('.reorder-grip,.context-menu,dialog')) drag.clearSelection();
+    if (!target.closest('.content-row,.context-menu,dialog')) setSelected('');
+  }} onContextMenu={e => { if (!(e.target as Element).closest('input,textarea')) e.preventDefault(); }}>
     <header className="main-titlebar"><img className="app-symbol" src="/shanyu.png" alt="闪语" draggable={false} /><nav className="content-tabs">{(settings.filesFirst ? ['file', 'phrase'] as const : ['phrase', 'file'] as const).map(tab => <Button variant="ghost" key={tab} className={kind === tab ? 'active' : ''} onClick={() => { setKind(tab); clearSearch(); }}>{tab === 'phrase' ? '话术' : '文件'}</Button>)}</nav><span className="titlebar-spacer" data-tauri-drag-region /><div className="titlebar-actions"><IconButton className="dock-side-toggle" aria-label={settings.dockSide === 'left' ? '切换到右侧吸附' : '切换到左侧吸附'} title={settings.dockSide === 'left' ? '切换到右侧吸附' : '切换到左侧吸附'} disabled={settingsSave.busy('dockSide')} aria-busy={settingsSave.busy('dockSide')} onClick={() => void settingsSave.change({ dockSide: settings.dockSide === 'left' ? 'right' : 'left' })}><Icon name={settings.dockSide === 'left' ? 'dock-switch-right' : 'dock-switch-left'} /></IconButton><IconButton aria-label="吸附" title="吸附" aria-pressed={settings.dock} disabled={settingsSave.busy('dock')} aria-busy={settingsSave.busy('dock')} onClick={() => changeSettings('dock')}><Icon name={settings.dockSide === 'left' ? settings.dock ? 'dock-left' : 'dock-left-off' : settings.dock ? 'dock' : 'dock-off'} /></IconButton><IconButton aria-label="置顶" title="置顶" aria-pressed={settings.pinned} disabled={settingsSave.busy('pinned')} aria-busy={settingsSave.busy('pinned')} onClick={() => changeSettings('pinned')}><Icon name="pin" /></IconButton><IconButton aria-label="最小化" title="最小化" onClick={() => run(() => call('window_action', { action: 'minimize' }))}><Icon name="minus" /></IconButton></div></header>
     <div className="main-search-content">
     {kind === 'phrase' && <div className="scope-bar">{(settings.teamsFirst ? ['team', 'private'] : ['private', 'team']).map(scope => scope === 'private' ? <Button variant="ghost" key={scope} className={`scope-name${!teamId ? ' active' : ''}`} onClick={() => changeScope('')}>个人话术</Button> : <TeamSelector key={scope} status={teamStatus} teamId={teamId} onChange={changeScope} onError={setMessage} />)}<div className="scope-actions"><IconButton size="compact" className="toggle-groups" aria-label={groupsExpanded ? '全部折叠' : '全部展开'} title={groupsExpanded ? '折叠当前一级分类下的全部二级分类' : '展开当前一级分类下的全部二级分类'} aria-expanded={groupsExpanded} disabled={!currentGroups.length || !!(teamId && !teamView)} onClick={toggleCurrentGroups}><Icon name={groupsExpanded ? 'collapse-all' : 'expand-all'} /></IconButton><IconButton id="top-menu" aria-label="一级分类菜单" onClick={topCategoryMenu}><Icon name="menu" /></IconButton></div></div>}
-    <nav className={`category-tabs${kind === 'file' ? ' files-tabs' : ' auto-wrapping'}${kind === 'phrase' || settings.fileCategoryHeight > 31 ? ' wrapping' : ''}`} style={kind === 'phrase' ? { minHeight: settings.categoryHeight } : { height: settings.fileCategoryHeight }} aria-label="一级分类">{(kind === 'phrase' ? roots : fileCats).map(c => { const background = c.background || (c.kind === 'file' ? settings.fileCategoryColor : settings.phraseCategoryColor); return <Button variant="ghost" key={c.id} title={c.readOnly ? `${c.name} · 来自${c.sourceLabel} · 只读` : categoryLabel(c, library.categories)} className={(kind === 'phrase' ? root : fileCategory) === c.id ? 'active' : ''} style={{ backgroundColor: background || undefined, color: background ? categoryTextColor(background) : undefined }} onClick={() => chooseCategory(c)} onContextMenu={e => categoryMenu(c, e)}>{c.name}{c.readOnly && <small className="member-source">{c.sourceLabel} · 只读</small>}</Button>; })}<IconButton className="add-category" aria-label="新增一级分类" disabled={kind === 'phrase' && !scopeCanEdit} onClick={() => categoryDialog()}>＋</IconButton></nav>
-    <div ref={listAreaRef} className={`list-area${settings.showSearch || settings.showCommon ? ' floating-tools-enabled' : ''}`}><div ref={listRef} tabIndex={0} className="content-list" role="listbox" aria-label={kind === 'phrase' ? '话术列表' : '文件列表'} aria-multiselectable={kind === 'file'} onKeyDown={listKey} onContextMenu={listMenu}>{content.length ? content : <div className="empty-state"><img className="empty-illustration" src={`/illustrations/${kind === 'phrase' ? 'phrase' : 'files'}-empty.png`} width="96" height="96" alt="" draggable={false} /><span>{teamId && kind === 'phrase' && !teamView ? teamError || '正在加载共享话术…' : !hasCategory ? '还没有一级分类' : kind === 'phrase' ? '这个分类还没有话术' : '还没有关联文件'}</span><Button variant="ghost" disabled={kind === 'phrase' && !canEdit} onClick={() => hasCategory ? run(newContent) : categoryDialog()}>{!hasCategory ? '新增一级分类' : kind === 'phrase' ? '新增话术' : '新增关联文件'}</Button></div>}</div>
+    <nav className={`category-tabs${kind === 'file' ? ' files-tabs' : ' auto-wrapping'}${kind === 'phrase' || settings.fileCategoryHeight > 31 ? ' wrapping' : ''}`} style={kind === 'phrase' ? { minHeight: settings.categoryHeight } : { height: settings.fileCategoryHeight }} aria-label="一级分类">
+      {(kind === 'phrase' ? roots : fileCats).map(c => {
+        const background = c.background || (c.kind === 'file' ? settings.fileCategoryColor : settings.phraseCategoryColor);
+        const reorder = dragEnabled && !c.readOnly;
+        return <Button variant="ghost" key={c.id} title={c.readOnly ? `${c.name} · 来自${c.sourceLabel} · 只读` : categoryLabel(c, library.categories)}
+          className={(kind === 'phrase' ? displayRoot : fileCategory) === c.id ? 'active' : ''} style={{ backgroundColor: background || undefined, color: background ? categoryTextColor(background) : undefined }}
+          data-drag-root={reorder ? c.id : undefined} data-drop={reorder ? drag.mark('root', c.id) : undefined}
+          onPointerDown={reorder ? e => drag.press('root', c.id, e) : undefined} onKeyDown={reorder ? e => drag.key('root', c.id, e) : undefined}
+          onClick={() => chooseCategory(c)} onContextMenu={e => categoryMenu(c, e)}>{c.name}{c.readOnly && <small className="member-source">{c.sourceLabel} · 只读</small>}</Button>;
+      })}
+      <IconButton className="add-category" aria-label="新增一级分类" disabled={kind === 'phrase' && !scopeCanEdit} onClick={() => categoryDialog()}>＋</IconButton>
+    </nav>
+    <div ref={listAreaRef} className={`list-area${settings.showSearch || settings.showCommon ? ' floating-tools-enabled' : ''}`}><div ref={listRef} tabIndex={0} className="content-list" role="listbox" aria-label={kind === 'phrase' ? '话术列表' : '文件列表'} aria-multiselectable={kind === 'file' || dragEnabled} onKeyDown={listKey} onContextMenu={listMenu}>{content.length ? content : <div className="empty-state"><img className="empty-illustration" src={`/illustrations/${kind === 'phrase' ? 'phrase' : 'files'}-empty.png`} width="96" height="96" alt="" draggable={false} /><span>{teamId && kind === 'phrase' && !teamView ? teamError || '正在加载共享话术…' : !hasCategory ? '还没有一级分类' : kind === 'phrase' ? '这个分类还没有话术' : '还没有关联文件'}</span><Button variant="ghost" disabled={kind === 'phrase' && !canEdit} onClick={() => hasCategory ? run(newContent) : categoryDialog()}>{!hasCategory ? '新增一级分类' : kind === 'phrase' ? '新增话术' : '新增关联文件'}</Button></div>}</div>
+    {drag.hint && <div className="drag-destination" role="status">{drag.hint}</div>}
     {settings.showSearch && historyActive && <div className="search-backdrop" aria-hidden="true" />}
     {settings.showSearch && historyActive && query.trim() && <section className="search-panel" aria-label="搜索结果"><header><span>搜索结果{!searchPending && !searchFailed && <small className="search-result-count">{results.length}</small>}</span><IconButton aria-label="关闭搜索" onClick={clearSearch}>×</IconButton></header><div id="search-results" aria-busy={searchPending && !searchFailed}>{results.length ? <SearchResults selectedIndex={searchIndex} results={results} renderRow={(hit, i) => row(hit.phrase, hit.file, i, true, hit)} /> : <div className="no-results">{searchFailed ? '搜索失败，请重新输入关键词' : searchPending ? '正在搜索…' : '没有找到匹配的内容'}</div>}</div></section>}
     {(settings.showCommon || settings.showSearch) && <div ref={floatingToolsRef} className="main-floating-tools">
@@ -588,15 +675,16 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
         }} /> : <span className="footer-spacer" data-tauri-drag-region />}
       {(busy || deliveryProgress.waiting) && <Button variant="ghost" className="stop-delivery" disabled={!deliveryProgress.operation} onClick={() => run(() => call('cancel_delivery', { operationId: deliveryProgress.operation }))}>停止</Button>}
       <UpdateBadge allowStartupPrompt={!busy && !dialog && !shortcutPhrase && !cloudTarget && !menu} /><IconButton aria-label="设置" title="设置" className="settings-button" onClick={() => run(() => openWindow('settings'))}><Icon name="settings" /></IconButton></footer>
-    {menu && <div className={`context-menu${menu.primary ? ' category-context-menu' : ''}`} data-search-menu={menu.search} role="menu" tabIndex={-1} style={menu.bottom === undefined ? { left: menu.x, top: menu.y } : { left: menu.x, bottom: menu.bottom, maxHeight: Math.max(0, innerHeight - menu.bottom - 2) }} onKeyDown={e => {
-      if (menu.categoryPage?.manage && (e.key === 'Escape' || e.key === 'ArrowLeft')) { e.preventDefault(); switchCategoryPage(false); return; }
+    {menu && <div className={`context-menu${menu.primary || menu.phrase ? ' category-context-menu' : ''}`} data-search-menu={menu.search} role="menu" tabIndex={-1} style={menu.bottom === undefined ? { left: menu.x, top: menu.y } : { left: menu.x, bottom: menu.bottom, maxHeight: Math.max(0, innerHeight - menu.bottom - 2) }} onKeyDown={e => {
+      if ((menu.categoryPage?.manage || menu.phrasePage) && (e.key === 'Escape' || e.key === 'ArrowLeft')) { e.preventDefault(); backFromMenuPage(); return; }
+      if (e.key === 'ArrowRight' && e.target instanceof HTMLButtonElement && e.target.matches('.category-menu-next')) { e.preventDefault(); e.target.click(); return; }
       if (e.key === 'Tab') { setMenu(null); return; }
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
       e.preventDefault();
       const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]; const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
       const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : e.key === 'ArrowDown' ? (index + 1) % buttons.length : index < 0 ? buttons.length - 1 : (index - 1 + buttons.length) % buttons.length;
       buttons[next]?.focus();
-    }}>{menu.categoryPage?.manage && <Button variant="ghost" role="menuitem" aria-label={`返回，${menu.categoryPage.title}`} title={menu.categoryPage.title} className="category-menu-back" onClick={() => switchCategoryPage(false)}><span aria-hidden="true">‹</span>{menu.categoryPage.title}</Button>}
+    }}>{(menu.phrasePage?.title || (menu.categoryPage?.manage && menu.categoryPage.title)) && <Button variant="ghost" role="menuitem" aria-label={`返回，${menu.phrasePage?.title || menu.categoryPage?.title}`} className="category-menu-back" onClick={backFromMenuPage}><span aria-hidden="true">‹</span>{menu.phrasePage?.title || menu.categoryPage?.title}</Button>}
       {menu.items.map((item, i) => item?.setting ? <Button variant="ghost" key={item.setting} role="menuitemcheckbox" aria-checked={!!settings[item.setting]} disabled={settingsSave.busy(item.setting)} aria-busy={settingsSave.busy(item.setting)} onClick={() => changeSettings(item.setting!)}>{item.label}</Button> : item ? <Button variant="ghost" key={i} role="menuitem" danger={item.danger} className={item.nextPage ? 'category-menu-next' : undefined} disabled={item.enabled === false} onClick={() => { if (!item.nextPage) setMenu(null); run(item.action); }}>{item.label}</Button> : <div className="menu-separator" key={i} />)}</div>}
     {cloudTarget && <CompanyFilePicker limit={1} confirmLabel="下一步" close={() => { setCloudTarget(null); menuTrigger.current?.focus(); }} onConfirm={(files, epoch) => { const target = cloudTarget; setCloudTarget(null); run(async () => { if (epoch !== target.epoch || !validCloudTarget(target)) throw new Error('账号、分类或编辑权限已变化，请重新选择云文件。'); await openWindow('editor', '', '', `cloud:${epoch}:${files[0].assetId}`, target.categoryId, target.groupId, target.teamId); }); }} />}{dialog && <FormDialog key={dialog.title} spec={dialog} close={() => setDialog(null)} />}{shortcutPhrase && <ShortcutDialog id={shortcutPhrase.id} value={shortcutPhrase.shortcut} onConfirm={async shortcut => { const latest = [...privateLibrary.phrases, ...(members?.phrases || [])].find(p => p.id === shortcutPhrase.id); if (!latest) throw new Error('话术已被删除，无法设置快捷键。'); if (shortcutPhrase.id.startsWith('member:')) await call('save_member_shortcut', { id: shortcutPhrase.id, shortcut, sessionEpoch: shortcutPhrase.shortcutEpoch }); else await call('change_phrase_metadata', { key: contentKey(latest), shortcut }); }} close={() => setShortcutPhrase(null)} />}
 

@@ -29,6 +29,7 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
   const [cloudError, setCloudError] = useState('');
   const [shortcutOpen, setShortcutOpen] = useState(false); const active = useRef(0); const inputs = useRef(new Map<number, SegmentHandle>());
   const [addingMedia, setAddingMedia] = useState(false); const mediaBusy = useRef(false);
+  const initialFilePicker = useRef(false);
   const saved = useRef(JSON.stringify(draft));
   useCloseGuard({ busy: () => busyRef.current || mediaBusy.current, dirty: () => JSON.stringify(draft) !== saved.current });
   useEditorEscape(closeWindow);
@@ -47,7 +48,13 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
     }).catch(e => { if (live) setCloudError(String(e)); }); return () => { live = false; };
   }, [id]);
   useEffect(() => { if (!fileMenu) return; const close = (e: PointerEvent) => { if (!(e.target as Element).closest('.editor-file-tool')) setFileMenu(false); }; const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing && !document.querySelector('dialog[open]')) { e.preventDefault(); setFileMenu(false); document.querySelector<HTMLButtonElement>('.editor-file-tool > button')?.focus(); } }; document.addEventListener('pointerdown', close); document.addEventListener('keydown', escape); return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); }; }, [fileMenu]);
-  async function media(kind: 'image' | 'file') {
+  useEffect(() => {
+    if (id || initialFilePicker.current || new URLSearchParams(location.hash.split('?')[1]).get('tab') !== 'local-file') return;
+    if (team?.editable === false) return;
+    initialFilePicker.current = true;
+    void media('file', true);
+  }, [id, team?.editable]);
+  async function media(kind: 'image' | 'file', initial = false) {
     if (mediaBusy.current || busyRef.current) return; mediaBusy.current = true; setAddingMedia(true);
     const input = inputs.current.get(active.current); const at = input?.capture(); try {
       const chosen = await open({ multiple: true, directory: false, title: kind === 'image' ? '添加图片' : '添加话术附件', filters: kind === 'image' ? [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }] : undefined });
@@ -56,6 +63,7 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
       if (count(kind) + paths.length > 9) throw new Error(`每条话术最多9${kind === 'image' ? '张图片' : '个文件'}。`);
       const blocks = kind === 'image' ? await call<Block[]>('import_images', { paths }) : paths.map(path => ({ kind: 'file' as const, path, name: basename(path) }));
       input?.insert(blocks, at);
+      if (initial) update(p => { p.title ||= basename(paths[0]); });
     } catch (e) { setError(String(e)); } finally { mediaBusy.current = false; setAddingMedia(false); }
   }
   /** 粘贴只读取本次事件提供的图片，复用图片导入限制；异步导入始终回到原分段和选区。 */

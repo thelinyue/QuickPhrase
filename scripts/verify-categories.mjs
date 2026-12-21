@@ -68,7 +68,7 @@ const hook = async view => view.evaluate(() => {
     // 发送交互只记录路由参数，绝不执行系统焦点、剪贴板或按键操作。
     if (command === 'get_target' && qa.mockDelivery) return response({ hwnd: 1, focus: 1, pid: 1 });
     if (command === 'deliver_content') { if (!qa.mockDelivery) throw new Error('隔离验证未开启发送记录'); qa.deliveries.push(args); return response({ status: 'submitted', completedSegments: 1, completedBlocks: 1, error: null }); }
-    if (command === 'copy_phrase_text') throw new Error('隔离界面验证禁止操作系统剪贴板');
+    if (command === 'copy_phrase') throw new Error('隔离界面验证禁止操作系统剪贴板');
     if (command === 'plugin:menu|popup') return response(null);
     if (['plugin:window|show', 'plugin:window|set_focus'].includes(command)) return response(null);
     if (command === 'plugin:webview|create_webview_window') args = { ...args, options: { ...args.options, visible: false, focus: false, skipTaskbar: true } };
@@ -97,7 +97,7 @@ try {
   }
   const top = page.getByRole('button', { name: '一级分类菜单', exact: true });
   const primaryLabels = ['新增话术', '新增二级分类', '管理当前分类'];
-  const manageLabels = ['重命名', '一级分类排序', '复制到…', '移动到…', '复制到共享话术', '导出本分类话术', '移入回收站'];
+  const manageLabels = ['重命名', '复制到…', '移动到…', '复制到共享话术', '导出本分类话术', '移入回收站'];
   const openSettings = async () => {
     await click(page.getByRole('button', { name: '主菜单', exact: true }));
     await click(page.getByRole('menuitem', { name: '设置', exact: true }));
@@ -138,7 +138,7 @@ try {
     const menu = await openMenu(top); assert.deepEqual(menu.map(i => i.text), primaryLabels);
     await page.keyboard.press('ArrowDown'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '新增话术');
     await page.keyboard.press('End'); await page.keyboard.press('Enter');
-    for (const label of ['一级分类排序', '复制到…', '移动到…', '复制到共享话术']) assert.ok(await page.getByRole('menuitem', { name: label, exact: true }).isDisabled());
+    for (const label of ['复制到…', '移动到…', '复制到共享话术']) assert.ok(await page.getByRole('menuitem', { name: label, exact: true }).isDisabled());
     await page.keyboard.press('End'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '移入回收站');
     await page.keyboard.press('ArrowUp'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '导出本分类话术');
     await page.keyboard.press('ArrowUp'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '重命名');
@@ -225,7 +225,7 @@ try {
   await check('二级分类右键保持所属一级分类，新增话术预选正确分组', async () => {
     const heading = page.locator('.group-heading').filter({ hasText: 'PRO' });
     await openMenu(heading, true);
-    assert.deepEqual((await page.evaluate(() => window.__categoryQA.menu.items)).map(i => i.text), ['新增话术', '新增同级分类', '重命名', '删除', '删除但保留话术', '复制到', '移动到', '快速排序二级分类']);
+    assert.deepEqual((await page.evaluate(() => window.__categoryQA.menu.items)).map(i => i.text), ['新增话术', '新增同级分类', '重命名', '删除', '删除但保留话术', '复制到', '移动到']);
     assert.equal(await page.locator('.category-tabs .active').textContent(), '常用');
     await action('新增话术');
     await page.waitForFunction(() => window.__categoryQA.commands.includes('begin_window_session'));
@@ -243,22 +243,70 @@ try {
     assert.ok(copied); assert.equal(copied.groupId, merged); assert.equal(copied.shortcut, ''); assert.notEqual(copied.id, original);
     assert.ok(lib.phrases.some(p => p.id === original && p.rootId === phraseRoot));
   });
-  await check('一级与二级快速排序共用多选排序，确认持久化，取消不保存', async () => {
-    await openMenu(top); await action('管理当前分类'); await action('一级分类排序');
-    let sort;
-    for (let i = 0; i < 30 && !sort; i++) { sort = context.pages().find(p => p.url().includes('#category-sort')); if (!sort) await delay(100); }
-    assert.ok(sort); await hook(sort); await sort.locator('.common-sort-list').waitFor();
-    await sort.locator(`[data-sort-id="${target}"]`).evaluate(el => { el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
-    await sort.locator(`[data-sort-id="${target}"]`).evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true })));
-    await click(sort.getByRole('button', { name: '确定', exact: true })); await delay(200);
+  const startDrag = async locator => {
+    const box = await locator.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 6, box.y + box.height / 2);
+  };
+  const dragOver = async (selector, x, y) => {
+    const box = await page.locator(selector).boundingBox();
+    await page.mouse.move(box.x + box.width * x, box.y + box.height * y, { steps: 5 });
+    await page.locator(selector + '[data-drop]').waitFor();
+  };
+  await check('主列表拖动一级标签与二级分组，松手保存，Esc 取消', async () => {
+    await click(page.getByRole('button', { name: '常用', exact: true }));
+    await startDrag(page.locator(`[data-drag-root="${target}"]`));
+    await dragOver(`[data-drag-root="${phraseRoot}"]`, 0.2, 0.5);
+    await page.mouse.up();
+    await page.waitForFunction(id => document.querySelector('.category-tabs [data-drag-root]')?.dataset.dragRoot === id, target);
     assert.equal((await invoke('get_library')).categories.filter(c => c.kind === 'phrase' && !c.parentId)[0].id, target);
-    await openMenu(page.locator('.group-heading').filter({ hasText: 'PRO' }), true); await action('快速排序二级分类');
-    sort = null;
-    for (let i = 0; i < 30 && !sort; i++) { sort = context.pages().find(p => p.url().includes('#category-sort')); if (!sort) await delay(100); }
-    assert.ok(sort); await hook(sort); await sort.locator('.common-sort-list').waitFor();
-    assert.equal(await sort.getByRole('listbox', { name: '分类排序列表' }).getByRole('option').count(), 2);
-    await click(sort.getByRole('button', { name: '取消', exact: true }));
+    await startDrag(page.locator(`[data-drag-group="${other}"] .group-toggle`));
+    await page.locator(`[data-drag-group="${pro}"].collapsed`).waitFor();
+    await page.locator(`[data-drag-group="${other}"].collapsed`).waitFor();
+    await page.locator(`[data-row="${original}"]`).waitFor({ state: 'detached' });
+    await dragOver(`[data-drag-group="${pro}"]`, 0.55, 0.2);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await page.locator(`[data-row="${original}"]`).waitFor();
     assert.deepEqual((await invoke('get_library')).categories.filter(c => c.parentId === phraseRoot).map(c => c.id), [pro, other]);
+    await startDrag(page.locator(`[data-drag-group="${other}"] .group-toggle`));
+    await page.locator(`[data-drag-group="${pro}"].collapsed`).waitFor();
+    await dragOver(`[data-drag-group="${pro}"]`, 0.55, 0.2);
+    await page.mouse.up();
+    await page.waitForFunction(id => document.querySelector('[data-drag-group]')?.dataset.dragGroup === id, other);
+    await page.locator(`[data-row="${original}"]`).waitFor();
+    assert.deepEqual((await invoke('get_library')).categories.filter(c => c.parentId === phraseRoot).map(c => c.id), [other, pro]);
+  });
+  await check('主列表话术排序及多选拖入其他一级分类的折叠分组写入数据库', async () => {
+    const first = await phrase('拖动验收甲', phraseRoot, other, 'Ctrl+Alt+2');
+    const second = await phrase('拖动验收乙', phraseRoot, other);
+    const firstRow = `[data-drag-phrase="${first}"]`, secondRow = `[data-drag-phrase="${second}"]`;
+    const targetTab = `[data-drag-root="${target}"]`, targetGroup = `[data-drag-group="${merged}"]`;
+    await click(page.locator(targetTab));
+    await click(page.locator(`${targetGroup} .group-toggle`));
+    await click(page.locator(`[data-drag-root="${phraseRoot}"]`));
+    await page.locator(secondRow).waitFor();
+    await startDrag(page.locator(secondRow));
+    await dragOver(firstRow, 0.55, 0.2);
+    await page.mouse.up();
+    await page.waitForFunction(id => document.querySelectorAll('[data-drag-phrase]')[1]?.dataset.dragPhrase === id, second);
+    await page.keyboard.press('Escape');
+    await page.locator(secondRow).click({ modifiers: ['Control'] });
+    await page.locator(firstRow).click({ modifiers: ['Control'] });
+    await startDrag(page.locator(secondRow));
+    await dragOver(targetTab, 0.5, 0.5);
+    await page.locator(`${targetGroup}.collapsed`).waitFor();
+    await dragOver(targetGroup, 0.55, 0.5);
+    await page.mouse.up();
+    await page.locator(secondRow).waitFor({ state: 'detached' });
+    await page.locator(`[data-drag-root="${phraseRoot}"].active`).waitFor();
+    const moved = (await invoke('get_library')).phrases.filter(p => p.id === first || p.id === second);
+    assert.deepEqual(moved.map(p => [p.id, p.rootId, p.groupId, p.shortcut]), [[second, target, merged, ''], [first, target, merged, 'Ctrl+Alt+2']]);
+    await click(page.locator(targetTab));
+    await click(page.locator(`${targetGroup} .group-toggle`));
+    for (const id of [first, second]) await invoke('delete_item', { id, kind: 'phrase' });
+    await click(page.locator(`[data-drag-root="${phraseRoot}"]`));
   });
   await check('分类导出菜单只导出当前分类及其分组', async () => {
     const output = path.join(evidence, '分类导出.zip');
@@ -397,7 +445,7 @@ try {
     const row = page.locator(`.content-list [data-row="${selectedPhrase}"]`), common = page.locator('.main-window [data-common]').first();
     await click(row); await leaveRows(); assert.equal((await appearance(row)).selected, 'true');
     await click(common); await leaveRows(); assert.equal((await appearance(row)).selected, 'false');
-    assert.equal((await appearance(row)).background, 'rgba(0, 0, 0, 0)'); assert.equal(await common.getAttribute('aria-selected'), 'true');
+    assert.equal((await appearance(row)).background, 'rgba(0, 0, 0, 0)'); assert.equal(await common.getAttribute('aria-selected'), 'false');
     await click(row); assert.equal(await common.getAttribute('aria-selected'), 'false');
     await click(page.locator('.content-list')); await leaveRows();
     assert.equal((await appearance(row)).selected, 'false'); assert.equal((await appearance(row)).background, 'rgba(0, 0, 0, 0)');
@@ -656,7 +704,7 @@ try {
     for (const view of [page, dock, settings]) assert.equal(await view.evaluate(() => window.__TAURI_INTERNALS__.invoke('plugin:window|is_visible', {})), false);
   });
   const commands = await page.evaluate(() => window.__categoryQA.commands);
-  assert.ok(!commands.includes('copy_phrase_text'));
+  assert.ok(!commands.includes('copy_phrase'));
   const deliveries = await Promise.all([page, dock].map(view => view.evaluate(() => window.__categoryQA.deliveries)));
   const report = { date: new Date().toISOString(), scope: 'settings-shortcuts-blank-menu-common-dock', results, menus, deliveries, limits: ['窗口保持隐藏；一级菜单使用实际DOM点击，二级分类菜单实际创建原生对象并通过回调验证，未使用实体键鼠', '点击与搜索发送仅记录统一接口参数，get_target和deliver_content使用模拟结果，未执行系统焦点、剪贴板或按键', '菜单最小尺寸采用300×400页面视口，未替代真实DPI或多显示器验收', '未执行真实快捷键触发、发送、吸附、新装、升级及卸载验收'] };
   await fs.writeFile(path.join(evidence, 'report.json'), JSON.stringify(report, null, 2));

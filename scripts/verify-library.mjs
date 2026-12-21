@@ -27,7 +27,7 @@ const hook = async view => view.evaluate(() => {
     const url = new URL(typeof input === 'string' ? input : input.url); if (url.hostname !== 'ipc.localhost') return original(input, init);
     const cmd = decodeURIComponent(url.pathname.slice(1)); let args = JSON.parse(init.body); const qa = window.__libraryQA; qa.requests.push({ cmd, args });
     const response = value => new Response(JSON.stringify(value), { headers: { 'Tauri-Response': 'ok', 'Content-Type': 'application/json' } });
-    if (['plugin:window|show', 'plugin:window|set_focus', 'plugin:menu|popup', 'copy_linked_files', 'open_linked_file', 'copy_phrase_text', 'open_directory'].includes(cmd)) return response(null);
+    if (['plugin:window|show', 'plugin:window|set_focus', 'plugin:menu|popup', 'copy_linked_files', 'open_linked_file', 'copy_phrase', 'open_directory'].includes(cmd)) return response(null);
     if (cmd === 'get_target') return response({ hwnd: 1, focus: 2, pid: 3 });
     if (cmd === 'deliver_content') return response({ status: 'submitted', completedSegments: 1, completedBlocks: 1, error: null });
     if (cmd === 'plugin:webview|create_webview_window') args = { ...args, options: { ...args.options, visible: false, focus: false, skipTaskbar: true } };

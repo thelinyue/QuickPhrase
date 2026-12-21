@@ -662,6 +662,7 @@ fn reorder_categories(
     ids: Vec<String>,
     kind: String,
     parent_id: Option<String>,
+    original: Option<Vec<String>>,
     library_id: Option<String>,
 ) -> Result<()> {
     if kind == "file" {
@@ -671,12 +672,31 @@ fn reorder_categories(
             .unwrap()
             .reorder_categories(&ids, &kind, parent_id.as_deref())?;
     } else {
-        private_commands::active_store(&state, library_id.as_deref())?.reorder_categories(
+        private_commands::active_store(&state, library_id.as_deref())?.reorder_categories_checked(
             &ids,
             &kind,
             parent_id.as_deref(),
+            original.as_deref(),
         )?;
     }
+    changed(&app, &state)
+}
+#[tauri::command]
+fn reorder_phrases(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    root_id: String,
+    group_id: Option<String>,
+    ids: Vec<String>,
+    original: Vec<String>,
+    library_id: Option<String>,
+) -> Result<()> {
+    private_commands::active_store(&state, library_id.as_deref())?.reorder_phrases(
+        &root_id,
+        group_id.as_deref(),
+        &ids,
+        &original,
+    )?;
     changed(&app, &state)
 }
 #[tauri::command]
@@ -938,6 +958,16 @@ fn move_copy_phrase(
         .move_copy(&id, root_id, group_id, copy)?;
     changed(&app, &state)?;
     Ok(id)
+}
+#[tauri::command]
+fn move_phrases(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    request: store::PhraseMove,
+    library_id: Option<String>,
+) -> Result<()> {
+    private_commands::active_store(&state, library_id.as_deref())?.move_phrases(request)?;
+    changed(&app, &state)
 }
 #[tauri::command]
 fn sort_item(
@@ -1223,19 +1253,7 @@ async fn deliver_content_checked(
     let prepared = delivery::await_preparation(
         async {
             let phrase = if kind == "phrase" {
-                Some(if id.starts_with("member:") {
-                    state
-                        .teams
-                        .check_member_delivery(&app, &id, member_epoch, progress)
-                        .await?
-                } else if shanyu_team_model::ContentRef::from_key(&id).is_some() {
-                    state.teams.check_delivery(&app, &id, progress).await?
-                } else {
-                    state
-                        .private_sync
-                        .prepare_delivery(&app, &id, Some(progress))
-                        .await?
-                })
+                Some(prepare_phrase_delivery(&app, &state, &id, member_epoch, progress).await?)
             } else {
                 None
             };
@@ -1537,16 +1555,18 @@ fn cancel_delivery(state: State<AppState>, operation_id: Option<u64>) {
     state.delivery.cancel(operation_id);
 }
 #[tauri::command]
-fn copy_phrase_text(app: tauri::AppHandle, state: State<AppState>, id: String) -> Result<()> {
-    let _guard = state.delivery.acquire()?;
-    let text = if id.starts_with("member:") {
-        state.teams.member_phrase(&id, false)?.text()
-    } else if shanyu_team_model::ContentRef::from_key(&id).is_some() {
-        state.teams.phrase(&id, false)?.text()
+async fn copy_phrase(app: tauri::AppHandle, state: State<'_, AppState>, id: String) -> Result<()> {
+    use delivery_feedback::{Entry, Phase, Progress, Session};
+    let guard = state.delivery.acquire()?;
+    let epoch = state.teams.session_epoch();
+    let sequence = native::clipboard_sequence();
+    let id = if id.starts_with("member:") || shanyu_team_model::ContentRef::from_key(&id).is_some()
+    {
+        id
     } else {
         let store = state.store.lock().unwrap();
         let id = private_local::resolve_key(&store, &id, "phrase")?;
-        store.phrase(&id)?.text()
+        private_local::content_key(&store, "phrase", &id)?
     };
     let owner = app
         .get_webview_window("main")
@@ -1554,7 +1574,97 @@ fn copy_phrase_text(app: tauri::AppHandle, state: State<AppState>, id: String) -
         .hwnd()
         .map_err(|e| e.to_string())?
         .0 as i64;
-    native::copy_text(owner, &text)
+    let temp = app
+        .path()
+        .app_cache_dir()
+        .map_err(|_| "无法确定剪贴板素材目录。")?
+        .join("clipboard");
+    let session = Session(Progress::new(
+        &app,
+        "main",
+        Entry::Main,
+        guard.operation(),
+        Mode::Insert,
+    ));
+    let progress = &session.0;
+    progress.stage(Phase::Authorization, 0, 0);
+    let _ = app.emit("delivery-busy", true);
+    let prepared = delivery::await_preparation(
+        prepare_phrase_delivery(&app, &state, &id, Some(epoch), progress),
+        || check_phrase_copy(&state, epoch, sequence),
+    )
+    .await;
+    let result = match prepared {
+        Ok(phrase) => {
+            progress.stage(Phase::Assets, 0, 0);
+            let handle = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = handle.state::<AppState>();
+                native::copy_phrase(
+                    owner,
+                    &phrase.segments,
+                    &temp,
+                    &state.delivery.cancelled,
+                    || check_phrase_copy(&state, epoch, sequence),
+                    || {
+                        if id.starts_with("member:") {
+                            state.teams.member_phrase(&id, true)?;
+                        } else if shanyu_team_model::ContentRef::from_key(&id).is_some() {
+                            state.teams.phrase(&id, true)?;
+                        } else {
+                            private_local::resolve_key(
+                                &state.store.lock().unwrap(),
+                                &id,
+                                "phrase",
+                            )?;
+                        }
+                        Ok(())
+                    },
+                )
+            })
+            .await
+            .unwrap_or_else(|_| Err("无法准备话术剪贴板，请重试。".into()))
+        }
+        Err(error) => Err(error),
+    };
+    state.teams.end_delivery();
+    result
+}
+
+fn check_phrase_copy(state: &AppState, epoch: u64, sequence: u32) -> Result<()> {
+    if native::clipboard_sequence() != sequence {
+        return Err("检测到新的复制操作，已保留新的剪贴板内容。".into());
+    }
+    if state.teams.session_epoch() != epoch {
+        return Err("账号已切换，请重新选择要复制的话术。".into());
+    }
+    if state.delivery.cancelled.load(Ordering::Acquire) {
+        return Err("话术复制已停止，请重新选择话术后再试。".into());
+    }
+    Ok(())
+}
+
+/// 复制和投递遵守同一套素材权限、话术版本及下载规则，只有投递入口切换目标及发按键。
+async fn prepare_phrase_delivery(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    id: &str,
+    member_epoch: Option<u64>,
+    progress: &delivery_feedback::Progress,
+) -> Result<Phrase> {
+    if id.starts_with("member:") {
+        state
+            .teams
+            .check_member_delivery(app, id, member_epoch, progress)
+            .await
+    } else if shanyu_team_model::ContentRef::from_key(id).is_some() {
+        state.teams.check_delivery(app, id, progress).await
+    } else {
+        state
+            .private_sync
+            .prepare_delivery(app, id, Some(progress))
+            .await
+    }
 }
 #[tauri::command]
 fn save_settings(
@@ -2153,6 +2263,7 @@ pub fn run() {
                 updater::save_update_config,
                 updater::check_update,
                 updater::download_update,
+                updater::open_update_window,
                 updater::cancel_update,
                 updater::install_update,
                 updater::open_update_download_directory,
@@ -2260,6 +2371,7 @@ pub fn run() {
                 delete_category,
                 move_copy_category,
                 reorder_categories,
+                reorder_phrases,
                 delete_item,
                 delete_local_content,
                 get_recycle_bin,
@@ -2274,6 +2386,7 @@ pub fn run() {
                 copy_linked_files,
                 open_linked_file,
                 move_copy_phrase,
+                move_phrases,
                 sort_item,
                 add_files,
                 relink_file,
@@ -2287,7 +2400,7 @@ pub fn run() {
                 pending_delivery_notices,
                 dismiss_delivery_notice,
                 cancel_delivery,
-                copy_phrase_text,
+                copy_phrase,
                 save_settings,
                 settings_commands::patch_settings,
                 transfer::preview_import,

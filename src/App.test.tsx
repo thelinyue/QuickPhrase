@@ -38,6 +38,73 @@ it('主窗口发送话术由原生层直接解析目标', async () => {
   expect(vi.mocked(call).mock.calls.some(([name]) => name === 'get_target')).toBe(false);
 });
 
+it('话术菜单首层保留常用操作，键盘从分类整理返回原入口', async () => {
+  view();
+  fireEvent.contextMenu(document.querySelector('[data-row="A"]')!);
+  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
+    '添加到输入区', '直接发送', '复制话术', '编辑话术', '话术设置', '新建话术', '整理话术', '移入回收站',
+  ]);
+  const organize = screen.getByRole('menuitem', { name: '整理话术' });
+  fireEvent.keyDown(organize, { key: 'ArrowRight' });
+  expect(screen.getByRole('menuitem', { name: '移动到分类…' })).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole('menuitem', { name: '返回，整理话术' }), { key: 'Escape' });
+  expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: '整理话术' }));
+});
+
+it('在一级标签、分组和话术手柄上用键盘原地排序', async () => {
+  const fixtures = { ...library, libraryId: 'personal', phrases: [...library.phrases, phrase('E', 'group')] };
+  render(<MainWindow library={fixtures} refresh={vi.fn(async () => {})} />);
+  fireEvent.keyDown(screen.getByRole('button', { name: '其他' }), { key: 'ArrowLeft', altKey: true });
+  await waitFor(() => expect(call).toHaveBeenCalledWith('reorder_categories', {
+    libraryId: 'personal', kind: 'phrase', parentId: null, ids: ['other', 'common'], original: ['common', 'other'],
+  }));
+  const group = screen.getByRole('button', { name: '拖动分组 分组' });
+  await waitFor(() => expect(document.querySelector('.main-window.dragging-order')).toBeNull());
+  fireEvent.keyDown(group, { key: 'ArrowDown', altKey: true });
+  await waitFor(() => expect(call).toHaveBeenCalledWith('reorder_categories', {
+    libraryId: 'personal', kind: 'phrase', parentId: 'common', ids: ['after', 'group'], original: ['group', 'after'],
+  }));
+  fireEvent.keyDown(screen.getByRole('button', { name: '直接发送 E' }), { key: 'ArrowUp', altKey: true });
+  await waitFor(() => expect(call).toHaveBeenCalledWith('reorder_phrases', {
+    libraryId: 'personal', rootId: 'common', groupId: 'group', ids: ['E', 'B'], original: ['B', 'E'],
+  }));
+  expect(openWindow).not.toHaveBeenCalled();
+});
+
+it('跨分组选中多条后拖到一级分类只提交一次；Esc 取消拖放', async () => {
+  render(<MainWindow library={{ ...library, libraryId: 'personal' }} refresh={vi.fn(async () => {})} />);
+  const grip = (id: string) => screen.getByRole('button', { name: `直接发送 ${id}` });
+  const root = screen.getByRole('button', { name: '其他' });
+  const descriptor = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => root });
+  const pointer = (target: Element | Document, type: string, x = 0, options: MouseEventInit = {}) =>
+    fireEvent(target, new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, ...options }));
+  try {
+    pointer(grip('B'), 'pointerdown');
+    pointer(document, 'pointerup');
+    pointer(grip('A'), 'pointerdown', 0, { ctrlKey: true });
+    pointer(document, 'pointermove', 10);
+    expect(root.dataset.drop).toBe('move');
+    expect(mapping()).toEqual({ ids: [], loading: true });
+    pointer(document, 'pointerup', 10);
+    await waitFor(() => expect(call).toHaveBeenCalledWith('move_phrases', {
+      libraryId: 'personal', request: { sourceRoot: 'common', rootId: 'other', groupId: null, items: [{ id: 'A', groupId: null }, { id: 'B', groupId: 'group' }] },
+    }));
+    await screen.findByText(/已将 2 条话术移到/);
+    expect(document.querySelector('[data-drag-root="common"]')?.classList.contains('active')).toBe(true);
+    pointer(grip('B'), 'pointerdown');
+    pointer(document, 'pointermove', 10);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    pointer(document, 'pointerup', 10);
+    expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'move_phrases')).toHaveLength(1);
+    expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'deliver_content')).toHaveLength(0);
+    expect(mapping()).toEqual({ ids: ['A', 'B', 'C'], loading: false });
+  } finally {
+    if (descriptor) Object.defineProperty(document, 'elementFromPoint', descriptor);
+    else Reflect.deleteProperty(document, 'elementFromPoint');
+  }
+});
+
 it('一键折叠处理混合状态并重建可见序号，再次点击全部展开', async () => {
   view();
   fireEvent.click(screen.getByRole('button', { name: '分组' }));
@@ -245,7 +312,8 @@ describe('新增话术继承右键所在分类', () => {
   });
   it('右键个人话术行与分类标题均带入二级分类', async () => {
     view(); fireEvent.contextMenu(document.querySelector('[data-row="B"]')!);
-    fireEvent.click(screen.getByRole('menuitem', { name: '新增话术' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '新建话术' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '在当前分类新建' }));
     expect(openWindow).toHaveBeenLastCalledWith('editor', '', '', '', 'common', 'group', '');
     fireEvent.contextMenu(document.querySelector('.group-heading')!);
     await waitFor(() => expect(nativeMenu.new).toHaveBeenCalled());
@@ -257,7 +325,11 @@ describe('新增话术继承右键所在分类', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /^售后小组/ }));
     await screen.findByText('售后小组话术');
     for (const target of [document.querySelector('[data-row="team:B-team:shared:1:1"]')!, document.querySelector('.group-heading')!]) {
-      fireEvent.contextMenu(target); fireEvent.click(screen.getByRole('menuitem', { name: '新增话术' }));
+      fireEvent.contextMenu(target);
+      if (target.hasAttribute('data-row')) {
+        fireEvent.click(screen.getByRole('menuitem', { name: '新建话术' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: '在当前分类新建' }));
+      } else fireEvent.click(screen.getByRole('menuitem', { name: '新增话术' }));
       expect(openWindow).toHaveBeenLastCalledWith('editor', '', '', '', 'B-team-root', 'B-team-child', 'B-team');
     }
     fireEvent.click(screen.getByRole('button', { name: '售后小组分组' })); headingPositions([100]);
@@ -295,7 +367,7 @@ it('两个菜单各显示四项，管理页原位返回，Esc 归还焦点', () 
   expect(labels()).toEqual(home);
   const position = screen.getByRole('menu').style.cssText;
   fireEvent.click(screen.getByRole('menuitem', { name: '管理当前分类' }));
-  expect(labels().slice(1)).toEqual(['重命名', '一级分类排序', '复制到…', '移动到…', '复制到共享话术', '导出本分类话术', '移入回收站']);
+  expect(labels().slice(1)).toEqual(['重命名', '复制到…', '移动到…', '复制到共享话术', '导出本分类话术', '移入回收站']);
   expect(screen.getByRole('menu').style.cssText).toBe(position);
   fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
   expect(labels()).toEqual(home);
@@ -466,7 +538,10 @@ async function nextCloud() {
 describe('右键从云文件新建话术话术', () => {
   it.each(['话术行', '分组前空白', '分组后空白', '一级分类'])('%s带入正确分类，选择只打开编辑器不执行保存或投递', async source => {
     cloudFixture(); view();
-    if (source === '话术行') fireEvent.contextMenu(document.querySelector('[data-row="B"]')!);
+    if (source === '话术行') {
+      fireEvent.contextMenu(document.querySelector('[data-row="B"]')!);
+      fireEvent.click(screen.getByRole('menuitem', { name: '新建话术' }));
+    }
     else if (source.includes('空白')) {
       document.querySelectorAll('.group-heading').forEach((el, index) => vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ top: 100 + index * 100 } as DOMRect));
       fireEvent.contextMenu(screen.getByRole('listbox', { name: '话术列表' }), { clientY: source === '分组前空白' ? 80 : 400 });
@@ -485,6 +560,7 @@ describe('右键从云文件新建话术话术', () => {
   it('共享话术文件引用不要求上传权限，仍使用当前共享库及分组', async () => {
     cloudFixture(); view(); fireEvent.click(screen.getByRole('button', { name: '共享话术' })); fireEvent.click(screen.getByRole('menuitem', { name: /^售后小组/ }));
     await screen.findByText('售后小组话术'); fireEvent.contextMenu(document.querySelector('[data-row="team:B-team:shared:1:1"]')!);
+    fireEvent.click(screen.getByRole('menuitem', { name: '新建话术' }));
     fireEvent.click(screen.getByRole('menuitem', { name: '从云文件新建话术' })); await nextCloud();
     await waitFor(() => expect(openWindow).toHaveBeenCalledWith('editor', '', '', 'cloud:7:cloud-file', 'B-team-root', 'B-team-child', 'B-team'));
   });
@@ -495,7 +571,9 @@ describe('右键从云文件新建话术话术', () => {
     fireEvent.contextMenu(list); fireEvent.click(screen.getByRole('menuitem', { name: '从云文件新建话术' })); await nextCloud(); await screen.findByText(/请先完成或关闭当前话术编辑窗口/);
   });
   it.each(['账号', '个人库', '分类'])('选择期间%s变化取消旧目标，不打开编辑器', async change => {
-    const status = cloudFixture(); const rendered = view(); fireEvent.contextMenu(document.querySelector('[data-row="B"]')!); fireEvent.click(screen.getByRole('menuitem', { name: '从云文件新建话术' })); await screen.findByText(cloudFile.name);
+    const status = cloudFixture(); const rendered = view(); fireEvent.contextMenu(document.querySelector('[data-row="B"]')!);
+    fireEvent.click(screen.getByRole('menuitem', { name: '新建话术' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '从云文件新建话术' })); await screen.findByText(cloudFile.name);
     if (change === '账号') { status.sessionEpoch = 8; vi.mocked(useTeams).mockReturnValue({ status: { ...status }, version: 2, loaded: true }); }
     const next = change === '个人库' ? { ...library, libraryId: 'new-library' } : change === '分类' ? { ...library, categories: library.categories.filter(c => c.id !== 'group') } : library;
     rendered.rerender(<MainWindow library={next} refresh={vi.fn(async () => {})} />);
@@ -635,7 +713,7 @@ describe('成员分类混合显示且整类只读', () => {
     expect(mapping()?.ids).toEqual([key]);
     const row=document.querySelector(`[data-row="${key}"]`)!;
     fireEvent.contextMenu(row);
-    for (const name of ['编辑','移动到其他分类','复制到其他分类','删除','复制到共享话术']) expect(screen.queryByRole('menuitem',{name})).toBeNull();
+    for (const name of ['编辑话术','话术设置','新建话术','整理话术','移入回收站']) expect(screen.queryByRole('menuitem',{name})).toBeNull();
     fireEvent.click(screen.getByRole('menuitem',{name:'下载全部素材'}));
     await waitFor(()=>expect(call).toHaveBeenCalledWith('download_member_materials',{ids:[key],attachments:true}));
     fireEvent.doubleClick(row);
@@ -658,7 +736,8 @@ describe('成员分类混合显示且整类只读', () => {
   it('本人移动选择器排除只读分类；右键本人分类不受当前跟随分类影响', async () => {
     setupMember();view();
     fireEvent.contextMenu(document.querySelector('[data-row="A"]')!);
-    fireEvent.click(screen.getByRole('menuitem',{name:'移动到其他分类'}));
+    fireEvent.click(screen.getByRole('menuitem',{name:'整理话术'}));
+    fireEvent.click(screen.getByRole('menuitem',{name:'移动到分类…'}));
     expect(screen.getAllByRole('option').map(c=>c.textContent).some(s=>s?.includes('成员002'))).toBe(false);
     expect(document.querySelector('select[name="root"]')?.querySelector('option[value^="member-category:"]')).toBeNull();
     fireEvent.click(screen.getByRole('button',{name:'取消'}));
@@ -682,10 +761,10 @@ it('共享A界面全局搜索同ID的个人与共享B结果，编辑按结果来
   await screen.findByRole('button', { name: '直接发送 共享B结果' }); await screen.findByRole('button', { name: '直接发送 个人同ID结果' });
   expect(mapping()?.ids).toEqual(['private:personal:phrase:shared:2', 'team:B-team:shared:1:1']);
   const rows = document.querySelectorAll('#search-results [data-row]'); expect(rows).toHaveLength(2); expect(rows[0].getAttribute('data-row')).not.toBe(rows[1].getAttribute('data-row'));
-  fireEvent.contextMenu(rows[1]); const sharedEdit = await screen.findByRole('menuitem', { name: '编辑' }); await act(async () => { fireEvent.click(sharedEdit); });
+  fireEvent.contextMenu(rows[1]); const sharedEdit = await screen.findByRole('menuitem', { name: '编辑话术' }); await act(async () => { fireEvent.click(sharedEdit); });
   expect(openWindow).toHaveBeenLastCalledWith('editor', shared.id, '', '', '', '', 'B-team');
   fireEvent.focus(screen.getByRole('textbox', { name: '搜索话术、文件' }));
-  fireEvent.contextMenu(document.querySelectorAll('#search-results [data-row]')[0]); const privateEdit = await screen.findByRole('menuitem', { name: '编辑' }); await act(async () => { fireEvent.click(privateEdit); });
+  fireEvent.contextMenu(document.querySelectorAll('#search-results [data-row]')[0]); const privateEdit = await screen.findByRole('menuitem', { name: '编辑话术' }); await act(async () => { fireEvent.click(privateEdit); });
   expect(openWindow).toHaveBeenLastCalledWith('editor', personal.id);
   fireEvent.keyDown(screen.getByRole('textbox', { name: '搜索话术、文件' }), { key: 'Escape' });
   await screen.findByText('售前小组话术'); expect(screen.queryByText('共享B结果')).toBeNull();

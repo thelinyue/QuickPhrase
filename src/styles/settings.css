@@ -193,7 +193,6 @@
 .update-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: min(240px, 38vh); overflow-y: auto; line-height: 1.6; }
 .update-notes p, .update-notes ul { margin: 4px 0 8px; }
 .update-notes ul { padding-inline-start: 1.35em; }
-.update-settings progress { width: 100%; }
 .settings-sidebar nav button:hover:not(:disabled) { background: var(--theme-hover); }
 .settings-section + .settings-section { margin-top: var(--space-4); }
 .settings-section-title { display: flex; align-items: center; margin: 0 0 8px; color: var(--theme-title); font-size: var(--font-group); font-weight: 600; }

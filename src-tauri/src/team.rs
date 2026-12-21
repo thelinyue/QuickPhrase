@@ -30,6 +30,7 @@ mod mcp;
 pub use mcp::McpWrite;
 #[path = "member_client.rs"]
 pub mod member;
+pub(crate) use company::safe_filename;
 pub use company::{CompanyEntry, CompanySelection, CompanyTransfer, CompanyUpload, CompanyView};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

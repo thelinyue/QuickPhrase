@@ -103,6 +103,8 @@ pub(crate) struct DeliveryButtons {
     width: i32,
     height: i32,
     rects: Vec<[i32; 4]>,
+    #[serde(default, rename = "dragIndices")]
+    drag_indices: Vec<usize>,
 }
 impl DeliveryButtons {
     fn hit(&self, width: i32, height: i32, x: i32, y: i32) -> Option<usize> {
@@ -651,10 +653,11 @@ impl NativeState {
 #[cfg(windows)]
 #[path = "native/clipboard.rs"]
 mod clipboard;
+pub(crate) use clipboard::{clipboard_sequence, copy_phrase};
 #[path = "native/delivery_click.rs"]
 pub(crate) mod delivery_click;
 #[cfg(windows)]
-pub use clipboard::{copy_files, copy_text, copy_text_exact, WindowsDriver};
+pub use clipboard::{copy_files, copy_text_exact, WindowsDriver};
 pub(crate) use platform::observes_focus_changes;
 #[cfg(windows)]
 pub use platform::{consume_delivery_key, file_icon, install_webview_shortcuts, open_file};
@@ -1243,6 +1246,9 @@ mod platform {
     }
 
     unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if code >= 0 && w.0 as u32 == WM_MOUSEMOVE {
+            delivery_click::moved((*(l.0 as *const MSLLHOOKSTRUCT)).pt);
+        }
         if code >= 0
             && w.0 as u32 == WM_LBUTTONUP
             && HOOK_STATE
@@ -2652,6 +2658,7 @@ mod tests {
             width: 400,
             height: 300,
             rects: vec![[10, 15, 32, 41]],
+            drag_indices: vec![],
         };
         assert_eq!(buttons.hit(400, 300, 10, 15), Some(0));
         assert_eq!(buttons.hit(400, 300, 32, 15), None);

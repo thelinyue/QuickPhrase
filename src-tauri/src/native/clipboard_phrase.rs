@@ -1,0 +1,364 @@
+use super::*;
+use base64::{display::Base64Display, engine::general_purpose::STANDARD};
+use std::{fmt::Write, fs, io::Read, path::PathBuf};
+use tempfile::TempDir;
+
+const STAGING_PREFIX: &str = "phrase-copy-";
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn clipboard_html(fragment: &str) -> Vec<u8> {
+    const HEAD: &str = "<html><body><!--StartFragment-->";
+    const TAIL: &str = "<!--EndFragment--></body></html>";
+    let header = |html: usize, end: usize, start_fragment: usize, end_fragment: usize| {
+        format!(
+            "Version:1.0\r\nStartHTML:{html:010}\r\nEndHTML:{end:010}\r\nStartFragment:{start_fragment:010}\r\nEndFragment:{end_fragment:010}\r\n"
+        )
+    };
+    let start = header(0, 0, 0, 0).len();
+    let start_fragment = start + HEAD.len();
+    let end_fragment = start_fragment + fragment.len();
+    let end = end_fragment + TAIL.len();
+    let mut result = header(start, end, start_fragment, end_fragment);
+    result.push_str(HEAD);
+    result.push_str(fragment);
+    result.push_str(TAIL);
+    result.push('\0');
+    result.into_bytes()
+}
+
+/// CF_HDROP 由接收程序稍后读取。缓存路径名与原名不一致时，物化一份原名副本；
+/// 同名素材放在不同子目录，发送缓存及用户原件无需改名。
+fn named_file(
+    source: &Path,
+    name: &str,
+    staging: &mut Option<TempDir>,
+    temp_root: &Path,
+    index: usize,
+) -> Result<PathBuf> {
+    if source.file_name().is_some_and(|old| old == name) {
+        return Ok(source.to_owned());
+    }
+    let staging = match staging {
+        Some(dir) => dir,
+        slot @ None => {
+            fs::create_dir_all(temp_root).map_err(|_| "无法创建剪贴板素材目录。")?;
+            slot.insert(
+                tempfile::Builder::new()
+                    .prefix(STAGING_PREFIX)
+                    .tempdir_in(temp_root)
+                    .map_err(|_| "无法创建剪贴板素材目录。")?,
+            )
+        }
+    };
+    let folder = staging.path().join(index.to_string());
+    fs::create_dir(&folder).map_err(|_| "无法创建剪贴板素材目录。")?;
+    let target = folder.join(name);
+    fs::copy(source, &target).map_err(|_| "无法准备剪贴板素材，请检查可用空间和文件权限。")?;
+    Ok(target)
+}
+
+fn clean_old_copies(root: &Path, keep: Option<&Path>) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    // 只在剪贴板已成功替换后清理本应用的旧副本，给已开始的文件粘贴留出读取时间。
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if keep == Some(path.as_path())
+            || !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(STAGING_PREFIX)
+            || !entry.file_type().is_ok_and(|ty| ty.is_dir())
+        {
+            continue;
+        }
+        let age = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|time| time.elapsed().ok());
+        if age.is_some_and(|age| age > Duration::from_secs(86_400)) {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
+fn prepare_formats(
+    segments: &[Segment],
+    temp_root: &Path,
+    cancelled: &AtomicBool,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<(Formats, Option<TempDir>)> {
+    let mut formats = Formats::new();
+    let mut files = Vec::new();
+    let mut staging = None;
+    let blocks = segments.iter().flat_map(|segment| &segment.blocks);
+    let images = blocks
+        .clone()
+        .filter(|block| matches!(block, Block::Image { .. }))
+        .count();
+    let attachments = blocks
+        .clone()
+        .any(|block| matches!(block, Block::File { .. }));
+    let has_text = blocks
+        .clone()
+        .any(|block| matches!(block, Block::Text { text } if !text.is_empty()));
+    let single_image = images == 1 && !attachments && !has_text;
+    let mut html = String::new();
+    let mut remaining = IMAGE_BUDGET;
+    let mut plain_segments = Vec::with_capacity(segments.len());
+
+    for segment in segments {
+        let mut text_segment = String::new();
+        if images > 0 {
+            html.push_str("<div>");
+        }
+        for block in &segment.blocks {
+            check()?;
+            match block {
+                Block::Text { text } => {
+                    if text.contains('\0') {
+                        return Err("话术含无法复制的空字符。".into());
+                    }
+                    text_segment.push_str(text);
+                    if images > 0 {
+                        html.push_str(
+                            &escape_html(text)
+                                .replace("\r\n", "\n")
+                                .replace('\n', "<br>"),
+                        );
+                    }
+                }
+                Block::Image { path, name } => {
+                    let mut bytes = Vec::new();
+                    WindowsDriver::readable_file(path)?
+                        .take(remaining as u64 + 1)
+                        .read_to_end(&mut bytes)
+                        .map_err(|_| "无法读取图片。")?;
+                    remaining = remaining
+                        .checked_sub(bytes.len())
+                        .ok_or("剪贴板图片超过 128 MiB，请压缩后再复制。")?;
+                    let format =
+                        image::guess_format(&bytes).map_err(|_| "无法识别话术图片的格式。")?;
+                    let name = crate::team::safe_filename(name);
+                    let ext = Path::new(&name)
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .unwrap_or("");
+                    let name = if format
+                        .extensions_str()
+                        .iter()
+                        .any(|value| value.eq_ignore_ascii_case(ext))
+                    {
+                        name
+                    } else {
+                        let stem = Path::new(&name)
+                            .file_stem()
+                            .and_then(|stem| stem.to_str())
+                            .unwrap_or("图片");
+                        format!(
+                            "{stem}.{}",
+                            format.extensions_str().first().unwrap_or(&"png")
+                        )
+                    };
+                    let _ = write!(
+                        html,
+                        "<img alt=\"{}\" src=\"data:{};base64,{}\">",
+                        escape_html(&name),
+                        format.to_mime_type(),
+                        Base64Display::new(&bytes, &STANDARD)
+                    );
+                    if single_image {
+                        let mut bitmap_budget = IMAGE_BUDGET;
+                        formats.extend(WindowsDriver::image_formats(
+                            path,
+                            &mut bitmap_budget,
+                            cancelled,
+                        )?);
+                    }
+                    check()?;
+                    let file =
+                        named_file(Path::new(path), &name, &mut staging, temp_root, files.len())?;
+                    files.push(crate::model::external_path(&file));
+                }
+                Block::File { path, name } => {
+                    WindowsDriver::readable_file(path)?;
+                    if images > 0 {
+                        let _ = write!(html, "<span>[附件：{}]</span>", escape_html(name));
+                    }
+                    let name = crate::team::safe_filename(name);
+                    let file =
+                        named_file(Path::new(path), &name, &mut staging, temp_root, files.len())?;
+                    files.push(crate::model::external_path(&file));
+                }
+            }
+        }
+        if images > 0 {
+            if segment.blocks.is_empty() {
+                html.push_str("<br>");
+            }
+            html.push_str("</div>");
+        }
+        plain_segments.push(text_segment);
+    }
+    if images > 0 {
+        let format = unsafe { RegisterClipboardFormatW(windows::core::w!("HTML Format")) };
+        if format == 0 {
+            return Err("无法注册图文剪贴板格式。".into());
+        }
+        formats.push((format, clipboard_html(&html)));
+    }
+    if !files.is_empty() {
+        formats.push((
+            15,
+            file_bytes(&files).map_err(|_| "话术素材已失效，请检查后重新复制。")?,
+        ));
+    }
+    if has_text {
+        formats.push((13, text_bytes(&plain_segments.join("\n"))));
+    }
+    if formats.is_empty() {
+        return Err("这条话术没有可复制的内容。".into());
+    }
+    Ok((formats, staging))
+}
+
+pub(crate) fn copy_phrase(
+    owner: i64,
+    segments: &[Segment],
+    temp_root: &Path,
+    cancelled: &AtomicBool,
+    mut check: impl FnMut() -> Result<()>,
+    validate_phrase: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let (formats, staging) = prepare_formats(segments, temp_root, cancelled, &mut check)?;
+    // 打开剪贴板之前完成全部格式与内存准备；等待系统锁时继续核对用户是否另行复制。
+    let payload = formats
+        .into_iter()
+        .map(|(format, bytes)| Ok((format, ClipboardMemory::new(&bytes)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let lock = ClipboardLock::open_for_delivery(hwnd(owner), &mut check, || {})?;
+    validate_phrase()?;
+    check()?;
+    unsafe {
+        EmptyClipboard().map_err(error)?;
+    }
+    for (format, data) in payload {
+        if let Err(error) = data.publish(format) {
+            unsafe {
+                let _ = EmptyClipboard();
+            }
+            return Err(format!("写入话术剪贴板失败，请重试。{error}"));
+        }
+    }
+    drop(lock);
+    let keep = staging.map(TempDir::keep);
+    clean_old_copies(temp_root, keep.as_deref());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clipboard_html_offsets_count_utf8_bytes() {
+        let fragment = format!("<div>{}</div>", escape_html("中文 <&>\""));
+        let bytes = clipboard_html(&fragment);
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let offset = |key| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(key))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+        };
+        assert_eq!(
+            &text[offset("StartFragment:")..offset("EndFragment:")],
+            "<div>中文 &lt;&amp;&gt;&quot;</div>"
+        );
+        assert!(text[offset("StartHTML:")..offset("EndHTML:")].ends_with("</body></html>"));
+        assert_eq!(bytes[offset("EndHTML:")], 0);
+    }
+
+    #[test]
+    fn mixed_phrase_prepares_text_images_and_actual_attachments_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let image_path = dir.path().join("cache.png");
+        image::RgbaImage::new(2, 2).save(&image_path).unwrap();
+        let file = dir.path().join("cache.txt");
+        fs::write(&file, "资料正文").unwrap();
+        let segments = [
+            Segment {
+                blocks: vec![
+                    Block::Text {
+                        text: "之前\n第二行".into(),
+                    },
+                    Block::Image {
+                        path: crate::model::external_path(&image_path),
+                        name: "图一.png".into(),
+                    },
+                    Block::File {
+                        path: crate::model::external_path(&file),
+                        name: "资料.txt".into(),
+                    },
+                    Block::Image {
+                        path: crate::model::external_path(&image_path),
+                        name: "图二.jpg".into(),
+                    },
+                ],
+            },
+            Segment {
+                blocks: vec![Block::Text {
+                    text: "之后".into(),
+                }],
+            },
+        ];
+        let (formats, staged) =
+            prepare_formats(&segments, dir.path(), &AtomicBool::new(false), || Ok(())).unwrap();
+        let root = staged.unwrap();
+        let paths =
+            [("0", "图一.png"), ("1", "资料.txt"), ("2", "图二.png")].map(|(folder, file)| {
+                crate::model::external_path(&root.path().join(folder).join(file))
+            });
+        assert_eq!(formats[1], (15, file_bytes(&paths).unwrap()));
+        assert_eq!(formats[2], (13, text_bytes("之前\n第二行\n之后")));
+        let html = std::str::from_utf8(&formats[0].1).unwrap();
+        let offsets = ["之前<br>第二行", "图一.png", "资料.txt", "图二.png", "之后"]
+            .map(|text| html.find(text).unwrap());
+        assert!(offsets.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(html.matches("data:image/png;base64,").count(), 2);
+        assert_eq!(fs::read_to_string(&paths[1]).unwrap(), "资料正文");
+    }
+
+    #[test]
+    fn single_image_has_a_native_bitmap_and_missing_attachment_rejects_the_whole_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("图.png");
+        image::RgbaImage::new(2, 2).save(&path).unwrap();
+        let mut segments = [Segment {
+            blocks: vec![Block::Image {
+                path: crate::model::external_path(&path),
+                name: "图.png".into(),
+            }],
+        }];
+        let (formats, staged) =
+            prepare_formats(&segments, dir.path(), &AtomicBool::new(false), || Ok(())).unwrap();
+        assert_eq!(formats[0].0, 17); // CF_DIBV5
+        assert_eq!(formats[1].0, 8); // CF_DIB
+        assert!(staged.is_none());
+        segments[0].blocks.push(Block::File {
+            path: crate::model::external_path(&dir.path().join("失效.txt")),
+            name: "失效.txt".into(),
+        });
+        assert!(
+            prepare_formats(&segments, dir.path(), &AtomicBool::new(false), || Ok(())).is_err()
+        );
+    }
+}

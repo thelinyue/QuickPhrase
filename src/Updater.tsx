@@ -1,19 +1,19 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getVersion } from '@tauri-apps/api/app';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { call, openWindow } from './api';
-import { Button, DialogHeader } from './ui';
-import { useModalClose } from './close';
+import { call, closeWindow, openWindow } from './api';
+import { Button, Titlebar } from './ui';
+import { useEditorEscape } from './close';
 import { SettingInput, useSettingsCommit, useSettingsPreparation } from './settingsAutosave';
 
 export interface UpdateConfig { automatic: boolean; route: 'default' | 'backup' | 'custom' | 'direct'; customProxy: string; storeUrl?: string }
 export interface UpdateStatus {
   manualInstallAvailable?: boolean; startupRelease?: boolean; checkSource?: string; checkError?: string;
-  config: UpdateConfig; phase: 'idle' | 'checking' | 'available' | 'current' | 'downloading' | 'ready' | 'installing' | 'error';
+  config: UpdateConfig; phase: 'idle' | 'checking' | 'available' | 'current' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error';
   release: { version: string; notes: string } | null; downloaded: number; total: number | null; message: string; lastCheck: number; revision: number;
 }
+const activePhases = ['checking', 'downloading', 'verifying', 'installing'];
 /** 先订阅后读取快照；后端序号防止迟到的查询覆盖下载进度。监听器随窗口销毁清理。 */
 function useUpdateStatus() {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
@@ -60,7 +60,7 @@ function UpdateNotes({ notes }: { notes: string }) {
   </div>;
 }
 
-/** 配置自动保存，检查、下载和安装仍由用户明确触发；未填完的自定义线路只保留草稿。 */
+/** 配置自动保存；手动检查先提交配置，发现新版后交给独立窗口。 */
 export function UpdateSettings({ children }: { children?: React.ReactNode }) {
   const { status, accept, error, setError } = useUpdateStatus();
   const [draft, setDraft] = useState<UpdateConfig | null>(null);
@@ -113,7 +113,7 @@ export function UpdateSettings({ children }: { children?: React.ReactNode }) {
     return ok;
   }
   useSettingsCommit(flushConfig, true);
-  const busy = pending || ['checking', 'downloading', 'installing'].includes(status?.phase || '');
+  const busy = pending || activePhases.includes(status?.phase || '');
   async function run(action: () => Promise<void>) {
     if (submitting.current) return; submitting.current = true; setPending(true); setError('');
     try { await action(); } catch (e) { setError(String(e)); } finally { submitting.current = false; setPending(false); }
@@ -121,32 +121,29 @@ export function UpdateSettings({ children }: { children?: React.ReactNode }) {
   const check = () => run(async () => {
     if (!config) return;
     if (!await prepare() || !await flushConfig()) return;
-    accept(await call<UpdateStatus>('check_update'));
+    const next = await call<UpdateStatus>('check_update');
+    accept(next);
+    if (next.release && ['available', 'ready'].includes(next.phase)) await openWindow('update');
   });
   const phase = status?.phase;
-  const update = () => run(async () => { accept(await call<UpdateStatus>('download_update')); });
+  const checking = phase === 'checking';
   return <><section className="setting-block update-settings" aria-label="软件更新">
     <div className="settings-section-heading">
-      <h2 className="settings-heading">{status?.release ? `新版 v${status.release.version}` : '软件更新'}</h2>
+      <h2 className="settings-heading">软件更新</h2>
       <div className="setting-buttons">
-        {phase === 'ready' && <Button variant="primary" disabled={busy || !!draft} onClick={() => void update()}>立即更新</Button>}
-        {phase === 'downloading' && <Button disabled={pending} onClick={() => void run(() => call('cancel_update'))}>取消下载</Button>}
-        {status?.release && (phase === 'available' || phase === 'error') && <Button variant="primary" disabled={busy || !!draft} onClick={() => void update()}>{phase === 'error' ? '重试更新' : '立即更新'}</Button>}
-        {status && phase !== 'downloading' && phase !== 'installing' && <Button disabled={busy} onClick={() => void check()}>{phase === 'checking' ? '检查中…' : phase === 'error' && !status.release ? '重试检查' : '检查更新'}</Button>}
+        {status?.release && <Button disabled={!!draft || pending} onClick={() => void run(() => openWindow('update'))}>查看更新</Button>}
+        {status && <Button disabled={busy} onClick={() => void check()}>{checking ? '检查中…' : phase === 'error' && !status.release ? '重试检查' : '检查更新'}</Button>}
       </div>
     </div>
     {!status && !error && <p>正在读取更新状态…</p>}
-    {status?.phase === 'downloading' && <><progress aria-label="更新下载进度" value={status.total ? status.downloaded : undefined} max={status.total || undefined} /><p>{(status.downloaded / 1024 / 1024).toFixed(1)} MB{status.total ? ` / ${(status.total / 1024 / 1024).toFixed(1)} MB` : ''}</p></>}
-    {status?.message && <p role="status">{status.message}</p>}
+    {status?.message && !status.release && <p role="status">{status.message}</p>}
     {!!status?.lastCheck && <p className="settings-hint">上次检查 {new Date(status.lastCheck * 1000).toLocaleString('zh-CN')}{status.checkSource && ` · ${status.checkSource}`}</p>}
     {status?.checkError && status.checkError !== status.message && <p role="status">{status.checkError}</p>}
     {(phase === 'error' || status?.checkError || error) && config && <Button variant="text" onClick={() => {
       setShowConfig(true);
       document.getElementById('update-preferences')?.scrollIntoView?.({ block: 'nearest' });
     }}>打开更新设置</Button>}
-    {status?.manualInstallAvailable && <Button disabled={busy} onClick={() => void run(() => call('open_update_download_directory'))}>打开下载目录</Button>}
     {error && <p role="alert" className="validation-error">{error}</p>}
-    {status?.release?.notes && <UpdateNotes notes={status.release.notes} />}
   </section>
   {children}
   {config && <section id="update-preferences" className="setting-block">
@@ -168,12 +165,23 @@ export function UpdateSettings({ children }: { children?: React.ReactNode }) {
   </>;
 }
 
-function StartupUpdateDialog({ status, current, close, accept }: { status: UpdateStatus; current: string; close: () => void; accept: (next: UpdateStatus) => void }) {
-  const titleId = useId();
+function useCurrentVersion() {
+  const [current, setCurrent] = useState('读取中…');
+  useEffect(() => {
+    let disposed = false;
+    void getVersion().then(version => { if (!disposed) setCurrent(`v${version}`); }).catch(() => { if (!disposed) setCurrent('读取失败'); });
+    return () => { disposed = true; };
+  }, []);
+  return current;
+}
+
+export function UpdateWindow() {
+  const { status, accept, error, setError } = useUpdateStatus();
+  const current = useCurrentVersion();
   const [pending, setPending] = useState(false);
   const submitting = useRef(false);
-  const [error, setError] = useState('');
-  const modal = useModalClose({ close, busy: () => submitting.current });
+  const dismiss = async () => { try { await closeWindow(); } catch (e) { setError(String(e)); } };
+  useEditorEscape(dismiss);
   const run = async (action: () => Promise<void>) => {
     if (submitting.current) return;
     submitting.current = true;
@@ -183,29 +191,44 @@ function StartupUpdateDialog({ status, current, close, accept }: { status: Updat
     catch (failure) { setError(String(failure)); }
     finally { submitting.current = false; setPending(false); }
   };
-  return createPortal(<dialog ref={modal.ref} className="small-dialog startup-update-dialog" aria-labelledby={titleId} onCancel={modal.onCancel} onKeyDown={modal.onKeyDown}>
-    <DialogHeader title="发现新版本" id={titleId} busy={pending} close={() => void modal.requestClose()} />
-    <p>当前版本 {current} · 新版 v{status.release?.version}</p>
-    {status.release?.notes && <UpdateNotes notes={status.release.notes} />}
-    {status.phase === 'ready' && status.message && <p role="status">{status.message}</p>}
-    <p className="settings-hint">安装完成后自动重开闪语。</p>
-    {(error || modal.error) && <p className="validation-error" role="alert">{error || modal.error}</p>}
-    <div className="dialog-actions">
-      <Button disabled={pending} onClick={() => void modal.requestClose()}>稍后</Button>
-      <Button variant="primary" busy={pending} onClick={() => void run(async () => {
-        accept(await call<UpdateStatus>('download_update'));
-        close();
-      })}>立即更新</Button>
-    </div>
-  </dialog>, document.body);
+  const { release, phase, message, downloaded = 0, total } = status ?? {};
+  const downloading = phase === 'downloading';
+  const busy = activePhases.includes(phase || '');
+  const percent = total ? Math.min(100, Math.floor(downloaded * 100 / total)) : null;
+  const megabytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  const manual = !busy && status?.manualInstallAvailable;
+  const failed = phase === 'error' || manual;
+  const action = manual ? '重试安装' : phase === 'error' ? '重新下载' : '立即更新';
+  return <section className="client-window updater-window"><Titlebar title="闪语更新" />
+    <main className="updater-body">
+      <header><h1>{release ? `闪语 v${release.version}` : '软件更新'}</h1><p>当前版本 {current}</p></header>
+      {release?.notes && <UpdateNotes notes={release.notes} />}
+      {!status && !error && <p role="status">正在读取更新状态…</p>}
+    </main>
+    <footer className="updater-footer">
+      {downloading && <div className="updater-progress">
+        <div><span>正在下载</span><span>{megabytes(downloaded)}{total ? ` / ${megabytes(total)} · ${percent}%` : ''}</span></div>
+        <progress aria-label="更新下载进度" value={total ? downloaded : undefined} max={total || undefined} />
+      </div>}
+      {!downloading && message && <p className={failed ? 'validation-error' : ''} role={failed ? 'alert' : 'status'}>{message}</p>}
+      {error && <p className="validation-error" role="alert">{error}</p>}
+      <div className="updater-actions">
+        <Button onClick={() => void dismiss()}>{downloading ? '后台下载' : busy || !release ? '关闭' : '稍后'}</Button>
+        {manual && <Button disabled={busy || pending} onClick={() => void run(() => call('open_update_download_directory'))}>打开下载目录</Button>}
+        {downloading && <Button disabled={pending} onClick={() => void run(() => call('cancel_update'))}>取消下载</Button>}
+        {release && !busy && <Button variant="primary" busy={pending} onClick={() => void run(async () => {
+          accept(await call<UpdateStatus>('download_update'));
+        })}>{action}</Button>}
+      </div>
+    </footer>
+  </section>;
 }
 
 /** 主窗口共享版本快照。启动提示只消费一次，底栏角标提供后续查看入口。 */
 export function UpdateBadge({ allowStartupPrompt = false }: { allowStartupPrompt?: boolean }) {
-  const { status, accept } = useUpdateStatus();
-  const [current, setCurrent] = useState('读取中…');
+  const { status } = useUpdateStatus();
+  const current = useCurrentVersion();
   const [error, setError] = useState('');
-  const [prompt, setPrompt] = useState(false);
   const prompted = useRef(false);
   const canPrompt = allowStartupPrompt && status?.startupRelease && ['available', 'ready'].includes(status.phase) && !!status.release;
   useEffect(() => {
@@ -220,10 +243,11 @@ export function UpdateBadge({ allowStartupPrompt = false }: { allowStartupPrompt
       // WebView2 可在窗口隐藏时仍报告文档有焦点，启动提示以原生窗口状态为准。
       void Promise.all([main.isVisible(), main.isFocused(), call<{ pending: boolean }>('get_usage_guide_state')]).then(([visible, focused, guide]) => {
         if (disposed || prompted.current || !visible || !focused || guide.pending || document.querySelector('dialog[open]')) return;
-        prompted.current = true;
-        observer.disconnect();
-        setPrompt(true);
-      }).catch(() => {}).finally(() => { checking = false; });
+        return openWindow('update').then(() => {
+          prompted.current = true;
+          observer.disconnect();
+        });
+      }).catch(e => { if (!disposed) setError(String(e)); }).finally(() => { checking = false; });
     };
     // 同窗弹窗关闭后可能不会产生原生焦点事件，提示只能在页面空闲时补弹。
     const observer = new MutationObserver(records => {
@@ -246,15 +270,7 @@ export function UpdateBadge({ allowStartupPrompt = false }: { allowStartupPrompt
       document.removeEventListener('visibilitychange', show);
     };
   }, [canPrompt]);
-  useEffect(() => {
-    let disposed = false;
-    void getVersion().then(version => { if (!disposed) setCurrent(`v${version}`); }).catch(() => { if (!disposed) setCurrent('读取失败'); });
-    return () => { disposed = true; };
-  }, []);
   if (!status?.release) return <span className="brand-name">闪语</span>;
   const hint = `当前版本 ${current}\n最新版本 v${status.release.version}\n点击查看并升级`;
-  return <>
-    <span className="brand-update" role="status"><Button variant="ghost" className="brand-name brand-update-button" title={error || hint} aria-label={error || hint} onClick={() => { setError(''); void openWindow('settings', '', '', '关于').catch(e => setError(String(e))); }}>闪语<span className="brand-update-badge" aria-hidden="true">新</span></Button></span>
-    {prompt && canPrompt && <StartupUpdateDialog status={status} current={current} accept={accept} close={() => setPrompt(false)} />}
-  </>;
+  return <span className="brand-update" role="status"><Button variant="ghost" className="brand-name brand-update-button" title={error || hint} aria-label={hint} onClick={() => { setError(''); void openWindow('update').then(() => { prompted.current = true; }).catch(e => setError(String(e))); }}>闪语<span className="brand-update-badge" aria-hidden="true">新</span></Button></span>;
 }

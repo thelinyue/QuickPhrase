@@ -633,9 +633,9 @@ try {
   await test('剪贴板持续占用显示打开程序，而非内容所有者', async () => {
     const target = await prepare('原草稿');
     // 先由客户端成为内容所有者，再由宿主打开剪贴板；不能把所有者误报为占用者。
-    await invoke('copy_phrase_text', { id: b });
+    await invoke('copy_phrase', { id: b });
     assert.equal((await native([])).clipboardOwnerPid, app.pid);
-    await control('hold', { milliseconds: 4500 });
+    await control('hold', { milliseconds: 8000 });
     const start = Date.now();
     const report = await deliver(b, 'insert', target);
     const elapsed = Date.now() - start;
@@ -646,7 +646,7 @@ try {
     assert.match(report.error, /系统错误码：0x[0-9A-F]{8}/);
     assert.equal((await receipt()).events.filter(e => e.kind === 'paste-text' || e.kind === 'send').length, 0);
     assert.equal((await receipt()).draft, '原草稿');
-    await assert.rejects(invoke('copy_phrase_text', { id: b }), /剪贴板正在被其他程序占用，请稍后重试/);
+    await assert.rejects(invoke('copy_phrase', { id: b }), /占用剪贴板.*系统错误码/);
     await poll(async () => (await receipt()).events.some(e => e.kind === 'clipboard-released'), '释放剪贴板', 150);
   });
   await test('等待剪贴板期间取消、输入、焦点变化和新复制均停止投递', async () => {

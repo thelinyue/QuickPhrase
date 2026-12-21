@@ -24,6 +24,13 @@ use windows::{
     },
 };
 
+#[path = "clipboard_phrase.rs"]
+mod phrase_copy;
+pub(crate) use phrase_copy::copy_phrase;
+pub(crate) fn clipboard_sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
 fn error(e: impl std::fmt::Display) -> String {
     format!("Windows输入操作失败：{e}")
 }
@@ -136,22 +143,38 @@ fn format_clipboard_open_error(
     format!("{message}（系统错误码：0x{:08X}）", error.code().0 as u32)
 }
 
-fn put(format: u32, bytes: &[u8]) -> Result<()> {
-    unsafe {
-        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(error)?;
-        let ptr = GlobalLock(memory);
-        if ptr.is_null() {
-            let _ = GlobalFree(Some(memory));
-            return Err("剪贴板内存无法锁定。".into());
+struct ClipboardMemory(HGLOBAL);
+impl ClipboardMemory {
+    fn new(bytes: &[u8]) -> Result<Self> {
+        unsafe {
+            let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(error)?;
+            let memory = Self(memory);
+            let ptr = GlobalLock(memory.0);
+            if ptr.is_null() {
+                return Err("剪贴板内存无法锁定。".into());
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+            let _ = GlobalUnlock(memory.0);
+            Ok(memory)
         }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
-        let _ = GlobalUnlock(memory);
-        if let Err(e) = SetClipboardData(format, Some(HANDLE(memory.0))) {
-            let _ = GlobalFree(Some(memory));
-            return Err(error(e));
-        }
+    }
+    fn publish(self, format: u32) -> Result<()> {
+        let memory = self.0;
+        unsafe { SetClipboardData(format, Some(HANDLE(memory.0))) }.map_err(error)?;
+        std::mem::forget(self); // Windows 接管成功写入的块。
         Ok(())
     }
+}
+impl Drop for ClipboardMemory {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = GlobalFree(Some(self.0));
+        }
+    }
+}
+
+fn put(format: u32, bytes: &[u8]) -> Result<()> {
+    ClipboardMemory::new(bytes)?.publish(format)
 }
 fn text_bytes(text: &str) -> Vec<u8> {
     wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"))
@@ -159,14 +182,6 @@ fn text_bytes(text: &str) -> Vec<u8> {
         .flat_map(u16::to_le_bytes)
         .collect()
 }
-pub fn copy_text(owner: i64, text: &str) -> Result<()> {
-    let _lock = ClipboardLock::open(hwnd(owner))?;
-    unsafe {
-        EmptyClipboard().map_err(error)?;
-    }
-    put(13, &text_bytes(text))
-}
-
 fn exact_text_bytes(text: &str) -> Result<Vec<u8>> {
     if text.contains('\0') {
         return Err("命令正文包含空字符，不能原样复制，请联系维护者修正。".into());

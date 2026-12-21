@@ -217,10 +217,11 @@ try {
     await invoke('save_settings', { settings });
   });
   await check('主窗口最大化限制不影响独立排序窗口的最大化和还原', async () => {
-    await invoke('save_category', { category: { id: '', name: '最大化验收', kind: 'phrase', parentId: null, position: 1, background: '' } });
-    await page.getByRole('button', { name: '一级分类菜单', exact: true }).click();
-    await page.getByRole('menuitem', { name: '管理当前分类', exact: true }).click();
-    await page.getByRole('menuitem', { name: '一级分类排序', exact: true }).click();
+    await invoke('save_category', { category: { id: '', name: '最大化验收', kind: 'file', parentId: null, position: 1, background: '' } });
+    await invoke('save_category', { category: { id: '', name: '排序验收', kind: 'file', parentId: null, position: 2, background: '' } });
+    await page.getByRole('button', { name: '文件', exact: true }).click();
+    await page.getByRole('button', { name: '最大化验收', exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '快速排序', exact: true }).click();
     const sort = await poll(() => context.pages().find(p => p.url().includes('#category-sort')), '独立排序窗口');
     await sort.locator('.common-sort').waitFor();
     assert.equal(await invoke('plugin:window|is_maximizable', {}, sort), true);
@@ -229,6 +230,7 @@ try {
     await sort.screenshot({ path: path.join(evidence, 'sort-maximized.png') });
     await maximize.click(); await poll(async () => !await invoke('plugin:window|is_maximized', {}, sort), '独立排序窗口还原');
     await sort.getByRole('button', { name: '关闭窗口', exact: true }).click();
+    await page.getByRole('button', { name: '话术', exact: true }).click();
     await focusHost();
   });
   await check('吸附侧栏和底栏跟随目标层级，任务栏遮挡关系与目标一致', async () => {

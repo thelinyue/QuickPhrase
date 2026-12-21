@@ -34,7 +34,8 @@ export function useDeliveryButtons(scope: string) {
         const clip = owner.getBoundingClientRect();
         rects.push([Math.ceil(left * scale), Math.ceil(Math.max(top, clip.top) * scale), Math.floor(right * scale), Math.floor(Math.min(bottom, clip.bottom) * scale)]);
       }
-      const map = { width: Math.round(innerWidth * scale), height: Math.round(innerHeight * scale), rects };
+      const dragIndices = visible.flatMap((button, index) => button.classList.contains('row-grip') ? [index] : []);
+      const map = { width: Math.round(innerWidth * scale), height: Math.round(innerHeight * scale), rects, dragIndices };
       const identities = visible.map(button => button.dataset.deliveryKey);
       const signature = JSON.stringify([map, identities]);
       if (signature === last && visible.every((el, i) => el === buttons[i])) return;

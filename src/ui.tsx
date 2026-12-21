@@ -109,6 +109,7 @@ const paths: Record<string, string> = {
   save: 'M3 2h11l3 3v13H3zM6 2v5h7V2M6 18v-7h8v7',
   restore: 'M5 7H1V3M2 7a8 8 0 1 1 0 6M10 6v5l3 2',
   stop: 'M4 4h12v12H4z',
+  grip: 'M7 4h.1M13 4h.1M7 10h.1M13 10h.1M7 16h.1M13 16h.1',
   play: 'M6 3l11 7-11 7z',
 };
 /** 关闭斜线与磁铁交叉处留出透明间隙，避免小尺寸下堆成黑块；遮罩随按钮背景自然变化。 */

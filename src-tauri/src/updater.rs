@@ -124,7 +124,7 @@ impl Updater {
 }
 impl Inner {
     fn busy(&self) -> bool {
-        ["checking", "downloading", "installing"].contains(&self.status.phase.as_str())
+        ["checking", "downloading", "verifying", "installing"].contains(&self.status.phase.as_str())
     }
     fn publish(&mut self, app: &tauri::AppHandle) -> Status {
         self.status.revision += 1;
@@ -510,8 +510,8 @@ pub fn download_update(app: tauri::AppHandle) -> Result<Status> {
     inner.cancel = CancellationToken::new();
     let cancel = inner.cancel.clone();
     if inner.ready.is_some() || inner.manual_path.is_some() {
-        inner.status.phase = "installing".into();
-        inner.status.message = "正在准备安装更新。".into();
+        inner.status.phase = "verifying".into();
+        inner.status.message = "正在校验安装包。".into();
         let status = inner.publish(&app);
         drop(inner);
         tauri::async_runtime::spawn(async move { finish_update(&app).await });
@@ -594,8 +594,8 @@ pub fn download_update(app: tauri::AppHandle) -> Result<Status> {
                                     directory: None,
                                     path,
                                 });
-                                inner.status.phase = "installing".into();
-                                inner.status.message = "下载及签名验证完成，正在准备安装。".into();
+                                inner.status.phase = "verifying".into();
+                                inner.status.message = "正在校验安装包。".into();
                             }
                             Err(error) => {
                                 inner.status.phase = "error".into();
@@ -610,7 +610,7 @@ pub fn download_update(app: tauri::AppHandle) -> Result<Status> {
                 }
             }
             inner.publish(&app);
-            (superseded, inner.status.phase == "installing")
+            (superseded, inner.status.phase == "verifying")
         };
         if let Some(previous) = superseded {
             previous.remove(&root);
@@ -634,7 +634,7 @@ async fn finish_update(app: &tauri::AppHandle) {
         let state = app.state::<AppState>();
         let mut inner = state.updater.0.lock().unwrap();
         // 验证和启动失败已更新状态，此处只处理交接尚未开始的失败。
-        if inner.status.phase == "installing" {
+        if inner.status.phase == "verifying" {
             inner.status.phase = "ready".into();
             inner.status.message = error;
             inner.publish(app);
@@ -644,6 +644,67 @@ async fn finish_update(app: &tauri::AppHandle) {
 #[tauri::command]
 pub fn ensure_update_idle() -> Result<()> {
     update_activity::ensure_idle()
+}
+
+#[tauri::command(async)]
+pub fn open_update_window(app: tauri::AppHandle, source: tauri::Window) -> Result<()> {
+    const LABEL: &str = "update";
+    if let Some(window) = app.get_webview_window(LABEL) {
+        window.unminimize().map_err(db_error)?;
+        window.show().map_err(db_error)?;
+        return window.set_focus().map_err(db_error);
+    }
+    let monitor = app
+        .get_webview_window("main")
+        .and_then(|main| main.current_monitor().ok().flatten())
+        .or_else(|| source.current_monitor().ok().flatten());
+    let available = monitor.as_ref().map(|monitor| {
+        let work = monitor.work_area();
+        let scale = monitor.scale_factor();
+        (
+            work.size.width as f64 / scale,
+            work.size.height as f64 / scale,
+        )
+    });
+    let (width, height) = available.unwrap_or((520.0, 440.0));
+    let window = tauri::WebviewWindowBuilder::new(
+        &app,
+        LABEL,
+        tauri::WebviewUrl::App("index.html#update".into()),
+    )
+    .title("闪语更新")
+    .inner_size(width.min(520.0), height.min(440.0))
+    .min_inner_size(width.min(360.0), height.min(320.0))
+    .decorations(false)
+    .maximizable(false)
+    .visible(false)
+    .general_autofill_enabled(false)
+    .build()
+    .map_err(db_error)?;
+    let show = || -> Result<()> {
+        if let Some(monitor) = monitor {
+            let work = monitor.work_area();
+            // 先移动到主窗口所在屏幕，按该屏幕 DPI 和任务栏后的可用区域居中。
+            window.set_position(work.position).map_err(db_error)?;
+            let size = window.outer_size().map_err(db_error)?;
+            let offset = |available: u32, size: u32| (available.saturating_sub(size) / 2) as i32;
+            window
+                .set_position(tauri::PhysicalPosition::new(
+                    work.position.x + offset(work.size.width, size.width),
+                    work.position.y + offset(work.size.height, size.height),
+                ))
+                .map_err(db_error)?;
+        } else {
+            window.center().map_err(db_error)?;
+        }
+        window.show().map_err(db_error)?;
+        window.set_focus().map_err(db_error)
+    };
+    let result = show();
+    if result.is_err() {
+        let _ = window.destroy();
+    }
+    result
 }
 
 /// 验证时禁止其他进程写入/删除安装器；文件句柄一直保留到安装器进程创建成功。
@@ -760,7 +821,7 @@ async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
     let (path, hash) = {
         let state = app.state::<AppState>();
         let mut inner = state.updater.0.lock().unwrap();
-        let expected = if automatic { "installing" } else { "ready" };
+        let expected = if automatic { "verifying" } else { "ready" };
         if inner.status.phase != expected {
             return Err("请等待更新下载及校验完成。".into());
         }
@@ -771,8 +832,11 @@ async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
             .or_else(|| inner.ready.as_ref().map(|package| package.path.clone()))
             .ok_or("请先下载更新。")?;
         let hash = release.hash.clone();
-        inner.status.phase = "installing".into();
-        inner.publish(app);
+        if !automatic {
+            inner.status.phase = "verifying".into();
+            inner.status.message = "正在校验安装包。".into();
+            inner.publish(app);
+        }
         (path, hash)
     };
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -782,6 +846,13 @@ async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
     .map_err(|_| "更新安装检查被中断。".to_string())
     .and_then(|v| v);
     let verification_failed = result.is_err();
+    if !verification_failed {
+        let state = app.state::<AppState>();
+        let mut inner = state.updater.0.lock().unwrap();
+        inner.status.phase = "installing".into();
+        inner.status.message = "正在启动安装，完成后将重新打开闪语。".into();
+        inner.publish(app);
+    }
     let launch_failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let failed = launch_failed.clone();
     let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -789,7 +860,7 @@ async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
     let scheduled = app.run_on_main_thread(move || {
         let result = result.and_then(|(path, _locked_file)| {
             let child = std::process::Command::new(path)
-                .args(["/SP-", "/SILENT", "/NORESTART", "/QUICKPHRASEUPDATE=1"])
+                .args(["/SP-", "/VERYSILENT", "/NORESTART", "/QUICKPHRASEUPDATE=1"])
                 .spawn()
                 .map_err(|_| {
                     failed.store(true, std::sync::atomic::Ordering::Release);
@@ -827,7 +898,7 @@ async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
                 {
                     log::warn!("无法保存升级交接结果：{error}");
                 }
-                inner.status.message = "安装向导已启动。".into();
+                inner.status.message = "正在安装，完成后将重新打开闪语。".into();
                 inner.publish(app);
             }
             handoff.commit();
@@ -847,17 +918,6 @@ async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
                     inner.manual_path = Some(package.path);
                 }
                 inner.status.manual_install_available = inner.manual_path.is_some();
-                if let Some(path) = &inner.manual_path {
-                    match crate::native::open_file(&crate::model::external_path(path), true) {
-                        Ok(()) => inner.status.message.push_str(
-                            " 已打开下载目录，请先保存工作并退出闪语，再手动运行安装包。",
-                        ),
-                        Err(_) => inner
-                            .status
-                            .message
-                            .push_str(" 下载目录未能打开，可点击“打开下载目录”重试。"),
-                    }
-                }
             } else if verification_failed {
                 inner.ready = None;
                 inner.manual_path = None;

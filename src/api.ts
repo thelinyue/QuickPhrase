@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Library, Settings, TeamStatus, TeamView } from './types';
 import { reportDiagnosticOperation } from './diagnosticsClient';
 let activeLibraryId = '';
-const privateWrites = new Set(['save_phrase', 'save_category', 'save_common_phrase', 'reorder_common_phrases', 'delete_category', 'move_copy_category', 'reorder_categories', 'delete_item', 'delete_local_content', 'restore_recycled', 'remove_recycled', 'empty_recycle', 'move_copy_phrase', 'sort_item', 'save_settings', 'patch_settings', 'import_images', 'import_pasted_images']);
+const privateWrites = new Set(['save_phrase', 'save_category', 'save_common_phrase', 'reorder_common_phrases', 'delete_category', 'move_copy_category', 'reorder_categories', 'reorder_phrases', 'move_phrases', 'delete_item', 'delete_local_content', 'restore_recycled', 'remove_recycled', 'empty_recycle', 'move_copy_phrase', 'sort_item', 'save_settings', 'patch_settings', 'import_images', 'import_pasted_images']);
 
 export async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (command === 'save_phrase') {
@@ -80,7 +80,7 @@ export function useLibrary(route = '') {
 }
 
 /** 独立编辑窗口不会清空或覆盖主窗口记录的外部目标。一个用途保持一个窗口。 */
-type WindowRoute = 'editor' | 'file-editor' | 'settings' | 'user-management' | 'team-management' | 'company-files' | 'usage-guide' | 'common-editor' | 'common-sort' | 'category-sort' | 'file-sort' | 'recycle-bin' | 'delete-confirm';
+type WindowRoute = 'editor' | 'file-editor' | 'settings' | 'update' | 'user-management' | 'team-management' | 'company-files' | 'usage-guide' | 'common-editor' | 'common-sort' | 'category-sort' | 'file-sort' | 'recycle-bin' | 'delete-confirm';
 const reusableWindows = new Set<WindowRoute>(['editor', 'common-editor', 'settings', 'company-files']);
 
 // 主窗口、底栏和管理页都能打开编辑器，按标签在同源 WebView 间串行创建、关闭和回收。
@@ -89,6 +89,7 @@ export function withWindowLock<T>(route: string, action: () => Promise<T>): Prom
 }
 
 export function openWindow(route: WindowRoute, id = '', afterId = '', tab = '', categoryId = '', groupId = '', teamId = '') {
+  if (route === 'update') return withWindowLock(route, () => call<void>('open_update_window'));
   // 查询现有窗口会异步让出执行；固定入口的个人库，避免切号后混用新库与旧分类。
   const libraryId = activeLibraryId;
   const query = new URLSearchParams({ id, afterId, tab, categoryId, groupId, teamId, libraryId });
@@ -108,7 +109,7 @@ async function showWindow(route: WindowRoute, query: URLSearchParams) {
   if (existing) {
     if (reusable && await existing.isMinimized?.()) await existing.unminimize();
     if (route === 'usage-guide') await existing.unminimize();
-    if (route === 'editor' && tab.startsWith('cloud:')) { await existing.show(); await existing.setFocus(); throw new Error('请先完成或关闭当前话术编辑窗口，再生成新话术。'); }
+    if (route === 'editor' && (tab.startsWith('cloud:') || tab === 'local-file')) { await existing.show(); await existing.setFocus(); throw new Error('请先完成或关闭当前话术编辑窗口，再生成新话术。'); }
     // 设置页复用现有窗口时也更新入口上下文，尤其是同名分类必须按所点击的ID预选。
     if (route === 'settings') await emitTo(route, 'settings-navigation', { tab, categoryId, teamId });
     if (route === 'team-management') await emitTo(route, 'team-management-navigation', { tab, teamId });
