@@ -24,7 +24,7 @@ const clipboardMarker = '闪语本机验收剪贴板';
 const dockOnly = process.argv.includes('--dock-only');
 const noticesOnly = process.argv.includes('--notices-only');
 const filter = process.argv.find(arg => arg.startsWith('--filter='))?.slice(9);
-const mainSendOnly = ['MainSend', 'SendRegression', 'SendStress'].includes(filter);
+const mainSendOnly = ['MainSend', 'SendRegression', 'SendStress', 'DockedDelivery'].includes(filter);
 const read = async filename => {
   for (let i = 0; i < 1000; i++) {
     try { return JSON.parse(await fs.readFile(filename, 'utf8')); }
@@ -921,7 +921,57 @@ try {
     await control('close', {}, dockControls); await poll(async () => !(await native(['-Handle', commonHandle])).visible, '关闭目标隐藏横条');
   });
   };
-  await (mainSendOnly ? verifyMainSend() : verifyOtherCases());
+  const verifyDockedDelivery = () => test('DockedDelivery 切换目标后点击话术箭头直发', async () => {
+    const secondEvents = path.join(root, 'dock-events.json');
+    const secondControl = path.join(root, 'dock-control.json');
+    const exe = path.join(root, 'ShanyuDockHost.exe');
+    dockHost = spawn(exe, [secondEvents, secondControl, 'CRMCustomerStandaloneWindow'], { windowsHide: true, stdio: 'ignore' });
+    const second = await read(secondEvents);
+    const first = hostInfo;
+    await control('reset', { draft: '已有草稿：' });
+    await control('reset', { draft: '' }, secondControl);
+    await control('native-text-paste');
+    await control('native-text-paste', {}, secondControl);
+    for (const [info, x] of [[first, '340'], [second, '365']]) {
+      await native(['-Action', 'move', '-Handle', String(info.hwnd), '-X', x, '-Y', '90', '-Width', '440', '-Height', '450']);
+    }
+    await invoke('save_settings', { settings: { ...settings, dock: true, dockSide: 'left', dockCommon: false } });
+    const select = async (info, commands) => {
+      await native(['-Action', 'focus', '-Handle', String(info.hwnd)]);
+      await control('focus', {}, commands);
+      await poll(async () => {
+        const main = await native(['-Handle', mainHandle]);
+        const target = await native(['-Handle', String(info.hwnd)]);
+        return main.visible && main.foreground === info.hwnd && target.focus === info.focus
+          && main.frame.right === target.frame.left && main.frame.top === target.frame.top;
+      }, '侧栏吸附到本次选择的宿主');
+    };
+    const click = async (button, commands, handle = mainHandle) => {
+      const box = await button.boundingBox();
+      assert.ok(box);
+      const { clientOrigin, dpi } = await native(['-Handle', handle]);
+      await control('click-client', {
+        window: Number(handle),
+        x: Math.round(clientOrigin.x + (box.x + box.width / 2) * dpi / 96),
+        y: Math.round(clientOrigin.y + (box.y + box.height / 2) * dpi / 96),
+      }, commands);
+    };
+    const submitted = async file => (await read(file)).events.filter(e => e.kind === 'send').map(e => e.value.text);
+
+    await select(first, controlPath);
+    await click(page.locator('.content-tabs button.active'), controlPath);
+    await poll(async () => (await native(['-Handle', mainHandle])).foreground === Number(mainHandle), '先激活闪语主窗口');
+    await click(row(a).locator('.row-send'), controlPath);
+    await poll(async () => (await submitted(eventsPath)).length === 1, '从闪语主窗口直发');
+    assert.deepEqual(await submitted(eventsPath), ['已有草稿：这是 A']);
+
+    await select(second, secondControl);
+    await click(row(a).locator('.row-send'), secondControl);
+    await poll(async () => (await submitted(secondEvents)).length === 1, '切换目标后点击同一个话术箭头');
+    assert.deepEqual(await submitted(secondEvents), ['这是 A']);
+    assert.deepEqual(await submitted(eventsPath), ['已有草稿：这是 A']);
+  });
+  await (filter === 'DockedDelivery' ? verifyDockedDelivery() : mainSendOnly ? verifyMainSend() : verifyOtherCases());
 } catch (error) {
   console.error(error); process.exitCode = 1;
 } finally {

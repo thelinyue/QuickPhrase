@@ -182,6 +182,7 @@ pub struct NativeState {
     pub common_menu: Mutex<crate::common_menu::MenuState>,
     pub search_history_confirm: Mutex<Option<crate::search_history_confirm::Session>>,
     pub target: Mutex<Option<TargetContext>>,
+    main_dock_delivery: Mutex<Option<(i64, u32)>>,
     pub(crate) delivery_buttons: [RwLock<DeliveryButtons>; 2],
     pub(crate) delivery_focus: Mutex<Option<(u64, u32, TargetContext)>>,
     pub settings: RwLock<Settings>,
@@ -240,6 +241,7 @@ impl NativeState {
         Self {
             quick_search: Mutex::new(crate::quick_search::QuickSearchState::default()),
             target: Mutex::new(None),
+            main_dock_delivery: Mutex::new(None),
             delivery_buttons: Default::default(),
             delivery_focus: Mutex::new(None),
             settings: RwLock::new(settings),
@@ -308,6 +310,46 @@ impl NativeState {
         [w.0, w.1.load(Ordering::Acquire)]
             .contains(&foreground)
             .then_some(foreground)
+    }
+    /// 这里只使用主窗口当前的吸附关系，不能借用独立底栏或上一个前台聊天窗口。
+    pub(crate) fn main_dock_binding(&self) -> Result<Option<(i64, u32)>> {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let binding = *self.main_dock_delivery.lock().unwrap();
+        let Some((window, pid)) = binding else {
+            return Ok(None);
+        };
+        let main = platform::hwnd(self.windows.get().ok_or("主窗口已关闭。")?.0);
+        unsafe {
+            let target = platform::hwnd(window);
+            let front = GetForegroundWindow();
+            if !self.settings.read().unwrap().dock
+                || self.minimized.load(Ordering::Acquire)
+                || (front != target && front != main)
+                || !IsWindowVisible(main).as_bool()
+                || IsIconic(main).as_bool()
+                || !IsWindowVisible(target).as_bool()
+                || IsIconic(target).as_bool()
+                || platform::pid(target) != pid
+            {
+                return Err("主窗口吸附目标已变化，请切回企微会话后重试。".into());
+            }
+        }
+        Ok(binding)
+    }
+    pub(crate) fn main_dock_focus(&self, binding: (i64, u32)) -> Result<TargetContext> {
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        let window = platform::hwnd(binding.0);
+        // 主窗已激活时，企微的线程可能暂时没有活动焦点。仅允许企微自己恢复同一输入位置。
+        let focus = unsafe {
+            platform::capture_window(window, true).or_else(|| {
+                (GetForegroundWindow() != window)
+                    .then(|| self.target.lock().unwrap().clone())
+                    .flatten()
+            })
+        };
+        focus
+            .filter(|target| (target.hwnd, target.pid) == binding)
+            .ok_or_else(|| "当前企微会话没有可用的输入焦点，请打开聊天后重试。".into())
     }
     pub fn start(self: &Arc<Self>, app: &AppHandle) -> Result<()> {
         let _ = self.app.set(app.clone());
@@ -724,7 +766,16 @@ mod platform {
         {
             return None;
         }
+        capture_window(window, require_focus)
+    }
+    pub(super) unsafe fn capture_window(
+        window: HWND,
+        require_focus: bool,
+    ) -> Option<TargetContext> {
         let thread = GetWindowThreadProcessId(window, None);
+        if thread == 0 {
+            return None;
+        }
         let mut gui = GUITHREADINFO {
             cbSize: size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
@@ -1656,6 +1707,18 @@ mod platform {
                     }
                 }
                 dock.update(&state, foreground);
+                let binding = dock.confirmed_target.filter(|(window, _)| {
+                    MAIN_DOCKED.load(Ordering::Acquire)
+                        && dock.target_context
+                        && dock.target == Some(hwnd(*window))
+                });
+                {
+                    let mut previous = state.main_dock_delivery.lock().unwrap();
+                    if previous.is_some() && *previous != binding {
+                        delivery_click::invalidate();
+                    }
+                    *previous = binding;
+                }
                 if crate::diagnostics::enabled(crate::diagnostics::Category::Window) {
                     let observation = (
                         state.settings.read().unwrap().dock,
@@ -1700,6 +1763,7 @@ mod platform {
     #[derive(Default)]
     struct Dock {
         target: Option<HWND>,
+        confirmed_target: Option<(i64, u32)>,
         probe: super::dock_target::DockTargetProbe,
         /// 闪语窗口只能延续刚才正在使用的目标，不能让独立窗口吸附到后台的旧目标。
         target_context: bool,
@@ -1766,7 +1830,8 @@ mod platform {
             let extend = self.target_context
                 && (foreground.0.is_null() || pid(foreground) == std::process::id());
             self.probe.observe(foreground, extend);
-            self.target = self.probe.confirmed().map(hwnd);
+            self.confirmed_target = self.probe.confirmed();
+            self.target = self.confirmed_target.map(|(window, _)| hwnd(window));
         }
         /// 仅跟随可见、未最小化且当前正在使用的目标。编辑闪语时保持目标关系，切换其他程序隐藏。
         unsafe fn visible_target(&self, foreground: HWND) -> Option<HWND> {

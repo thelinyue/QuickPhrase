@@ -51,10 +51,10 @@ impl Observation {
             self.confirmed_at = confirmed.then_some(now);
         }
     }
-    fn confirmed(&self, now: Instant) -> Option<i64> {
+    fn confirmed(&self, now: Instant) -> Option<Target> {
         self.confirmed_at
             .filter(|at| now.saturating_duration_since(*at) < RESULT_LIFETIME)
-            .and(self.target.map(|target| target.window))
+            .and(self.target)
     }
 }
 
@@ -93,8 +93,12 @@ impl DockTargetProbe {
         }
         self.foreground = window;
     }
-    pub fn confirmed(&self) -> Option<i64> {
-        self.observation.lock().unwrap().confirmed(Instant::now())
+    pub fn confirmed(&self) -> Option<(i64, u32)> {
+        self.observation
+            .lock()
+            .unwrap()
+            .confirmed(Instant::now())
+            .map(|target| (target.window, target.pid))
     }
 }
 
@@ -229,14 +233,14 @@ mod tests {
         observation.select(target(1));
         let revision = observation.revision;
         observation.publish(revision, true, now);
-        assert_eq!(observation.confirmed(now), Some(1));
+        assert_eq!(observation.confirmed(now), target(1));
         observation.select(target(2));
         assert_eq!(observation.confirmed(now), None);
         observation.select(target(1));
         observation.publish(revision, true, now);
         assert_eq!(observation.confirmed(now), None);
         observation.publish(observation.revision, true, now);
-        assert_eq!(observation.confirmed(now), Some(1));
+        assert_eq!(observation.confirmed(now), target(1));
         assert_eq!(observation.confirmed(now + RESULT_LIFETIME), None);
         observation.publish(observation.revision, false, now);
         assert_eq!(observation.confirmed(now), None);

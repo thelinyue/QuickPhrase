@@ -85,6 +85,7 @@ public static class ShanyuTestHost {
     static Form form;
     static InputBox input;
     static TextBox alternate;
+    static bool nativeTextPaste;
     static bool ctrlEnter;
     static DateTime releaseClipboard;
     static DataObject original;
@@ -157,6 +158,7 @@ public static class ShanyuTestHost {
                 var command=json.Deserialize<Dictionary<string,object>>(text);var action=(string)command["command"];
                 if(action=="reset") {events.Clear();recordingTicks=0;copyOnClear=null;copyOnBackspace=null;ignoreClear=false;enterOnPaste=false;triggerCopy=null;pasteDelay=0;deferredTextMs=0;pasteGeneration++;ignoreNextPaste=false;pasteCaretMode=null;pasteCaretActive=false;ignoreBackspace=false;input.Text=command.ContainsKey("draft")?(string)command["draft"]:"";ctrlEnter=command.ContainsKey("ctrlEnter")&&(bool)command["ctrlEnter"];input.SelectionStart=input.TextLength;Flush();}
                 if(action=="input-readonly") {input.ReadOnly=(bool)command["enabled"];Record("readonly",input.ReadOnly);}
+                if(action=="native-text-paste") {nativeTextPaste=true;}
                 if(action=="input-password") {input.PasswordChar=(bool)command["enabled"]?'*':'\0';Record("password",(bool)command["enabled"]);}
                 if(action=="buffer-events") {bufferEvents=(bool)command["enabled"];}
                 if(action=="ignore-backspace") {ignoreBackspace=true;}
@@ -355,6 +357,16 @@ public static class ShanyuTestHost {
                     Record("paste-text-queued",null);deferred.Start();return true;
                 }
                 if(pasteDelay>0)System.Threading.Thread.Sleep(pasteDelay);
+                if(nativeTextPaste) {
+                    // 同一次打开剪贴板内读取 CF_UNICODETEXT。实际收到的内容进入宿主编辑框，空读不重试。
+                    string pasted=null;
+                    if(OpenClipboard(Handle))try {
+                        var memory=GetClipboardData(13);
+                        if(memory!=IntPtr.Zero) {var pointer=GlobalLock(memory);if(pointer!=IntPtr.Zero)try {pasted=Marshal.PtrToStringUni(pointer);} finally {GlobalUnlock(memory);}}
+                    } finally {CloseClipboard();}
+                    if(pasted==null) {Record("paste-unavailable",true);return true;}
+                    SelectedText=pasted;Record("paste-text",pasted);return true;
+                }
                 if(pasteCaretMode!=null)GetCaretPos(out pasteCaret);
                 if(Clipboard.ContainsFileDropList()) {var paths=Clipboard.GetFileDropList();var values=new string[paths.Count];paths.CopyTo(values,0);Record("paste-files",values);}
                 else if(Clipboard.ContainsImage()) {using(var image=Clipboard.GetImage()){Record("paste-image",new int[]{image.Width,image.Height});}}

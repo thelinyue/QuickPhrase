@@ -213,12 +213,19 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     const visibleKey = kind === 'phrase' && !id.startsWith('team:') && !id.startsWith('private:') && !id.startsWith('member:') ? results.find(hit => hit.id === id)?.privateKey || (libraryRef.current.phrases.find(p => p.id === id) ? contentKey(libraryRef.current.phrases.find(p => p.id === id)!) : id) : id;
     try {
       const click = deliveryClick();
-      const target = click?.target ?? await call<TargetContext | null>('get_target');
-      if (!target) throw new Error('请先聚焦目标输入区，再返回闪语使用话术。');
-      const report = await call<DeliveryReport>('deliver_content', { id: visibleKey, kind, mode, target, ...(click ? { ticket: click.ticket } : {}), ...(triggerKey ? { triggerKey } : {}) });
+      const mainPhraseSend = kind === 'phrase' && mode === 'send';
+      const target = click?.target ?? (mainPhraseSend ? null : await call<TargetContext | null>('get_target'));
+      if (!target && !mainPhraseSend) throw new Error('请先聚焦目标输入区，再返回闪语使用话术。');
+      const report = await call<DeliveryReport>('deliver_content', { id: visibleKey, kind, mode, ...(target ? { target } : {}), ...(click ? { ticket: click.ticket } : {}), ...(triggerKey ? { triggerKey } : {}) });
       if (scope !== noticeScopeRef.current) return;
       if (report.noticeStored) void pendingDeliveries.refresh();
-      if (report.status === 'submitted') { notices.success(mode === 'send' ? `已提交 ${report.completedSegments} 段话术` : '已提交插入操作'); setSelected(''); if (kind === 'file') setSelectedFiles([]); if (settings.exitSearch) clearSearch(); if (usage) await history.record(usage); }
+      if (report.status === 'submitted') {
+        notices.success(mode === 'send' ? `已提交 ${report.completedSegments} 段话术` : '已提交插入操作');
+        setSelected('');
+        if (kind === 'file') setSelectedFiles([]);
+        if (settings.exitSearch) clearSearch();
+        if (usage) await history.record(usage);
+      }
       else if (!report.noticeStored && mode === 'send') sendProblem(report.error || '请检查目标输入区和已发送内容。', report.status === 'interrupted');
       else if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '已中断，请核对聊天窗口');
       else if (!report.noticeStored) setMessage(report.error || '操作已停止');

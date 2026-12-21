@@ -231,6 +231,7 @@ pub struct WindowsDriver {
     target_handed_off: bool,
     verified_paste_at: Option<Instant>,
     chat: bool,
+    docked: bool,
     check_text: bool,
     source: Option<i64>,
     activation: Option<Instant>,
@@ -253,6 +254,7 @@ impl WindowsDriver {
             target_handed_off: false,
             verified_paste_at: None,
             chat: false,
+            docked: false,
             check_text: false,
             source: None,
             activation: None,
@@ -262,15 +264,18 @@ impl WindowsDriver {
             progress: None,
         }
     }
-    /// 确认策略取决于目标和操作，不再取决于入口。插入仍不提交回车。
+    /// 已绑定的吸附目标沿用后台识别结论，其余入口仍按目标决定确认策略。
     pub(crate) fn configure_chat(
         &mut self,
         mode: Mode,
+        docked: bool,
         source: Option<i64>,
         native: Arc<super::NativeState>,
         operation: u64,
     ) {
-        self.chat = unsafe { super::dock_target::accepts_search_window(hwnd(self.target.hwnd)) };
+        self.docked = docked;
+        self.chat =
+            docked || unsafe { super::dock_target::accepts_search_window(hwnd(self.target.hwnd)) };
         self.check_text = self.chat && mode == Mode::Send;
         self.source = source;
         self.watch = Some((native, operation));
@@ -803,7 +808,7 @@ impl WindowsDriver {
     }
     fn paste_block(&mut self, block: &Block) -> Result<()> {
         let checked_text = self.check_text && matches!(block, Block::Text { .. });
-        if checked_text {
+        if checked_text || (self.docked && self.owned_seq.is_none()) {
             // 激活消息先于输入控件创建光标到达。仅等待同一输入位置，不强制恢复焦点。
             let deadline = Instant::now() + Duration::from_millis(200);
             loop {

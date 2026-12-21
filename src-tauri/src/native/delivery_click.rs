@@ -20,6 +20,7 @@ use windows::Win32::{
 
 static CHAT: AtomicI64 = AtomicI64::new(0);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
+const PANELS: [&str; 2] = ["main", "common-dock"];
 pub(super) fn set_chat(hwnd: i64) {
     CHAT.store(hwnd, Ordering::Release);
 }
@@ -103,7 +104,10 @@ pub(super) unsafe fn press(state: &NativeState, mut point: POINT) -> bool {
             gesture.last = None;
             return true;
         }
-        let Some(target) = platform::capture_focused().filter(|t| t.hwnd == chat) else {
+        let chat = platform::hwnd(chat);
+        let Some(target) =
+            platform::capture_window(chat, true).filter(|_| GetForegroundWindow() == chat)
+        else {
             if let Some(app) = state.app.get().cloned() {
                 tauri::async_runtime::spawn(async move {
                     let _ = app.emit("native-error", "请重新点击企微消息输入框。");
@@ -146,10 +150,12 @@ pub(super) unsafe fn release(state: &NativeState, mut point: POINT) -> bool {
         else {
             return true;
         };
+        let window = platform::hwnd(target.hwnd);
         if GENERATION.load(Ordering::Acquire) != ticket
             || state.busy.load(Ordering::Acquire)
             || hit(state, &mut point) != Some(button)
-            || platform::capture_focused().as_ref() != Some(&target)
+            || GetForegroundWindow() != window
+            || platform::capture_window(window, true).as_ref() != Some(&target)
             || GetClipboardSequenceNumber() != clipboard
         {
             return true;
@@ -158,7 +164,7 @@ pub(super) unsafe fn release(state: &NativeState, mut point: POINT) -> bool {
             return true;
         };
         gesture.last = Some((button, Instant::now()));
-        let label = ["main", "common-dock"][button.panel];
+        let label = PANELS[button.panel];
         let Ok(mut pending) = PENDING.try_lock() else {
             return true;
         };
@@ -193,6 +199,7 @@ pub(crate) fn consume(
     label: &str,
     state: &NativeState,
     target: &TargetContext,
+    docked: bool,
 ) -> crate::model::Result<u32> {
     let mut pending = PENDING.lock().unwrap();
     let (at, press) = pending
@@ -200,7 +207,7 @@ pub(crate) fn consume(
         .ok_or("点击已失效，请重新选择话术。")?;
     drop(pending);
     if at.elapsed() >= CLICK_TTL
-        || ["main", "common-dock"][press.button.panel] != label
+        || PANELS[press.button.panel] != label
         || &press.target != target
         || state.delivery_buttons[press.button.panel]
             .read()
@@ -216,7 +223,7 @@ pub(crate) fn consume(
             )
             .is_err()
         || unsafe { GetClipboardSequenceNumber() } != press.clipboard
-        || state.delivery_target().as_ref() != Some(target)
+        || (!docked && state.delivery_target().as_ref() != Some(target))
     {
         return Err("点击后目标、按钮或剪贴板已变化，已停止投递。".into());
     }

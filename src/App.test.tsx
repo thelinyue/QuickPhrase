@@ -31,6 +31,13 @@ const library: Library = {
 const mapping = () => { const args = vi.mocked(call).mock.calls.filter(([name]) => name === 'sync_sequence_map').at(-1)?.[1]; return args ? { ids: args.ids, loading: args.loading } : undefined; };
 const view = () => render(<MainWindow library={library} refresh={vi.fn(async () => {})} />);
 
+it('主窗口发送话术由原生层直接解析目标', async () => {
+  view();
+  fireEvent.click(screen.getByRole('button', { name: '直接发送 A' }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith('deliver_content', { id: 'A', kind: 'phrase', mode: 'send' }));
+  expect(vi.mocked(call).mock.calls.some(([name]) => name === 'get_target')).toBe(false);
+});
+
 it('一键折叠处理混合状态并重建可见序号，再次点击全部展开', async () => {
   view();
   fireEvent.click(screen.getByRole('button', { name: '分组' }));

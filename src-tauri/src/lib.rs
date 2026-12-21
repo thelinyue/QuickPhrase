@@ -1022,6 +1022,10 @@ fn get_file_icon(state: State<AppState>, path: String) -> Result<String> {
 }
 #[tauri::command]
 fn get_target(state: State<AppState>) -> Option<TargetContext> {
+    resolve_delivery_target(&state)
+}
+
+fn resolve_delivery_target(state: &AppState) -> Option<TargetContext> {
     let started = std::time::Instant::now();
     let target = state.native.delivery_target();
     diagnostics::record(diagnostics::Event::DeliveryTarget {
@@ -1057,10 +1061,33 @@ async fn deliver_content(
     id: String,
     kind: String,
     mode: Mode,
-    target: TargetContext,
+    target: Option<TargetContext>,
     trigger_key: Option<u32>,
     ticket: Option<u64>,
 ) -> Result<DeliveryReport> {
+    let label = window.label();
+    let binding = if label == "main" && kind == "phrase" && mode == Mode::Send {
+        state.native.main_dock_binding()?
+    } else {
+        None
+    };
+    let (target, origin) = if let Some(binding) = binding {
+        let target = match target {
+            Some(target) if (target.hwnd, target.pid) == binding => target,
+            None if ticket.is_none() => state.native.main_dock_focus(binding)?,
+            _ => return Err("点击后的吸附目标已变化，请重新选择话术。".into()),
+        };
+        (target, DeliveryOrigin::MainDock(ticket))
+    } else {
+        let target = target
+            .or_else(|| resolve_delivery_target(&state))
+            .ok_or("请先聚焦目标输入区，再返回闪语使用话术。")?;
+        let origin = match ticket {
+            Some(ticket) => DeliveryOrigin::Button(label, ticket),
+            None => DeliveryOrigin::Window(label),
+        };
+        (target, origin)
+    };
     deliver_content_checked(
         window.app_handle().clone(),
         state,
@@ -1068,21 +1095,14 @@ async fn deliver_content(
         kind,
         mode,
         target,
-        (
-            trigger_key,
-            None,
-            None,
-            match ticket {
-                Some(ticket) => DeliveryOrigin::Button(window.label(), ticket),
-                None => DeliveryOrigin::Window(window.label()),
-            },
-        ),
+        (trigger_key, None, None, origin),
     )
     .await
 }
 enum DeliveryOrigin<'a> {
     Window(&'a str),
     Button(&'a str, u64),
+    MainDock(Option<u64>),
     QuickSearch { session: &'a str, library: &'a str },
 }
 
@@ -1105,16 +1125,24 @@ async fn deliver_content_checked(
     use delivery_feedback::{Entry, Phase, Progress, Session};
     use std::time::Instant;
     let started = Instant::now();
+    let docked = matches!(origin, DeliveryOrigin::MainDock(_));
+    let button = matches!(
+        origin,
+        DeliveryOrigin::Button(..) | DeliveryOrigin::MainDock(Some(_))
+    );
     let main_send = matches!(
         origin,
-        DeliveryOrigin::Window("main") | DeliveryOrigin::Button("main", _)
+        DeliveryOrigin::Window("main")
+            | DeliveryOrigin::Button("main", _)
+            | DeliveryOrigin::MainDock(_)
     ) && mode == Mode::Send;
     let guard = state.delivery.acquire()?;
-    if !matches!(origin, DeliveryOrigin::Button(..)) {
+    if !button {
         native::delivery_click::invalidate();
     }
     let operation = guard.operation();
     let (label, entry) = match &origin {
+        DeliveryOrigin::MainDock(_) => ("main", if button { Entry::Button } else { Entry::Main }),
         DeliveryOrigin::QuickSearch { .. } => (quick_search::LABEL, Entry::Search),
         DeliveryOrigin::Window("shortcut") => ("shortcut", Entry::Shortcut),
         DeliveryOrigin::Window("sequence") => ("sequence", Entry::Sequence),
@@ -1124,7 +1152,7 @@ async fn deliver_content_checked(
                 ("common-dock", _) => Entry::Dock,
                 (_, "common") => Entry::Common,
                 (_, "file") => Entry::File,
-                _ if matches!(origin, DeliveryOrigin::Button(..)) => Entry::Button,
+                _ if button => Entry::Button,
                 _ => Entry::Main,
             },
         ),
@@ -1139,9 +1167,7 @@ async fn deliver_content_checked(
     // 快捷搜索使用会话在触发时固定的窗口和控件；主窗口巡检的最近目标可能是过渡窗口。
     // 实际还焦、等待和每次投递均由驱动核验该会话的 HWND、PID 和真实输入焦点。
     let quick = matches!(origin, DeliveryOrigin::QuickSearch { .. });
-    if !quick
-        && !matches!(origin, DeliveryOrigin::Button(..))
-        && state.native.target.lock().unwrap().as_ref() != Some(&target)
+    if !quick && !docked && !button && state.native.target.lock().unwrap().as_ref() != Some(&target)
     {
         progress.timing(Phase::Target, started, false);
         return Err("目标上下文已变化，请重新聚焦输入区后返回闪语。".into());
@@ -1159,19 +1185,21 @@ async fn deliver_content_checked(
     driver.set_trigger_input(replacement);
     driver.configure_chat(
         mode,
+        docked,
         state.native.delivery_source(),
         state.native.clone(),
         guard.operation(),
     );
     let accepted = (|| -> Result<String> {
         Ok(match origin {
-            DeliveryOrigin::Window(label) => label,
-            DeliveryOrigin::Button(label, ticket) => {
+            DeliveryOrigin::Window(_) | DeliveryOrigin::MainDock(None) => label,
+            DeliveryOrigin::Button(_, ticket) | DeliveryOrigin::MainDock(Some(ticket)) => {
                 driver.bind_click(native::delivery_click::consume(
                     ticket,
                     label,
                     &state.native,
                     &target,
+                    docked,
                 )?)?;
                 label
             }
@@ -1255,7 +1283,11 @@ async fn deliver_content_checked(
             if state.teams.session_epoch() != notice_epoch {
                 return Err("账号已变化，本次投递已停止，请重新选择话术。".into());
             }
-            if !quick && state.native.target.lock().unwrap().as_ref() != Some(&target) {
+            if docked {
+                if state.native.main_dock_binding()? != Some((target.hwnd, target.pid)) {
+                    return Err("主窗口吸附目标已变化，本次投递已停止。".into());
+                }
+            } else if !quick && state.native.target.lock().unwrap().as_ref() != Some(&target) {
                 return Err("目标上下文已变化，请重新聚焦输入区后返回闪语。".into());
             }
             driver.check_preparation()
