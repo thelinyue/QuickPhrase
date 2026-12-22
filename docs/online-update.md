@@ -59,7 +59,7 @@
 
 ## 验证命令
 
-常规检查沿用README。额外的真实Rust下载检查：
+先运行[常规检查](development.md#常规检查)。额外的 Rust 下载检查：
 
 ```powershell
 cargo build --locked --manifest-path src-tauri/Cargo.toml --example update-probe --example update-sign

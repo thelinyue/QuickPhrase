@@ -1,4 +1,4 @@
-# 导入导出（0.2.0，尚未发布）
+# 导入导出
 
 设置统一使用“导入数据”和“导出数据”。每次选择一个个人库或共享话术，默认私人；从共享话术菜单进入会预选该库。个人库统一显示“个人话术”，已绑定时附所属账号。账号页只保留连接、同步、冲突和设置确认。
 
@@ -68,7 +68,7 @@ Windows 个人内容导入页提供“从企业微信导入”。先在本机企
 
 ## 验证
 
-执行README现有前端、TypeScript、桌面Rust与发布检查，构建含`custom-protocol`的隔离Debug客户端，再依次运行：
+执行[常规检查](development.md#常规检查)，构建含 `custom-protocol` 的隔离 Debug 客户端，再依次运行：
 
 ```powershell
 $env:SHANYU_TEAM_SERVER_EXE = 'D:\code\QuickPhrase-hub\target\debug\shanyu-team-server.exe'
