@@ -196,6 +196,7 @@ pub struct NativeState {
     pub(crate) session_watch: Mutex<Option<(u64, i64, u32)>>,
     pub(crate) delivery_focus: Mutex<Option<(u64, u32, TargetContext)>>,
     pub settings: RwLock<Settings>,
+    pub(crate) main_frame_ready: AtomicBool,
     pub bindings: RwLock<ShortcutBindings>,
     pub candidates: Mutex<candidates::CandidateState>,
     trigger_input: Mutex<Option<TriggerInput>>,
@@ -256,6 +257,7 @@ impl NativeState {
             session_watch: Mutex::new(None),
             delivery_focus: Mutex::new(None),
             settings: RwLock::new(settings),
+            main_frame_ready: AtomicBool::new(false),
             bindings: RwLock::new(ShortcutBindings::default()),
             candidates: Mutex::new(candidates::CandidateState::default()),
             trigger_input: Mutex::new(None),
@@ -714,6 +716,7 @@ mod platform {
             },
         },
     };
+    static MONITOR_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
     static HOOK_STATE: OnceLock<Arc<NativeState>> = OnceLock::new();
     static FOCUS_HOOKS_READY: AtomicBool = AtomicBool::new(false);
     pub(crate) fn observes_focus_changes() -> bool {
@@ -1322,6 +1325,16 @@ mod platform {
                     WINEVENT_OUTOFCONTEXT,
                 )
             });
+            // 最小化事件只唤醒跟随线程，不参与投递的会话校验或焦点判断。
+            let minimize_hook = SetWinEventHook(
+                EVENT_SYSTEM_MINIMIZESTART,
+                EVENT_SYSTEM_MINIMIZEEND,
+                None,
+                Some(focus_event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
             FOCUS_HOOKS_READY.store(
                 focus_hooks.iter().all(|h| !h.is_invalid()),
                 Ordering::Release,
@@ -1335,6 +1348,9 @@ mod platform {
                 MsgWaitForMultipleObjectsEx(None, 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
             FOCUS_HOOKS_READY.store(false, Ordering::Release);
+            if !minimize_hook.is_invalid() {
+                let _ = UnhookWinEvent(minimize_hook);
+            }
             for hook in focus_hooks.into_iter().filter(|hook| !hook.is_invalid()) {
                 let _ = UnhookWinEvent(hook);
             }
@@ -1350,6 +1366,17 @@ mod platform {
         _: u32,
         time: u32,
     ) {
+        if matches!(
+            event,
+            EVENT_SYSTEM_FOREGROUND | EVENT_SYSTEM_MINIMIZESTART | EVENT_SYSTEM_MINIMIZEEND
+        ) {
+            if let Some(monitor) = MONITOR_THREAD.get() {
+                monitor.unpark();
+            }
+            if event != EVENT_SYSTEM_FOREGROUND {
+                return;
+            }
+        }
         // 会话列表的选择变化可能完全复用原窗口和输入控件。忽略输入框内部选区及其他应用。
         if matches!(
             event,
@@ -1436,6 +1463,7 @@ mod platform {
     pub fn monitor(state: Arc<NativeState>, rx: mpsc::Receiver<Control>) {
         unsafe {
             let _ = HOOK_STATE.set(state.clone());
+            let _ = MONITOR_THREAD.set(std::thread::current());
             let mut last_external = state.target.lock().unwrap().clone().or_else(|| capture());
             let mut was_owned = false;
             let mut msg = MSG::default();
@@ -1706,12 +1734,17 @@ mod platform {
                         state.app.get(),
                     );
                 }
-                if dock.edge.ready() && dock.floating.ready() {
+                if state.main_frame_ready.load(Ordering::Acquire)
+                    && dock.edge.ready()
+                    && dock.floating.ready()
+                {
                     if let Some(action) = dock.show_action.take() {
                         dock.show(&state, &action);
                     }
                 }
-                dock.update(&state, foreground);
+                if state.main_frame_ready.load(Ordering::Acquire) {
+                    dock.update(&state, foreground);
+                }
                 let binding = dock.confirmed_target.filter(|(window, _)| {
                     MAIN_DOCKED.load(Ordering::Acquire)
                         && dock.target_context
@@ -1747,7 +1780,7 @@ mod platform {
                         );
                     }
                 }
-                std::thread::sleep(Duration::from_millis(30));
+                std::thread::park_timeout(Duration::from_millis(30));
             }
             let _ = keyboard.join();
             let _ = mouse.join();
@@ -1961,6 +1994,7 @@ mod platform {
                             handle.store(0, Ordering::Release);
                             return Ok(());
                         }
+                        let frame = crate::startup::first_frame(&queued, "common-dock");
                         let window = tauri::WebviewWindowBuilder::new(
                             &queued,
                             "common-dock",
@@ -1969,6 +2003,7 @@ mod platform {
                         .title("常用短语 · 闪语")
                         .inner_size(600.0, 34.0)
                         .transparent(true)
+                        .no_redirection_bitmap(true)
                         .decorations(false)
                         .resizable(false)
                         .skip_taskbar(true)
@@ -1983,7 +2018,18 @@ mod platform {
                                 background_window(bar)?;
                             }
                             install_webview_shortcuts(&window, native.clone())?;
-                            handle.store(bar.0 as i64, Ordering::Release);
+                            // 先完成底栏内容测量和材质初始化，再交给跟随线程定位显示。
+                            let ready = pending.clone();
+                            let state = native.clone();
+                            let id = bar.0 as i64;
+                            tauri::async_runtime::spawn(async move {
+                                let _ = frame.await;
+                                state.windows.get().unwrap().1.store(id, Ordering::Release);
+                                ready.store(false, Ordering::Release);
+                                if let Some(monitor) = MONITOR_THREAD.get() {
+                                    monitor.unpark();
+                                }
+                            });
                             Ok(())
                         })();
                         if init.is_err() {
@@ -1997,7 +2043,7 @@ mod platform {
                             tokio::time::sleep(Duration::from_secs(10)).await;
                             pending.store(false, Ordering::Release);
                         });
-                    } else {
+                    } else if !needed {
                         pending.store(false, Ordering::Release);
                     }
                 })

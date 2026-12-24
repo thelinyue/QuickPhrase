@@ -74,6 +74,9 @@ const hook = async view => view.evaluate(() => {
     if (command === 'set_common_dock_height') qa.heights.push(args.height);
     const response = value => new Response(JSON.stringify(value), { headers: { 'Tauri-Response': 'ok', 'Content-Type': 'application/json' } });
     // 发送交互只记录路由参数，绝不执行系统焦点、剪贴板或按键操作。
+    // 模拟系统策略，避免验收时修改用户的 Windows 个性化设置或拉起系统页面。
+    if (command === 'apply_windows_theme' && qa.blurIssue) return response({ acrylic: false, issue: qa.blurIssue });
+    if (command === 'open_transparency_settings') return response(null);
     if (command === 'get_target' && qa.mockDelivery) return response({ hwnd: 1, focus: 1, pid: 1 });
     if (command === 'deliver_content') {
       if (!qa.mockDelivery) throw new Error('隔离验证未开启发送记录');
@@ -166,7 +169,7 @@ try {
     await page.keyboard.press('End'); await page.keyboard.press('Enter');
     for (const label of ['复制到…', '移动到…', '复制到共享话术']) assert.ok(await page.getByRole('menuitem', { name: label, exact: true }).isDisabled());
     await page.keyboard.press('End'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '默认背景');
-    for (let i = 0; i < 9; i++) await page.keyboard.press('ArrowUp');
+    for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowUp');
     assert.equal(await page.evaluate(() => document.activeElement.textContent), '移入回收站');
     await page.keyboard.press('ArrowUp'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '导出本分类话术');
     await page.keyboard.press('ArrowUp'); assert.equal(await page.evaluate(() => document.activeElement.textContent), '重命名');
@@ -193,13 +196,19 @@ try {
     await openSettings();
     assert.equal(await settings.getByLabel('背景色所属分类', { exact: true }).inputValue(), phraseRoot); assert.equal(await page.locator('dialog').count(), 0);
     await click(settings.getByRole('button', { name: '设置 常用 背景色', exact: true }));
-    assert.equal(await settings.getByRole('group', { name: '分类背景色色板' }).getByRole('button').count(), 8);
+    assert.equal(await settings.getByRole('group', { name: '分类背景色色板' }).getByRole('button').count(), 32);
+    const red = settings.getByRole('button', { name: '鲜艳红', exact: true });
+    await red.dispatchEvent('pointerover');
+    await page.waitForFunction(() => document.querySelector('.category-tabs .active').style.getPropertyValue('--category-light') === '#ff6666', undefined, { polling: 50 });
+    assert.equal((await invoke('get_library')).categories.find(c => c.id === phraseRoot).background, '');
+    await red.dispatchEvent('pointerout');
+    await page.waitForFunction(() => document.querySelector('.category-tabs .active').hasAttribute('data-default-color'), undefined, { polling: 50 });
     await settings.screenshot({ path: path.join(evidence, 'category-color-settings.png') });
-    await settings.getByRole('button', { name: '豆绿', exact: true }).evaluate(el => el.focus());
+    await settings.getByRole('button', { name: '淡雅绿', exact: true }).evaluate(el => el.focus());
     await settings.keyboard.press('Escape'); assert.equal(await settings.locator('.category-color-popover').count(), 0); assert.equal(await settings.locator('.interface-settings').count(), 1);
     await click(settings.getByRole('button', { name: '设置 常用 背景色', exact: true }));
-    await click(settings.getByRole('button', { name: '豆绿', exact: true }));
-    await page.waitForFunction(() => document.querySelector('.category-tabs .active').style.backgroundColor === 'rgb(76, 98, 51)', undefined, { polling: 50 });
+    await click(settings.getByRole('button', { name: '淡雅绿', exact: true }));
+    await page.waitForFunction(() => document.querySelector('.category-tabs .active').style.getPropertyValue('--category-light') === '#e5eed6', undefined, { polling: 50 });
     const lib = await invoke('get_library'); assert.equal(lib.categories.find(c => c.id === phraseRoot).background, '#e5eed6'); assert.equal(lib.categories.find(c => c.id === target).background, '');
   });
   await check('分类栏高度保存，标签换行且正文区域仍可用', async () => {
@@ -212,7 +221,7 @@ try {
     const menu = await openMenu(page.getByRole('button', { name: '常用', exact: true }), true);
     assert.deepEqual(menu.slice(1).map(i => i.text), manageLabels); assert.equal(menu.find(i => i.text === '移入回收站').enabled, true);
     const geometry = await page.locator('.category-context-menu').evaluate(el => { const style = getComputedStyle(el); return { width: el.getBoundingClientRect().width, radius: style.borderRadius, rows: [...el.querySelectorAll('[role="menuitem"]')].map(b => ({ height: b.getBoundingClientRect().height, padding: getComputedStyle(b).paddingLeft })) }; });
-    assert.equal(geometry.width, 176); assert.equal(geometry.radius, '8px'); assert.ok(geometry.rows.every(r => r.height === 32 && r.padding === '23px'));
+    assert.equal(geometry.width, 246); assert.equal(geometry.radius, '8px'); assert.ok(geometry.rows.every(r => r.height === 32 && r.padding === '23px'));
     await captureMain('primary-category-menu.png');
     const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight })); await page.setViewportSize({ width: 300, height: 400 });
     await page.getByRole('button', { name: '常用', exact: true }).evaluate(el => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 298, clientY: 398 })));
@@ -425,8 +434,8 @@ try {
     await settings.getByLabel('背景色所属分类', { exact: true }).selectOption(phraseRoot);
     await click(settings.getByRole('button', { name: '设置 常用 背景色', exact: true }));
     await settings.screenshot({ path: path.join(evidence, 'settings-palette.png') });
-    await click(settings.getByRole('button', { name: '雾蓝', exact: true }));
-    await page.waitForFunction(() => document.querySelector('.category-tabs .active').style.backgroundColor === 'rgb(52, 89, 120)', undefined, { polling: 50 });
+    await click(settings.getByRole('button', { name: '淡雅蓝', exact: true }));
+    await page.waitForFunction(() => document.querySelector('.category-tabs .active').style.getPropertyValue('--category-light') === '#dbe9f7', undefined, { polling: 50 });
     await click(settings.getByLabel('只显示标题', { exact: true })); await page.waitForFunction(() => document.querySelectorAll('.row-preview').length === 0);
     await click(settings.getByLabel('只显示内容', { exact: true })); await page.waitForFunction(() => document.querySelectorAll('.row-title').length === 0);
     await click(settings.getByLabel('显示标题和内容', { exact: true })); await page.locator('.row-preview').first().waitFor();
@@ -611,10 +620,11 @@ try {
     await a.dispatchEvent('contextmenu', { bubbles: true, cancelable: true });
     const titleLayout = row => row.locator('.row-title').evaluate(el => {
       const style = getComputedStyle(el);
-      return [el.getBoundingClientRect().x + parseFloat(style.paddingLeft), el.getBoundingClientRect().height, style.fontSize];
+      return [el.getBoundingClientRect().x + parseFloat(style.paddingLeft), el.getBoundingClientRect().height, style.fontSize, style.fontWeight];
     });
     assert.deepEqual(await titleLayout(a), await titleLayout(b));
     assert.equal((await titleLayout(a))[1], 24);
+    assert.equal((await titleLayout(a))[3], '400');
     assert.equal(await background(), red);
     assert.equal((await appearance(a)).background, 'rgb(238, 244, 248)');
     assert.equal((await appearance(a)).selected, 'true');
@@ -873,15 +883,15 @@ try {
     const saved = (await invoke('get_library')).settings; assert.equal(saved.theme, 'green'); assert.equal(saved.fontSize, 16); assert.equal(saved.titleColor, '#0000ff');
   });
   await check('私人和文件默认背景色独立生效，分类自身颜色优先且恢复默认不改其他分类', async () => {
-    await click(settings.getByRole('button', { name: '设置 个人分类 背景色', exact: true })); await click(settings.getByRole('button', { name: '暖杏', exact: true }));
-    await waitMain(() => document.querySelector('.category-tabs .active').style.backgroundColor === 'rgb(131, 74, 50)');
-    await click(settings.getByRole('button', { name: '设置 文件分类 背景色', exact: true })); await click(settings.getByRole('button', { name: '蓝灰', exact: true }));
+    await click(settings.getByRole('button', { name: '设置 个人分类 背景色', exact: true })); await click(settings.getByRole('button', { name: '淡雅橙', exact: true }));
+    await waitMain(() => document.querySelector('.category-tabs .active').style.getPropertyValue('--category-light') === '#fce6d5');
+    await click(settings.getByRole('button', { name: '设置 文件分类 背景色', exact: true })); await click(settings.getByRole('button', { name: '银灰', exact: true }));
     await click(page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true }));
-    await waitMain(() => document.querySelector('.category-tabs .active').style.backgroundColor === 'rgb(71, 87, 102)');
+    await waitMain(() => document.querySelector('.category-tabs .active').style.getPropertyValue('--category-light') === '#cecece');
     await click(page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true }));
     await click(page.locator('.category-tabs + .wrap-toggle[aria-expanded="false"]'));
     await click(page.locator('[data-drag-root="' + phraseRoot + '"]'));
-    await waitMain(() => getComputedStyle(document.querySelector('.category-tabs .active')).color === 'rgb(255, 255, 255)');
+    await waitMain(() => getComputedStyle(document.querySelector('.category-tabs .active')).color === 'rgb(0, 0, 0)');
     assert.equal(await page.locator('.category-tabs .active').evaluate(el => getComputedStyle(el).boxShadow), 'none');
     const before = (await invoke('get_library')).categories.map(c => ({ id: c.id, background: c.background }));
     await click(settings.getByRole('button', { name: '设置 个人分类 背景色', exact: true })); await click(settings.getByRole('button', { name: '恢复默认颜色', exact: true }));
@@ -950,7 +960,7 @@ try {
     await transfer('confirm_import', { previewId: preview.id });
     // 个人内容仅恢复便携设置；设备设置必须经独立预览和确认，避免跨账号覆盖本机布局。
     const after = (await invoke('get_library')).settings;
-    assert.deepEqual(after, { ...before, teamsFirst: !before.teamsFirst, draftPolicy: 'insert', autoPhraseBackground: !before.autoPhraseBackground });
+    assert.deepEqual(after, { ...before, teamsFirst: !before.teamsFirst, draftPolicy: 'insert' });
     const devicePreview = await transfer('preview_import', { path: output, restoreSettings: true }, true);
     await transfer('confirm_import', { previewId: devicePreview.id }, true);
     assert.deepEqual((await invoke('get_library')).settings, before);
@@ -971,12 +981,12 @@ try {
     assert.equal((await addGroup('继承默认')).background, '');
     await choose(settings, '新增二级分类时自动配色');
     const first = await addGroup('配色售前'), second = await addGroup('配色售后');
-    assert.equal(first.background, '#dbe9f7'); assert.equal(second.background, '#d6eee8');
+    assert.equal(first.background, '#ffb3b3'); assert.equal(second.background, '#ffc18c');
     const heading = page.locator(`[data-group-id="${first.id}"]`);
     await openMenu(heading, true);
-    assert.equal(await page.getByRole('menuitemradio', { name: '雾蓝', exact: true }).getAttribute('aria-checked'), 'true');
-    await click(page.getByRole('menuitemradio', { name: '浅紫', exact: true }));
-    await page.waitForFunction(id => document.querySelector(`[data-group-id="${id}"]`)?.style.backgroundColor === 'rgb(238, 228, 247)', first.id, { polling: 50 });
+    assert.equal(await page.getByRole('menuitemradio', { name: '柔和红', exact: true }).getAttribute('aria-checked'), 'true');
+    await click(page.getByRole('menuitemradio', { name: '淡雅紫', exact: true }));
+    await page.waitForFunction(id => document.querySelector(`[data-group-id="${id}"]`)?.style.getPropertyValue('--category-light') === '#eee4f7', first.id, { polling: 50 });
     const style = locator => locator.evaluate(el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).color]);
     const groupStyle = ['rgb(238, 228, 247)', 'rgb(0, 0, 0)'];
     assert.deepEqual(await style(heading), groupStyle);
@@ -987,7 +997,7 @@ try {
       assert.notEqual(await toggle.getAttribute('aria-expanded'), expanded);
       assert.deepEqual(await style(heading), groupStyle);
     }
-    assert.deepEqual(await style(page.locator(`[data-group-id="${second.id}"]`)), ['rgb(214, 238, 232)', 'rgb(0, 0, 0)']);
+    assert.deepEqual(await style(page.locator(`[data-group-id="${second.id}"]`)), ['rgb(255, 193, 140)', 'rgb(0, 0, 0)']);
     const activeRoot = await style(rootButton);
     await choose(settings, '深色');
     await waitMain(() => document.documentElement.dataset.appearance === 'dark');
@@ -1061,8 +1071,85 @@ try {
         return root.dataset.theme === 'windows' && root.style.getPropertyValue('--windows-accent') === accent;
       }, native.accent, { polling: 50 });
       assert.equal(await view.evaluate(() => document.documentElement.hasAttribute('data-native-acrylic')), native.acrylic);
-      assert.equal(await view.evaluate(() => getComputedStyle(document.body).color), 'rgb(26, 26, 26)');
+      assert.equal(await view.evaluate(() => getComputedStyle(document.body).color), 'rgb(0, 0, 0)');
     }
+    if (native.acrylic) {
+      // DWM 开启后仍可能被 WebView 的近实色背景盖住，核对实际合成用的透明度。
+      const glass = await page.evaluate(() => {
+        const ctx = document.createElement('canvas').getContext('2d');
+        const alpha = (selector, pseudo) => {
+          ctx.clearRect(0, 0, 1, 1);
+          ctx.fillStyle = getComputedStyle(document.querySelector(selector), pseudo).backgroundColor;
+          ctx.fillRect(0, 0, 1, 1);
+          return ctx.getImageData(0, 0, 1, 1).data[3] / 255;
+        };
+        return {
+          window: alpha('.main-window'),
+          surfaces: ['.main-titlebar', '.scope-bar', '.category-wrap', '.category-tabs', '.content-list', '.main-footer'].map(selector => alpha(selector)),
+          underlay: alpha('.main-floating-tools', '::before'),
+          filter: getComputedStyle(document.querySelector('#search-bar')).backdropFilter,
+        };
+      });
+      assert.ok(glass.window > 0 && glass.window < 0.9);
+      assert.ok(glass.surfaces.every(opacity => opacity === 0));
+      assert.ok(glass.underlay < 0.5 && glass.filter.includes('blur('));
+      await click(settings.getByRole('button', { name: '界面设置', exact: true }));
+      const slider = settings.getByRole('slider', { name: '全局磨砂' });
+      for (const [key, level] of [['Home', 0], ['End', 100]]) {
+        await slider.press(key);
+        await page.waitForFunction(async level => {
+          const root = document.documentElement;
+          const library = await window.__TAURI_INTERNALS__.invoke('get_library');
+          return library.settings.mainBlur === level && root.hasAttribute('data-native-acrylic') === (level > 0);
+        }, level, { polling: 100 });
+        await settings.waitForFunction(level => {
+          const root = document.documentElement;
+          return root.hasAttribute('data-native-acrylic') === (level > 0) &&
+            Number(root.style.getPropertyValue('--glass-strength')) === level / 100;
+        }, level);
+      }
+      await check('磨砂分段控件透明，模拟系统限制、开启入口和重试恢复', async () => {
+        const material = await settings.evaluate(() => {
+          const label = document.querySelector('.settings-options label:has(input[type="radio"]:checked)');
+          const ctx = document.createElement('canvas').getContext('2d');
+          return [label.parentElement, label].map(el => {
+            ctx.clearRect(0, 0, 1, 1);
+            ctx.fillStyle = getComputedStyle(el).backgroundColor;
+            ctx.fillRect(0, 0, 1, 1);
+            return ctx.getImageData(0, 0, 1, 1).data[3];
+          });
+        });
+        assert.ok(material[0] > 0 && material[0] < material[1] && material[1] < 255);
+        for (const [issue, message] of [['transparencyOff', 'Windows 透明效果已关闭'], ['highContrast', '当前对比度主题限制了透明效果'], ['unsupported', '当前 Windows 版本暂不支持磨砂效果'], ['failed', '磨砂效果加载失败']]) {
+          await settings.evaluate(issue => {
+            window.__categoryQA.blurIssue = issue;
+            return window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'windows-theme-changed', payload: null });
+          }, issue);
+          await settings.getByText(message, { exact: true }).waitFor();
+          if (issue === 'transparencyOff') {
+            await click(settings.getByRole('button', { name: '前往开启 ↗' }));
+            await settings.waitForFunction(() => window.__categoryQA.commands.includes('open_transparency_settings'));
+          }
+        }
+        await settings.evaluate(() => { window.__categoryQA.blurIssue = null; });
+        await click(settings.getByRole('button', { name: '重试', exact: true }));
+        await settings.waitForFunction(() => document.documentElement.hasAttribute('data-native-acrylic') && !document.querySelector('.blur-status'));
+      });
+      await invoke('save_settings', { settings: { ...current, windowsTheme: true, appearance: 'light' } });
+    }
+    const checkDefaultSelection = async () => {
+      const active = page.locator('.category-tabs button.active[data-default-color]');
+      const scope = page.locator('.main-scope-tabs .scope-name.active');
+      const appearance = locator => locator.evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.backgroundColor, style.color, style.fontWeight, style.borderRadius];
+      });
+      await active.waitFor({ state: 'attached', timeout: 3000 });
+      assert.deepEqual(await appearance(active), await appearance(scope));
+    };
+    await invoke('save_settings', { settings: { ...current, windowsTheme: true, appearance: 'light', fileCategoryColor: '' } });
+    await waitMain(() => !!document.querySelector('.category-tabs button.active[data-default-color]'));
+    await checkDefaultSelection();
     await captureMain('windows-system-light.png');
     const icons = () => page.locator('.titlebar-actions [aria-pressed]').evaluateAll(buttons => buttons.map(button => {
       const path = getComputedStyle(button.querySelector('path'));
@@ -1071,13 +1158,16 @@ try {
     for (const enabled of [false, true]) {
       await invoke('save_settings', { settings: { ...current, windowsTheme: true, appearance: 'light', pinned: enabled, dock: enabled } });
       await page.waitForFunction(value => document.querySelectorAll('.titlebar-actions [aria-pressed="' + value + '"]').length === 2, String(enabled), { polling: 50 });
-      const ink = 'rgb(26, 26, 26)';
+      const ink = 'rgb(0, 0, 0)';
       assert.deepEqual(await icons(), Array(2).fill({ color: ink, fill: enabled ? ink : 'none', background: 'rgba(0, 0, 0, 0)' }));
     }
     await invoke('save_settings', { settings: { ...current, windowsTheme: true, appearance: 'dark' } });
     for (const view of [page, settings]) {
       await view.waitForFunction(() => getComputedStyle(document.body).color === 'rgb(255, 255, 255)', undefined, { polling: 50 });
     }
+    await invoke('save_settings', { settings: { ...current, windowsTheme: true, appearance: 'dark', fileCategoryColor: '' } });
+    await waitMain(() => !!document.querySelector('.category-tabs button.active[data-default-color]'));
+    await checkDefaultSelection();
     await captureMain('windows-system-dark.png');
     await settings.screenshot({ path: path.join(evidence, 'windows-settings-dark.png') });
     const fallback = await invoke('apply_windows_theme', { enabled: true, dark: true, allowAcrylic: false });

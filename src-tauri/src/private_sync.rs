@@ -23,6 +23,58 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 type Values = HashMap<(wire::Kind, String), Option<Value>>;
 type Keys = HashSet<(wire::Kind, String)>;
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncSnapshot {
+    #[serde(default)]
+    category_colors: bool,
+    #[serde(flatten)]
+    snapshot: wire::Snapshot,
+}
+
+// 旧闪云拒绝未知字段。仅保留配色偏好在账号本地，服务升级后再补齐尚未建立的云端记录。
+fn sync_color_support(store: &Store, supported: bool) -> Result<()> {
+    let feature = if supported { "1" } else { "0" };
+    let previous = local::meta(store, "categoryColors")?;
+    if supported && previous == feature {
+        return Ok(());
+    }
+    let tx = store.conn.unchecked_transaction().map_err(db_error)?;
+    for &name in local::COLOR_SETTINGS {
+        if !supported {
+            tx.execute(
+                "DELETE FROM sync_dirty WHERE kind='setting' AND id=?1",
+                [name],
+            )
+            .map_err(db_error)?;
+        } else if !tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_records WHERE kind='setting' AND id=?1)",
+                [name],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(db_error)?
+        {
+            local::bump(&tx, wire::Kind::Setting, name, true)?;
+        }
+    }
+    if supported {
+        // 旧设备已上传的自动色只补来源，已有来源和冲突记录以同步版本为准。
+        let ids = tx.prepare("SELECT c.id FROM categories c JOIN category_color_sources s USING(id)
+            JOIN sync_records r ON r.kind='category' AND r.id=c.id
+            WHERE c.kind='phrase' AND s.source='auto' AND r.conflict=0 AND json_extract(r.value,'$.colorSource') IS NULL
+            AND NOT EXISTS (SELECT 1 FROM category_default_overrides d WHERE d.id=c.id)").map_err(db_error)?
+            .query_map([], |row| row.get::<_,String>(0)).map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
+        for id in ids {
+            local::bump(&tx, wire::Kind::Category, &id, true)?;
+        }
+    }
+    if previous != feature {
+        local::set_meta(store, "categoryColors", feature)?;
+    }
+    tx.commit().map_err(db_error)
+}
+
 fn sync_interval_minutes(device: &Store) -> Result<u64> {
     Ok(local::meta(device, "syncIntervalMinutes")?
         .parse::<u64>()
@@ -626,7 +678,11 @@ impl PrivateSync {
         local::registry(device)?;
         let profile=device.conn.query_row("SELECT p.library_id,p.server,p.user_id,p.username FROM private_active a JOIN private_profiles p ON p.library_id=a.library_id WHERE a.id=1",[],|r|Ok(local::Profile{library_id:r.get(0)?,server:r.get(1)?,user_id:r.get(2)?,username:r.get(3)?})).optional().map_err(db_error)?;
         match profile {
-            Some(p) => local::open_profile(&self.dir, &p),
+            Some(p) => {
+                let store = local::open_profile(&self.dir, &p)?;
+                local::migrate_color_preferences(&store, device)?;
+                Ok(store)
+            }
             None => Store::open(&self.dir),
         }
     }
@@ -645,6 +701,7 @@ impl PrivateSync {
         state.native.cancel_candidates();
         *state.native.sequence_map.write().unwrap() = (vec![], true);
         let device = state.device_store.lock().unwrap();
+        local::migrate_color_preferences(&next, &device)?;
         let next_id = profile.map(|p| p.library_id.as_str()).unwrap_or("");
         device.conn.execute("INSERT INTO private_active VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET library_id=excluded.library_id",[next_id]).map_err(db_error)?;
         drop(device);
@@ -913,7 +970,10 @@ impl PrivateSync {
             )
         };
         // 恢复后的服务器必须先核对世代，不能先回放恢复前的固化队列。
-        let remote: wire::Snapshot = state
+        let SyncSnapshot {
+            snapshot: remote,
+            category_colors,
+        }: SyncSnapshot = state
             .teams
             .account_request(&ctx, Method::GET, "snapshot", None)
             .await?;
@@ -969,8 +1029,21 @@ impl PrivateSync {
             if local::meta(&store, "enabled")? != "1" {
                 return Ok(());
             }
+            sync_color_support(&store, category_colors)?;
             pending_changes(&store)?
         };
+        for change in &mut changes {
+            if change.kind == wire::Kind::Category {
+                if let Some(Value::Object(fields)) = &mut change.value {
+                    // 历史默认覆盖只影响本机，不能将推断结果传播给其他设备。
+                    if !category_colors
+                        || fields.get("colorSource").and_then(Value::as_str) == Some("default")
+                    {
+                        fields.remove("colorSource");
+                    }
+                }
+            }
+        }
         if changes.is_empty() {
             self.record_success(app, &ctx, &library_id, &generation)?;
             return Ok(());
@@ -1176,7 +1249,20 @@ impl PrivateSync {
             if dirty.contains_key(&k) || conflicts.contains(&k) {
                 conflicts.insert(k.clone());
             } else {
-                values.insert(k.clone(), localize(store, &record.value, &snapshot.assets)?);
+                let mut value = localize(store, &record.value, &snapshot.assets)?;
+                // 旧客户端仅重命名、排序时仍保留同一色值的本地来源。
+                if record.kind == wire::Kind::Category {
+                    if let (Some(remote), Some(Some(current))) = (&mut value, original.get(&k)) {
+                        if remote.get("colorSource").is_none()
+                            && remote["background"] == current["background"]
+                        {
+                            if let Some(source) = current.get("colorSource") {
+                                remote["colorSource"] = source.clone();
+                            }
+                        }
+                    }
+                }
+                values.insert(k.clone(), value);
             }
             changed.insert(k, record.clone());
         }
@@ -1198,9 +1284,9 @@ impl PrivateSync {
             .is_err()
         {
             let current = serde_json::to_value(applied).map_err(db_error)?;
-            for name in wire::SETTINGS {
-                if candidate[*name] != current[*name] {
-                    let k = (wire::Kind::Setting, (*name).to_owned());
+            for name in local::setting_keys() {
+                if candidate[name] != current[name] {
+                    let k = (wire::Kind::Setting, name.to_owned());
                     conflicts.insert(k.clone());
                     values.insert(k.clone(), original.get(&k).cloned().flatten());
                 }
@@ -1922,6 +2008,58 @@ mod tests {
                 .collect::<HashSet<_>>(),
             ids
         );
+    }
+    #[test]
+    fn color_source_survives_projection_and_same_color_manual_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let sync = PrivateSync::new(dir.path());
+        let root_id = id();
+        let group = id();
+        let mut value = root(&group);
+        value["parentId"] = json!(root_id);
+        value["background"] = json!("#ff6666");
+        value["colorSource"] = json!("auto");
+        let category = wire::Kind::Category;
+        sync.apply(
+            &store,
+            &snapshot(
+                1,
+                vec![
+                    (category, root_id.clone(), Some(root(&root_id))),
+                    (category, group.clone(), Some(value.clone())),
+                ],
+            ),
+        )
+        .unwrap();
+        sync.apply(
+            &store,
+            &snapshot(
+                2,
+                vec![(
+                    wire::Kind::Setting,
+                    "groupColorMode".into(),
+                    Some(json!("mixed")),
+                )],
+            ),
+        )
+        .unwrap();
+        assert_eq!(store.settings().unwrap().group_color_mode, "mixed");
+        assert_eq!(
+            store.category_color_sources("phrase").unwrap()[&group],
+            "auto"
+        );
+        value["colorSource"] = json!("manual");
+        sync.apply(
+            &store,
+            &snapshot(3, vec![(category, group.clone(), Some(value))]),
+        )
+        .unwrap();
+        assert!(!store
+            .category_color_sources("phrase")
+            .unwrap()
+            .contains_key(&group));
+        assert!(local::dirty(&store).unwrap().is_empty());
     }
     #[test]
     fn remote_category_deletion_keeps_offline_draft_dependencies_and_unrelated_changes() {

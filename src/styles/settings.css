@@ -89,6 +89,10 @@
 .settings-hint { width: 100%; margin: 0; line-height: 1.7; color: var(--theme-muted); font-size: var(--font-caption); }
 .settings-row select { width: 145px; max-width: 100%; text-align: left; }
 .settings-row select[data-setting="theme"] { width: 174px; }
+.blur-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; flex-basis: 100%; color: var(--theme-muted); font-size: var(--font-small); }
+.blur-slider { display: flex; align-items: center; gap: 8px; width: 174px; max-width: 100%; }
+.blur-slider input { flex: 1; min-width: 0; margin: 0; height: 24px; accent-color: var(--theme-accent); }
+.blur-slider output { width: 40px; text-align: right; font-variant-numeric: tabular-nums; }
 .settings-row input[type="number"] { width: 145px; max-width: 100%; text-align: left; }
 .settings-row input[type="text"] { width: 145px; max-width: 100%; text-align: left; }
 .settings-heading { display: flex; align-items: center; gap: var(--space-1); margin: 0 0 8px; font-size: var(--font-group); font-weight: 600; }

@@ -2,7 +2,20 @@
 use crate::{model::Result, private_local, store::db_error, store::Store, AppState};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
-use tauri::{Manager, State};
+use tauri::{Listener, Manager, State};
+
+/// 在创建窗口前订阅，避免快速加载时丢失首帧。等待只在后台执行，超时允许显示错误页。
+pub fn first_frame(app: &tauri::AppHandle, label: &str) -> tauri::async_runtime::JoinHandle<()> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let listener = app.once(format!("frame-ready-{label}"), move |_| {
+        let _ = send.send(());
+    });
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), receive).await;
+        app.unlisten(listener);
+    })
+}
 
 /// 页面与系统服务可能以不同顺序就绪。只合并未完成的唤起请求，不计数或重复创建窗口。
 pub struct LaunchIntent(Mutex<LaunchState>);

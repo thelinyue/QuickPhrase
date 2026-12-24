@@ -3108,7 +3108,7 @@ dependencies = [
 
 [[package]]
 name = "quickphrase"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3119,6 +3119,7 @@ dependencies = [
  "minisign",
  "minisign-verify",
  "pinyin",
+ "raw-window-handle",
  "reqwest 0.12.28",
  "rmcp",
  "rusqlite",
@@ -3137,6 +3138,7 @@ dependencies = [
  "tokio-util",
  "uuid",
  "webview2-com",
+ "window-vibrancy",
  "windows",
  "zeroize",
  "zip 9.0.1",

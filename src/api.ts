@@ -120,8 +120,8 @@ async function showWindow(route: WindowRoute, query: URLSearchParams) {
   const monitor = route === 'file-editor' ? await currentMonitor() : null;
   const available = monitor ? { width: monitor.workArea.size.width / monitor.scaleFactor, height: monitor.workArea.size.height / monitor.scaleFactor } : { width: 900, height: 600 };
   const window = new WebviewWindow(route, {
-    url: `index.html#${route}?${query}${reusable ? '&reusable=1' : ''}`,
-    visible: !reusable, focus: !reusable,
+    url: `index.html#${route}?${query}${reusable ? '&reusable=1' : '&present=1'}`,
+    visible: false, focus: false, transparent: true, noRedirectionBitmap: true, backgroundColor: [0, 0, 0, 0],
     title: managing ? `${route === 'user-management' ? '账号管理' : '共享话术管理'} · 闪语` : deleting ? '删除确认 · 闪语' : recycling ? '回收站 · 闪语' : route === 'file-sort' ? '文件快速排序 · 闪语' : route === 'editor' ? '话术编辑 · 闪语' : route === 'settings' ? '设置 · 闪语' : route === 'common-editor' ? '常用短语 · 闪语' : route === 'category-sort' ? '分类排序 · 闪语' : route === 'common-sort' ? '常用短语排序 · 闪语' : '文件关联 · 闪语',
     width: route === 'user-management' ? 620 : managing ? 680 : deleting ? 384 : recycling ? 830 : route === 'file-editor' ? 510 : route === 'common-editor' ? 380 : sort ? 550 : 594, height: route === 'user-management' ? 620 : managing ? 600 : deleting ? 256 : recycling ? 500 : route === 'file-editor' ? 250 : route === 'common-editor' ? 160 : sort ? 580 : 620,
     minWidth: route === 'user-management' ? 480 : managing ? 560 : deleting ? 384 : recycling ? 640 : route === 'file-editor' ? 450 : route === 'common-editor' ? 360 : sort ? 380 : 480, minHeight: managing ? 440 : deleting ? 256 : recycling ? 400 : route === 'file-editor' ? 230 : route === 'common-editor' ? 160 : sort ? 350 : 480,

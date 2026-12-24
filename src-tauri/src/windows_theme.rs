@@ -4,6 +4,47 @@ pub(crate) struct WindowsTheme {
     accent: Option<String>,
     accent_ink: Option<&'static str>,
     acrylic: bool,
+    issue: Option<BlurIssue>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum BlurIssue {
+    TransparencyOff,
+    HighContrast,
+    Unsupported,
+    Failed,
+}
+
+// 只允许打开固定的 Windows 颜色设置页，不接收前端传入的 URI。
+#[tauri::command]
+pub(crate) fn open_transparency_settings() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::{
+            core::w,
+            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        };
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                w!("ms-settings:colors"),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+        if result.0 as isize > 32 {
+            return Ok(());
+        }
+        Err(format!(
+            "无法打开 Windows 设置（{}），请前往个性化 → 颜色。",
+            result.0 as isize
+        ))
+    }
+    #[cfg(not(windows))]
+    Err("仅 Windows 支持此设置。".into())
 }
 
 #[tauri::command]
@@ -32,19 +73,33 @@ pub(crate) async fn apply_windows_theme(
 }
 
 #[cfg(windows)]
-pub(crate) use native::observe;
+pub(crate) use native::{observe, set_acrylic};
+
+/// 预加载窗口可能从未被激活，在显示之前就准备桌面材质。
+#[cfg(windows)]
+pub(crate) fn prepare(window: &tauri::WebviewWindow, settings: &crate::model::Settings) {
+    use crate::model::Appearance;
+    if !settings.windows_theme || settings.main_blur == 0 {
+        return;
+    }
+    let dark = match settings.appearance {
+        Appearance::System => window.theme().ok() == Some(tauri::Theme::Dark),
+        Appearance::Dark => true,
+        Appearance::Light => false,
+    };
+    native::apply(window, true, dark, true);
+}
 
 #[cfg(windows)]
 mod native {
-    use super::WindowsTheme;
+    use super::{BlurIssue, WindowsTheme};
     use tauri::{Emitter, Manager};
     use windows::{
         core::w,
         Win32::{
             Foundation::{HWND, LPARAM, LRESULT, WPARAM},
             Graphics::Dwm::{
-                DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_NONE,
-                DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
             },
             System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
             UI::{
@@ -52,9 +107,10 @@ mod native {
                 Controls::MARGINS,
                 Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
                 WindowsAndMessaging::{
-                    SystemParametersInfoW, SPI_GETHIGHCONTRAST,
-                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_DWMCOLORIZATIONCOLORCHANGED,
-                    WM_DWMCOMPOSITIONCHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WM_THEMECHANGED,
+                    GetForegroundWindow, SendMessageW, SystemParametersInfoW, SPI_GETHIGHCONTRAST,
+                    SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOWPOS,
+                    WM_DWMCOLORIZATIONCOLORCHANGED, WM_DWMCOMPOSITIONCHANGED, WM_NCACTIVATE,
+                    WM_NCDESTROY, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_WINDOWPOSCHANGED,
                 },
             },
         },
@@ -62,6 +118,38 @@ mod native {
     };
 
     const SUBCLASS: usize = 0x51505448;
+    // 多个窗口共用 UI 线程。仅给开启磨砂的 HWND 保持非客户区绘制，实际输入焦点由系统管理。
+    unsafe extern "system" fn on_acrylic(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _: usize,
+        _: usize,
+    ) -> LRESULT {
+        unsafe {
+            if message == WM_NCACTIVATE && wparam.0 == 0 {
+                return DefSubclassProc(hwnd, message, WPARAM(1), lparam);
+            }
+            // 隐藏期间设置的非客户区状态可能在无激活显示时被 DWM 重置。
+            // 同时覆盖 ShowWindow 和吸附使用的 SetWindowPos，仅重绘，不切换焦点。
+            if message == WM_WINDOWPOSCHANGED
+                && (*(lparam.0 as *const WINDOWPOS))
+                    .flags
+                    .contains(SWP_SHOWWINDOW)
+            {
+                let result = DefSubclassProc(hwnd, message, wparam, lparam);
+                if GetForegroundWindow() != hwnd {
+                    SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
+                }
+                return result;
+            }
+            if message == WM_NCDESTROY {
+                let _ = RemoveWindowSubclass(hwnd, Some(on_acrylic), SUBCLASS);
+            }
+            DefSubclassProc(hwnd, message, wparam, lparam)
+        }
+    }
 
     pub(crate) fn observe(app: &tauri::AppHandle) {
         let Some(hwnd) = app
@@ -104,7 +192,7 @@ mod native {
         }
     }
 
-    fn allows_acrylic() -> bool {
+    fn check_acrylic() -> Result<(), BlurIssue> {
         let mut high_contrast = HIGHCONTRASTW {
             cbSize: size_of::<HIGHCONTRASTW>() as u32,
             ..Default::default()
@@ -128,7 +216,13 @@ mod native {
                 Some(&mut size),
             );
         }
-        high_contrast.dwFlags.0 & HCF_HIGHCONTRASTON.0 == 0 && transparency != 0
+        if high_contrast.dwFlags.0 & HCF_HIGHCONTRASTON.0 != 0 {
+            return Err(BlurIssue::HighContrast);
+        }
+        if transparency == 0 {
+            return Err(BlurIssue::TransparencyOff);
+        }
+        Ok(())
     }
 
     pub(super) fn apply(
@@ -170,47 +264,85 @@ mod native {
             accent,
             accent_ink,
             acrylic: false,
+            issue: None,
         };
         let Some(hwnd) = window.hwnd().ok() else {
             return result;
         };
-        // 小浮条依赖全透明窗口边缘及原生命中测试，不能将整块 HWND 改为亚克力。
-        let ask_acrylic =
-            enabled && allow_acrylic && window.label() != "minimized-float" && allows_acrylic();
-        let immersive: i32 = dark.into();
-        let backdrop = if ask_acrylic {
-            DWMSBT_TRANSIENTWINDOW
-        } else {
-            DWMSBT_NONE
+        let transparent = enabled
+            && allow_acrylic
+            && window
+                .set_background_color(Some(tauri::window::Color(0, 0, 0, 0)))
+                .is_ok();
+        match unsafe { set_acrylic(hwnd, transparent, dark) } {
+            Ok(active) => result.acrylic = active,
+            Err(issue) => result.issue = Some(issue),
+        }
+        result
+    }
+
+    /// 只在窗口所属线程、HWND 存活期间同步使用借用的原生句柄。
+    pub(crate) unsafe fn set_acrylic(
+        hwnd: HWND,
+        enabled: bool,
+        dark: bool,
+    ) -> Result<bool, BlurIssue> {
+        use raw_window_handle::{Win32WindowHandle, WindowHandle};
+        let Some(handle) = std::num::NonZeroIsize::new(hwnd.0 as isize) else {
+            return Err(BlurIssue::Failed);
         };
+        let window = unsafe { WindowHandle::borrow_raw(Win32WindowHandle::new(handle).into()) };
+        let immersive: i32 = dark.into();
         let margins = MARGINS {
             cxLeftWidth: -1,
             ..Default::default()
         };
-        let acrylic = unsafe {
+        unsafe {
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_USE_IMMERSIVE_DARK_MODE,
                 (&raw const immersive).cast(),
                 size_of_val(&immersive) as u32,
             );
-            // 较旧系统拒绝公开的 backdrop 属性，WebView 继续使用实色样式。
-            let applied = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                (&raw const backdrop).cast(),
-                size_of_val(&backdrop) as u32,
-            )
-            .is_ok();
-            if !ask_acrylic {
-                let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
-            }
-            ask_acrylic && applied && DwmExtendFrameIntoClientArea(hwnd, &margins).is_ok()
+        }
+        // 新系统用 DWM backdrop，旧系统由 window-vibrancy 选择兼容合成接口。
+        let tint = if dark {
+            (24, 24, 24, 60)
+        } else {
+            (255, 255, 255, 60)
         };
-        result.acrylic = acrylic
-            && window
-                .set_background_color(Some(tauri::window::Color(0, 0, 0, 0)))
-                .is_ok();
-        result
+        let status = if enabled {
+            check_acrylic().and_then(|()| {
+                window_vibrancy::apply_acrylic(window, Some(tint)).map_err(|err| match err {
+                    window_vibrancy::Error::UnsupportedPlatformVersion(_)
+                    | window_vibrancy::Error::UnsupportedPlatform(_) => BlurIssue::Unsupported,
+                    _ => BlurIssue::Failed,
+                })?;
+                unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }
+                    .map_err(|_| BlurIssue::Failed)?;
+                Ok(true)
+            })
+        } else {
+            Ok(false)
+        };
+        let acrylic = matches!(status, Ok(true));
+        unsafe {
+            let changed = if acrylic {
+                SetWindowSubclass(hwnd, Some(on_acrylic), SUBCLASS, 0).as_bool()
+            } else {
+                let _ = window_vibrancy::clear_acrylic(window);
+                let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
+                RemoveWindowSubclass(hwnd, Some(on_acrylic), SUBCLASS).as_bool()
+            };
+            if changed && GetForegroundWindow() != hwnd {
+                SendMessageW(
+                    hwnd,
+                    WM_NCACTIVATE,
+                    Some(WPARAM(acrylic as usize)),
+                    Some(LPARAM(0)),
+                );
+            }
+        }
+        status
     }
 }

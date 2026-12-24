@@ -22,10 +22,10 @@ fn source(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
         .filter(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true))
 }
 
-#[tauri::command(async)]
-pub fn open_search_history_confirm(
+#[tauri::command]
+pub async fn open_search_history_confirm(
     app: tauri::AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     window: tauri::Window,
     library_id: String,
 ) -> Result<()> {
@@ -57,7 +57,7 @@ pub fn open_search_history_confirm(
         .management_windows
         .search_history_confirm
         .store(1, Ordering::Release);
-    let result = (|| -> Result<()> {
+    let result: Result<()> = async {
         let monitor = parent
             .current_monitor()
             .map_err(|e| e.to_string())?
@@ -67,9 +67,13 @@ pub fn open_search_history_confirm(
         let width = 384.0_f64.min(work.size.width as f64 / scale);
         let height = 256.0_f64.min(work.size.height as f64 / scale);
         let url = format!("index.html#{LABEL}?libraryId={library_id}");
+        let frame = crate::startup::first_frame(&app, LABEL);
         let popup =
             tauri::WebviewWindowBuilder::new(&app, LABEL, tauri::WebviewUrl::App(url.into()))
                 .title("提示")
+                .transparent(true)
+                .no_redirection_bitmap(true)
+                .background_color(tauri::window::Color(0, 0, 0, 0))
                 .inner_size(width, height)
                 .decorations(false)
                 .resizable(false)
@@ -88,6 +92,7 @@ pub fn open_search_history_confirm(
             ))
             .map_err(|e| e.to_string())?;
         let actual = popup.scale_factor().map_err(|e| e.to_string())?;
+        let _ = frame.await;
         drop(private_commands::active_store(&state, Some(&library_id))?);
         if source(&app).is_none()
             || state
@@ -144,7 +149,8 @@ pub fn open_search_history_confirm(
             })
             .map_err(|e| e.to_string())?;
         Ok(())
-    })();
+    }
+    .await;
     if result.is_err() {
         finish(&app, &state, false)?;
     }

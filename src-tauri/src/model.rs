@@ -259,12 +259,15 @@ pub struct Settings {
     /// 系统配色以设备为单位，保留既有云同步主题字段的兼容值。
     #[serde(default)]
     pub windows_theme: bool,
+    /// 本机全局磨砂强度，0 使用实色。旧配置由 Settings::default 补齐。
+    pub main_blur: u8,
     #[serde(default)]
     pub appearance: Appearance,
     /// 全局默认颜色与单条话术、单个分类的独立配色分开保存。
     pub title_color: String,
     pub phrase_category_color: String,
     pub auto_group_color: bool,
+    pub group_color_mode: String,
     pub auto_phrase_background: bool,
     pub file_category_color: String,
     pub files_first: bool,
@@ -320,10 +323,12 @@ impl Default for Settings {
             remember_dock: true,
             theme: "default".into(),
             windows_theme: true,
+            main_blur: 60,
             appearance: Appearance::System,
             title_color: "#ff5100".into(),
             phrase_category_color: String::new(),
             auto_group_color: false,
+            group_color_mode: "soft".into(),
             auto_phrase_background: false,
             file_category_color: String::new(),
             files_first: false,
@@ -363,6 +368,9 @@ impl Settings {
         if !["enter", "ctrl-enter"].contains(&self.enter.as_str()) || self.interval > 10_000 {
             return Err("发送按键或分段间隔无效（间隔应为0—10000毫秒）。".into());
         }
+        if self.main_blur > 100 {
+            return Err("全局磨砂强度应为 0—100。".into());
+        }
         if !(10..=18).contains(&self.font_size)
             || !["left", "right"].contains(&self.dock_side.as_str())
             || !["fuzzy", "exact"].contains(&self.search_mode.as_str())
@@ -389,6 +397,12 @@ impl Settings {
         .contains(&self.theme.as_str())
         {
             return Err("请选择有效的主题风格。".into());
+        }
+        if !matches!(
+            self.group_color_mode.as_str(),
+            "light" | "soft" | "vivid" | "mixed"
+        ) {
+            return Err("请选择有效的分类配色偏好。".into());
         }
         for color in [
             &self.title_color,

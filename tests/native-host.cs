@@ -205,6 +205,15 @@ public static class ShanyuTestHost {
                 if(action=="focus") {form.WindowState=FormWindowState.Normal;form.Activate();SetForegroundWindow(form.Handle);input.Focus();input.SelectionStart=input.TextLength;Flush();}
                 if(action=="reserve-hotkey") {Record("hotkey-reserved",RegisterHotKey(form.Handle,0x5351,Convert.ToUInt32(command["modifiers"]),Convert.ToUInt32(command["key"])));}
                 if(action=="release-hotkey") {UnregisterHotKey(form.Handle,0x5351);}
+                // 在普通字母专项中关闭当前输入框的组字，同时保留投递前核验所需的 IME 窗口。
+                if(action=="direct-input" && !imeEnabled && input.Focused) {
+                    input.ImeMode=ImeMode.Off;
+                    var context=ImmGetContext(input.Handle);
+                    if(context!=IntPtr.Zero) {
+                        try {ImmSetOpenStatus(context,false);}
+                        finally {ImmReleaseContext(input.Handle,context);}
+                    }
+                }
                 if(action=="blur") {alternate.Focus();Record("focus-changed",true);}
                 if(action=="focus-roundtrip") {alternate.Focus();input.Focus();Record("focus-roundtrip",true);}
                 if(action=="ime-on" && imeEnabled) {EnableInputMethod();}

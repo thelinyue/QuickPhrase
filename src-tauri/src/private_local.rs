@@ -10,6 +10,22 @@ use serde_json::Value;
 use shanyu_team_model::{private as wire, Category as WireCategory};
 use std::{collections::HashMap, path::Path};
 
+// 私人快照的可选扩展。旧闪云仅接收基础字段，账号本地仍记录用户的配色偏好。
+pub const COLOR_SETTINGS: &[&str] = &["autoGroupColor", "groupColorMode", "autoPhraseBackground"];
+pub fn setting_keys() -> impl Iterator<Item = &'static str> {
+    wire::SETTINGS.iter().chain(COLOR_SETTINGS).copied()
+}
+pub fn is_setting(key: &str) -> bool {
+    wire::SETTINGS.contains(&key) || COLOR_SETTINGS.contains(&key)
+}
+pub fn valid_setting(key: &str, value: &Value) -> bool {
+    match key {
+        "autoGroupColor" | "autoPhraseBackground" => value.is_boolean(),
+        "groupColorMode" => matches!(value.as_str(), Some("light" | "soft" | "vivid" | "mixed")),
+        _ => wire::validate_setting(key, value),
+    }
+}
+
 pub fn init(store: &Store) -> Result<()> {
     store.conn.execute_batch("CREATE TABLE IF NOT EXISTS sync_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sync_clock(id INTEGER PRIMARY KEY,value INTEGER NOT NULL); INSERT OR IGNORE INTO sync_clock VALUES(1,0);
@@ -267,8 +283,14 @@ fn category(c: &Category) -> Value {
 pub fn local_records(store: &Store) -> Result<HashMap<(wire::Kind, String), Option<Value>>> {
     let lib = store.library()?;
     let mut records = HashMap::new();
+    let sources = store.color_sources_for_sync()?;
     for c in lib.categories.iter().filter(|c| c.kind == "phrase") {
-        records.insert((wire::Kind::Category, c.id.clone()), Some(category(c)));
+        let mut value = category(c);
+        if !c.background.is_empty() {
+            let source = sources.get(&c.id).map(String::as_str).unwrap_or("manual");
+            value["colorSource"] = Value::String(source.into());
+        }
+        records.insert((wire::Kind::Category, c.id.clone()), Some(value));
     }
     for p in lib.phrases {
         records.insert(
@@ -288,7 +310,7 @@ pub fn local_records(store: &Store) -> Result<HashMap<(wire::Kind, String), Opti
         records.insert((wire::Kind::Recycle, r.id.clone()), Some(value));
     }
     let settings = serde_json::to_value(lib.settings).map_err(db_error)?;
-    for key in wire::SETTINGS {
+    for key in setting_keys() {
         let desired: Option<String> = store
             .conn
             .query_row(
@@ -299,10 +321,10 @@ pub fn local_records(store: &Store) -> Result<HashMap<(wire::Kind, String), Opti
             .optional()
             .map_err(db_error)?;
         records.insert(
-            (wire::Kind::Setting, (*key).into()),
+            (wire::Kind::Setting, key.into()),
             Some(match desired {
                 Some(v) => serde_json::from_str(&v).map_err(db_error)?,
-                None => settings[*key].clone(),
+                None => settings[key].clone(),
             }),
         );
     }
@@ -312,9 +334,9 @@ pub fn local_records(store: &Store) -> Result<HashMap<(wire::Kind, String), Opti
 pub fn save_setting_changes(tx: &Transaction<'_>, old: &Settings, next: &Settings) -> Result<()> {
     let old = serde_json::to_value(old).map_err(db_error)?;
     let next = serde_json::to_value(next).map_err(db_error)?;
-    for key in wire::SETTINGS {
-        if old[*key] != next[*key] {
-            tx.execute("INSERT INTO sync_desired_settings VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET value=excluded.value",params![key,next[*key].to_string()]).map_err(db_error)?;
+    for key in setting_keys() {
+        if old[key] != next[key] {
+            tx.execute("INSERT INTO sync_desired_settings VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET value=excluded.value",params![key,next[key].to_string()]).map_err(db_error)?;
             tx.execute("UPDATE sync_clock SET value=value+1 WHERE id=1", [])
                 .map_err(db_error)?;
             tx.execute("INSERT INTO sync_dirty VALUES('setting',?1,(SELECT value FROM sync_clock WHERE id=1)) ON CONFLICT(kind,id) DO UPDATE SET revision=excluded.revision",[key]).map_err(db_error)?;
@@ -437,7 +459,10 @@ pub fn project_in(
         }
     }
     for ((kind, key), value) in records {
-        if *kind == wire::Kind::Setting && (confirm_settings || !wire::requires_confirmation(key)) {
+        if *kind == wire::Kind::Setting
+            && is_setting(key)
+            && (confirm_settings || !wire::requires_confirmation(key))
+        {
             if let Some(value) = value {
                 settings[key] = value.clone();
             }
@@ -483,6 +508,26 @@ pub fn project_in(
             params![c.id, c.name, c.parent_id, c.position, c.background],
         )
         .map_err(db_error)?;
+        let source = records
+            .get(&(wire::Kind::Category, c.id.clone()))
+            .and_then(Option::as_ref)
+            .and_then(|v| v["colorSource"].as_str());
+        if let Some(source @ ("auto" | "legacy" | "default")) = source {
+            let stored = if source == "default" {
+                "legacy"
+            } else {
+                source
+            };
+            tx.execute(
+                "INSERT INTO category_color_sources VALUES(?1,?2)",
+                params![c.id, stored],
+            )
+            .map_err(db_error)?;
+            if source == "default" {
+                tx.execute("INSERT INTO category_default_overrides VALUES(?1)", [&c.id])
+                    .map_err(db_error)?;
+            }
+        }
     }
     for p in phrases {
         write_phrase(tx, &p)?;
@@ -530,6 +575,29 @@ pub fn registry(store: &Store) -> Result<()> {
 pub fn find_profile(store: &Store, server: &str, user: &str) -> Result<Option<Profile>> {
     store.conn.query_row("SELECT library_id,server,user_id,username FROM private_profiles WHERE server=?1 AND user_id=?2",params![server,user],|r|Ok(Profile{library_id:r.get(0)?,server:r.get(1)?,user_id:r.get(2)?,username:r.get(3)?})).optional().map_err(db_error)
 }
+// 旧版本在设备库保存两个自动配色开关。仅为已经存在的旧账号库接续一次，
+// 新账号和已经同步过配色的账号继续使用各自偏好。
+pub fn migrate_color_preferences(store: &Store, device: &Store) -> Result<()> {
+    if store.dir == device.dir {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    let old = tx.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE id=1 AND json_type(content,'$.groupColorMode') IS NULL)", [], |row| row.get::<_,bool>(0)).map_err(db_error)?;
+    if old {
+        let mut settings = store.settings()?;
+        let previous = device.settings()?;
+        settings.auto_group_color = previous.auto_group_color;
+        settings.auto_phrase_background = previous.auto_phrase_background;
+        tx.execute(
+            "UPDATE settings SET content=?1 WHERE id=1",
+            [serde_json::to_string(&settings).map_err(db_error)?],
+        )
+        .map_err(db_error)?;
+    }
+    tx.commit().map_err(db_error)
+}
+
 pub fn open_profile(dir: &Path, profile: &Profile) -> Result<Store> {
     let store = Store::open(&dir.join("private").join(&profile.library_id))?;
     init(&store)?;

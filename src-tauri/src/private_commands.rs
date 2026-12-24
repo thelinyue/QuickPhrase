@@ -46,8 +46,8 @@ pub fn combined_settings(store: &Store, device: &Store) -> Result<Settings> {
     }
     let mut settings = serde_json::to_value(device.settings()?).map_err(db_error)?;
     let personal = serde_json::to_value(store.settings()?).map_err(db_error)?;
-    for key in wire::SETTINGS {
-        settings[*key] = personal[*key].clone();
+    for key in local::setting_keys() {
+        settings[key] = personal[key].clone();
     }
     serde_json::from_value(settings).map_err(db_error)
 }
@@ -542,8 +542,8 @@ pub fn apply_private_settings(
     let runtime = combined_settings(&store, &state.device_store.lock().unwrap())?;
     let mut runtime_value = serde_json::to_value(runtime).map_err(db_error)?;
     let next = serde_json::to_value(&settings).map_err(db_error)?;
-    for key in wire::SETTINGS {
-        runtime_value[*key] = next[*key].clone();
+    for key in local::setting_keys() {
+        runtime_value[key] = next[key].clone();
     }
     let runtime: Settings = serde_json::from_value(runtime_value).map_err(db_error)?;
     state.native.apply_settings(&runtime)?;

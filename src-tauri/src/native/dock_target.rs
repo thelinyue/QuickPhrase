@@ -72,7 +72,8 @@ impl Default for DockTargetProbe {
         let observation = Arc::new(Mutex::new(Observation::default()));
         let shared = observation.clone();
         let (wake, rx) = mpsc::sync_channel(1);
-        std::thread::spawn(move || unsafe { detect_loop(shared, rx) });
+        let monitor = std::thread::current();
+        std::thread::spawn(move || unsafe { detect_loop(shared, rx, monitor) });
         Self {
             observation,
             wake,
@@ -88,6 +89,16 @@ impl DockTargetProbe {
         if !extend && (window != self.foreground || window == 0) {
             let target = candidate(foreground);
             if self.observation.lock().unwrap().select(target) {
+                let _ = self.wake.try_send(());
+            }
+        } else if !extend && window != 0 {
+            // 恢复动画可能先切前台、再解除最小化。已识别但尚未可用的目标立即复核。
+            let current = self.observation.lock().unwrap();
+            if current.target.is_some_and(|t| t.window == window)
+                && current.confirmed_at.is_none()
+                && !IsIconic(foreground).as_bool()
+                && IsWindowVisible(foreground).as_bool()
+            {
                 let _ = self.wake.try_send(());
             }
         }
@@ -180,7 +191,11 @@ pub(super) unsafe fn supports_keyboard_replacement(window: HWND) -> bool {
     candidate(window).is_some()
 }
 
-unsafe fn detect_loop(shared: Arc<Mutex<Observation>>, rx: mpsc::Receiver<()>) {
+unsafe fn detect_loop(
+    shared: Arc<Mutex<Observation>>,
+    rx: mpsc::Receiver<()>,
+    monitor: std::thread::Thread,
+) {
     let mut failed = false;
     loop {
         if matches!(
@@ -199,10 +214,13 @@ unsafe fn detect_loop(shared: Arc<Mutex<Observation>>, rx: mpsc::Receiver<()>) {
             log::warn!("无法确认企业微信窗口的位置，已停止自动吸附。");
         }
         failed = result.is_err();
-        shared
-            .lock()
-            .unwrap()
-            .publish(revision, result.unwrap_or(false), Instant::now());
+        let mut current = shared.lock().unwrap();
+        let previous = current.confirmed_at.is_some();
+        current.publish(revision, result.unwrap_or(false), Instant::now());
+        // 新结论立即应用，周期复核不引入额外的跟随循环。
+        if current.confirmed_at.is_some() != previous {
+            monitor.unpark();
+        }
     }
 }
 

@@ -1,3 +1,4 @@
+import { useWindowBlur } from './windowsTheme';
 import { Button } from './ui';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
@@ -5,7 +6,7 @@ import { confirm } from '@tauri-apps/plugin-dialog';
 import { call, openWindow } from './api';
 import type { CommonPhrase, Library } from './types';
 
-interface MenuPayload { requestId: string; libraryId: string; phraseId: string | null; canSort: boolean; theme: string; appearance?: import('./types').Appearance }
+interface MenuPayload { requestId: string; libraryId: string; phraseId: string | null; canSort: boolean; theme: string; mainBlur?: number; appearance?: import('./types').Appearance }
 interface MenuAction { requestId: string; action: 'add' | 'edit' | 'delete' | 'sort' | null; restore: boolean }
 // 只比较有序短语及其修订；无关话术刷新或修订映射的键顺序变化不应关闭管理菜单。
 const menuContents = (library: Library) => JSON.stringify([library.libraryId, library.commonPhrases.map(p => [p, library.privateRevisions?.[`common:${p.id}`]])]);
@@ -67,6 +68,7 @@ export function useCommonMenu(library: Library, onError: (message: string) => vo
 /** 独立轻量窗口只渲染菜单，不读取话术库；键盘和鼠标共用同一组允许的管理动作。 */
 export function CommonMenuWindow() {
   const [payload, setPayload] = useState<MenuPayload | null>(null);
+  useWindowBlur(payload?.mainBlur);
   const [error, setError] = useState(''); const root = useRef<HTMLElement>(null); const pending = useRef(false);
   useEffect(() => {
     let disposed = false, received = false, off: (() => void) | undefined;

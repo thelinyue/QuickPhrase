@@ -19,6 +19,8 @@ pub struct Payload {
     pub theme: String,
     #[serde(default)]
     pub appearance: crate::model::Appearance,
+    #[serde(default)]
+    pub main_blur: u8,
 }
 
 pub struct OpenMenu {
@@ -164,6 +166,7 @@ pub fn open_common_menu(
             let settings = state.native.settings.read().unwrap();
             payload.theme = settings.effective_theme().to_owned();
             payload.appearance = settings.appearance;
+            payload.main_blur = settings.main_blur;
         }
     }
     let old = state

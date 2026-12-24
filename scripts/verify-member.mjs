@@ -54,15 +54,22 @@ async function memberCandidate(expected = true, letters = false, invalidate, del
     }
     assert.equal((await native(['-Handle', String(info.hwnd)])).foreground, info.hwnd);
     if (ime) { await control('focus'); await control('ime-on'); }
-    await native(letters ? ['-Action', 'key', '-Keys', '89,67'] : ['-Action', 'key', '-Key', '122', '-Ctrl', '-Shift']);
+    if (letters && !ime) await control('direct-input');
+    const key = (...args) => native(['-Handle', String(info.hwnd), '-Action', 'key', ...args]);
+    if (letters) await key('-Keys', '89,67');
+    else await key('-Key', '122', '-Ctrl', '-Shift');
+    if (letters && !ime) {
+      await until(async () => JSON.parse(await fs.readFile(events, 'utf8')), state => state.draft === '已有草稿：yc');
+    }
     if (!expected) { await delay(250); assert.equal(await invoke('get_shortcut_candidates'), null); return; }
     const payload = await until(() => invoke('get_shortcut_candidates'), Boolean, 6000);
     const members = await invoke('get_member_view');
     assert.deepEqual(payload.phrases.map(p => p.id), [members.phrases[0].id]);
     assert.equal(payload.memberEpoch, members.sessionEpoch);
     assert.equal(payload.target.hwnd, info.hwnd);
-    const window = await native(['-ProcessId', String(app.pid), '-Title', '快捷键候选 · 闪语']);
-    assert.equal(window.visible, true); assert.equal(window.foreground, info.hwnd);
+    // 候选数据先于 WebView 首帧就绪，等原生窗口实际显示后再核对前台。
+    const window = await until(() => native(['-ProcessId', String(app.pid), '-Title', '快捷键候选 · 闪语']), view => view.visible, 6000);
+    assert.equal(window.foreground, info.hwnd);
     if (ime) {
       const state = await imeState('重启后未修改设置直接Y+C');
       assert.ok(state.open && (state.conversion & 1) && state.compositionBytes >= 4 && state.focused);
@@ -70,7 +77,7 @@ async function memberCandidate(expected = true, letters = false, invalidate, del
     }
     if (deliver) {
       const report = await invoke('submit_shortcut_candidate', { index: 0, mode: 'insert' });
-      assert.equal(report.status, 'submitted'); assert.equal(report.completedBlocks, 3);
+      assert.equal(report.status, 'submitted', report.error); assert.equal(report.completedBlocks, 3);
       const result = await until(async () => JSON.parse(await fs.readFile(events, 'utf8')), value => value.events.some(e => e.kind === 'paste-files'));
       assert.equal(result.draft, '已有草稿：成员联调内容');
       assert.equal(result.events.filter(e => e.kind === (keyboard ? 'trigger-backspace' : 'trigger-clear')).length, keyboard ? 2 : 1);
@@ -79,13 +86,13 @@ async function memberCandidate(expected = true, letters = false, invalidate, del
     } else if (invalidate) {
       await invalidate();
       await until(() => invoke('get_shortcut_candidates'), value => value === null);
-    } else await native(['-Action', 'key', '-Key', '27']);
+    } else await key('-Key', '27');
     if (ime) {
       for (const enabled of [false, true]) {
-        await native(['-Action', 'key', '-Key', '27']);
+        await key('-Key', '27');
         const settings = (await invoke('get_library')).settings;
         await invoke('save_settings', { settings: { ...settings, customHotkeys: enabled } });
-        await native(['-Action', 'key', '-Key', '89']);
+        await key('-Key', '89');
         const state = await imeState(`自定义快捷键${enabled ? '开启' : '关闭'}单按Y`);
         assert.ok(state.compositionBytes > 0 && state.focused);
         assert.equal(await invoke('get_shortcut_candidates'), null);
@@ -159,6 +166,8 @@ try {
   await check('来源本人同步图文附件，开放共享先选择范围再生效', async () => {
     sourceRoot = await category('常用'); group = await category('二级分类', sourceRoot); secretRoot = await category('不分享');
     const [image] = await invoke('import_images', { paths: [path.join(repo, 'src-tauri/icons/icon.png')] });
+    const categoryRecord = (await invoke('get_library')).categories.find(c => c.id === group);
+    await invoke('save_category', { category: { ...categoryRecord, background: '#549eff' }, colorSource: 'manual' });
     const external = path.join(evidence, '原附件.txt'); await fs.writeFile(external, 'member-attachment');
     sourcePhrase = await invoke('save_phrase', { phrase: { id: '', rootId: sourceRoot, groupId: group, title: '成员验收话术', color: '', background: '', shortcut: '', position: 0, segments: [{ blocks: [{ kind: 'text', text: '成员联调内容' }, image, { kind: 'file', path: external, name: '原附件.txt' }] }] } });
     await invoke('save_common_phrase', { phrase: { id: '', text: '私人短语', position: 0 } });
@@ -195,6 +204,7 @@ try {
     assert.equal(await page.getByRole('menuitem', { name: '编辑', exact: true }).count(), 0); assert.equal(await page.getByRole('menuitem', { name: '复制到共享话术', exact: true }).count(), 0);
     await page.screenshot({ path: path.join(evidence, 'readonly-actions.png') }); await page.keyboard.press('Escape');
     const own = await invoke('get_library'); assert.equal(own.phrases.length, 1); assert.equal(own.phrases[0].id, ownId); assert.equal(own.categories.length, 1);
+    assert.equal(member.categories.find(c => c.parentId).background, '#549eff');
     await assert.rejects(invoke('save_category', { category: { ...member.categories[0], name: '禁止修改' } }));
     await assert.rejects(invoke('save_phrase', { phrase: { ...member.phrases[0], title: '禁止修改' } }));
     const syncLabel = await view.locator('.private-sync-settings .sync-row > strong').evaluate(el => { const range = document.createRange(); range.selectNodeContents(el); return { wrap: getComputedStyle(el).whiteSpace, lines: range.getClientRects().length }; });

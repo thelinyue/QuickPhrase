@@ -1,48 +1,107 @@
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+
+type BlurIssue = 'transparencyOff' | 'highContrast' | 'unsupported' | 'failed';
+let blurIssue: BlurIssue | null = null;
+const subscribers = new Set<() => void>();
+function subscribe(listener: () => void) {
+  subscribers.add(listener);
+  return () => { subscribers.delete(listener); };
+}
+function setBlurIssue(issue: BlurIssue | null) {
+  if (issue === blurIssue) return;
+  blurIssue = issue;
+  subscribers.forEach(listener => listener());
+}
+export function useBlurIssue() {
+  return useSyncExternalStore(subscribe, () => blurIssue);
+}
 
 interface WindowsTheme {
   accent: string | null;
   accentInk: string | null;
   acrylic: boolean;
+  issue: BlurIssue | null;
 }
 
-/** 保留 WebView 的焦点和输入区域，通过窗口背景暴露 DWM 材质。 */
+/** 拖动时各窗口共用临时值，保存或取消后切回本机设置。 */
+export function useWindowBlur(saved?: number) {
+  const [preview, setPreview] = useState<number | null>(null);
+  useEffect(() => {
+    const off = listen<number | null>('blur-preview', ({ payload }) => setPreview(payload));
+    return () => { void off.then(stop => stop()); };
+  }, []);
+  useLayoutEffect(() => {
+    const level = preview ?? saved;
+    // 复用窗口在新会话取数时沿用上一次材质，避免短暂切回默认强度。
+    if (level == null) return;
+    const root = document.documentElement;
+    root.style.setProperty('--glass-strength', String(level / 100));
+    root.toggleAttribute('data-blur-off', level === 0);
+  }, [preview, saved]);
+}
+
+let refreshTheme: (force?: boolean) => Promise<void> = async () => {};
+
+/** 隐藏的 WebView2 可能暂停动画帧。优先等一次绘制机会，超时仍允许原生窗口显示。 */
+export async function prepareFirstFrame() {
+  await refreshTheme();
+  await new Promise<void>(resolve => {
+    const frame = requestAnimationFrame(() => { clearTimeout(fallback); resolve(); });
+    const fallback = setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, 34);
+  });
+}
+
+/** 同一窗口的复用、聚焦和重复属性写入共享已有材质。系统配置变更才强制刷新。 */
 export function startWindowsTheme() {
   const root = document.documentElement;
   const forcedColors = matchMedia('(forced-colors: active)');
-  let applied = false;
+  let key = '';
   let revision = 0;
-  let timer: ReturnType<typeof setTimeout>;
-  const update = () => {
-    clearTimeout(timer);
-    const request = ++revision;
+  let pending = Promise.resolve();
+  refreshTheme = (force = false) => {
     const enabled = root.dataset.theme === 'windows';
-    if (!enabled) root.removeAttribute('data-native-acrylic');
-    if (!enabled && !applied) return;
-    applied = enabled;
-    timer = setTimeout(() => {
-      const dark = root.dataset.appearance === 'dark' ||
-        (root.dataset.appearance === 'system' && root.hasAttribute('data-system-dark'));
-      void invoke<WindowsTheme>('apply_windows_theme', { enabled, dark, allowAcrylic: !forcedColors.matches }).then(theme => {
-        if (request !== revision) return;
-        if (theme.accent) root.style.setProperty('--windows-accent', theme.accent);
-        else root.style.removeProperty('--windows-accent');
-        if (theme.accentInk) root.style.setProperty('--windows-accent-ink', theme.accentInk);
-        else root.style.removeProperty('--windows-accent-ink');
-        root.toggleAttribute('data-native-acrylic', theme.acrylic);
-      }).catch(() => {
-        if (request === revision) root.removeAttribute('data-native-acrylic');
-      });
-    }, 60);
+    const dark = root.dataset.appearance === 'dark' ||
+      (root.dataset.appearance === 'system' && root.hasAttribute('data-system-dark'));
+    const requested = enabled && !root.hasAttribute('data-blur-off');
+    const allowAcrylic = requested && !forcedColors.matches;
+    const next = enabled ? [dark, requested, allowAcrylic].join('/') : '';
+    if (key === next && (!force || !enabled)) return pending;
+    key = next;
+    const request = ++revision;
+    if (!allowAcrylic) root.removeAttribute('data-native-acrylic');
+    if (!requested) setBlurIssue(null);
+    const apply = (theme?: WindowsTheme) => {
+      if (request !== revision) return;
+      if (theme?.accent) root.style.setProperty('--windows-accent', theme.accent);
+      else root.style.removeProperty('--windows-accent');
+      if (theme?.accentInk) root.style.setProperty('--windows-accent-ink', theme.accentInk);
+      else root.style.removeProperty('--windows-accent-ink');
+      root.toggleAttribute('data-native-acrylic', !!theme?.acrylic && allowAcrylic);
+      const fallback = forcedColors.matches ? 'highContrast' : 'failed';
+      setBlurIssue(requested && !theme?.acrylic ? theme?.issue ?? fallback : null);
+    };
+    // IPC 异常时先显示对应明暗的实色界面；迟到回执只允许更新同一代主题。
+    pending = new Promise<void>(resolve => {
+      const timeout = setTimeout(() => { apply(); resolve(); }, 500);
+      void invoke<WindowsTheme>('apply_windows_theme', { enabled, dark, allowAcrylic })
+        .then(apply, () => apply()).finally(() => { clearTimeout(timeout); resolve(); });
+    });
+    return pending;
   };
+  const update = () => { void refreshTheme(); };
   new MutationObserver(update).observe(root, {
     attributes: true,
-    attributeFilter: ['data-theme', 'data-appearance', 'data-system-dark'],
+    attributeFilter: ['data-theme', 'data-appearance', 'data-system-dark', 'data-blur-off'],
   });
-  window.addEventListener('focus', update);
+  window.addEventListener('focus', () => { void refreshTheme(blurIssue !== null); });
   forcedColors.addEventListener('change', update);
-  void listen('windows-theme-changed', update).catch(() => {});
+  let timer: ReturnType<typeof setTimeout>;
+  void listen('windows-theme-changed', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { void refreshTheme(true); }, 50);
+  }).catch(() => {});
   update();
 
   // HTML dialog 位于 top layer。只挖空窗口内的底层内容，保留原弹窗的焦点、键盘与关闭语义。

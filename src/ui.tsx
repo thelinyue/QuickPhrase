@@ -6,7 +6,7 @@ import { categoryLabel, type Category, type PhraseColor } from './types';
 import type { NoticeKind } from './notices';
 import { useModalClose } from './close';
 import { createPortal } from 'react-dom';
-import { categoryColors } from './categoryColors';
+import { categoryColors, categoryStyle } from './categoryColors';
 
 type ButtonProps = ComponentPropsWithRef<'button'> & {
   variant?: 'primary' | 'secondary' | 'ghost' | 'text';
@@ -185,9 +185,40 @@ export function PhraseBackgroundField({ initial, title, ink, defaultInk }: { ini
   const [value, setValue] = useState(initial);
   return <><input type="hidden" name="background" value={value} /><PhraseBackgroundPalette value={value} title={title} ink={ink} defaultInk={defaultInk} onChange={setValue} /></>;
 }
+type ColorActions = {
+  value: string; disabled?: boolean; onChange: (color: string) => void;
+  onPreview?: (color: string | null) => void;
+};
+
+export function CategoryColorGrid({ value, disabled, onChange, onPreview, menu = false }: ColorActions & { menu?: boolean }) {
+  const preview = useRef(onPreview);
+  preview.current = onPreview;
+  useEffect(() => {
+    // Esc、切页和窗口失焦都可能绕过鼠标离开事件。
+    const cancel = () => preview.current?.(null);
+    window.addEventListener('blur', cancel);
+    return () => { window.removeEventListener('blur', cancel); cancel(); };
+  }, []);
+  return <div className="category-color-grid category-swatches" role="group" aria-label="分类背景色色板" onKeyDown={e => {
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -8, ArrowDown: 8 }[e.key];
+    if (!step) return;
+    const buttons = [...e.currentTarget.querySelectorAll('button')];
+    const next = buttons[buttons.indexOf(e.target as HTMLButtonElement) + step];
+    if (next) { e.preventDefault(); e.stopPropagation(); next.focus(); }
+  }}>
+    {categoryColors.map(({ light, name }) => {
+      const checked = value?.toLowerCase() === light;
+      return <Button key={light} variant="ghost" disabled={disabled} title={name} aria-label={name}
+        {...(menu ? { role: 'menuitemradio', 'aria-checked': checked } : { 'aria-pressed': checked })}
+        style={categoryStyle(light)} onPointerEnter={() => onPreview?.(light)} onPointerLeave={() => onPreview?.(null)}
+        onClick={() => onChange(light)}>{checked && <Icon name="check" />}</Button>;
+    })}
+  </div>;
+}
+
 /** 分类色板使用固定色块与原位弹层，避免系统颜色对话框遮住当前分类。
  * 恢复默认提交空字符串，由标签的默认配色接管，不改其他分类；选中色用勾号表示，不增加外框。 */
-export function CategoryColorPicker({ label, value, defaultColor = '#ffac00', disabled = false, fontColor = false, onChange }: { label: string; value: string; defaultColor?: string; disabled?: boolean; fontColor?: boolean; onChange: (color: string) => void }) {
+export function CategoryColorPicker({ label, value, defaultColor = '#ffac00', disabled = false, fontColor = false, onChange, onPreview }: ColorActions & { label: string; defaultColor?: string; fontColor?: boolean }) {
   const [open, setOpen] = useState(false); const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -196,8 +227,27 @@ export function CategoryColorPicker({ label, value, defaultColor = '#ffac00', di
     document.addEventListener('pointerdown', close); ref.current?.addEventListener('keydown', escape);
     return () => { document.removeEventListener('pointerdown', close); ref.current?.removeEventListener('keydown', escape); };
   }, [open]);
-  return <div className="category-color-picker" ref={ref}><Button className="category-color-trigger" aria-label={`设置 ${label} ${fontColor ? '字体颜色' : '背景色'}`} aria-expanded={open} disabled={disabled} onClick={() => setOpen(v => !v)}><span style={fontColor ? { color: value || defaultColor } : undefined}>{fontColor ? '颜色效果' : label}</span>{!fontColor && <i style={{ background: value || defaultColor }} />}</Button>
-    {open && <div className="category-color-popover"><div className="category-color-grid" role="group" aria-label={fontColor ? '标题字体色色板' : '分类背景色色板'}>{(fontColor ? ['#ff6600', '#0000ff', '#ff00ff', '#32ad21', '#ff0000', '#ca9663', '#00caca', '#000000'].map(light => ({ light, name: `颜色 ${light}` })) : categoryColors).map(({ light, name }) => <Button variant="ghost" key={light} type="button" style={{ background: light, color: fontColor ? categoryTextColor(light) : '#000' }} aria-label={name} title={name} aria-pressed={value === light} disabled={disabled} onClick={() => { onChange(light); setOpen(false); ref.current?.querySelector<HTMLButtonElement>('.category-color-trigger')?.focus(); }}>{value === light && <Icon name="check" />}</Button>)}</div><Button variant="text" size="compact" className="restore-category-color" disabled={disabled} onClick={() => { onChange(''); setOpen(false); ref.current?.querySelector<HTMLButtonElement>('.category-color-trigger')?.focus(); }}>恢复默认颜色</Button></div>}
+  useLayoutEffect(() => {
+    const popup = ref.current?.querySelector<HTMLElement>('.category-color-popover');
+    if (!open || !popup || !ref.current) return;
+    const rect = ref.current.getBoundingClientRect();
+    popup.style.left = Math.min(0, innerWidth - rect.left - popup.offsetWidth - 18) + 'px';
+    if (rect.bottom + popup.offsetHeight + 8 > innerHeight && rect.top > popup.offsetHeight + 8) {
+      popup.style.top = 'auto'; popup.style.bottom = 'calc(100% + 5px)';
+    }
+  }, [open]);
+  const choose = (color: string) => {
+    onChange(color); setOpen(false);
+    ref.current?.querySelector<HTMLButtonElement>('.category-color-trigger')?.focus();
+  };
+  return <div className="category-color-picker" ref={ref}><Button className="category-color-trigger" aria-label={`设置 ${label} ${fontColor ? '字体颜色' : '背景色'}`} aria-expanded={open} disabled={disabled} onClick={() => setOpen(v => !v)}><span style={fontColor ? { color: value || defaultColor } : undefined}>{fontColor ? '颜色效果' : label}</span>{!fontColor && <i style={categoryStyle(value || defaultColor)} />}</Button>
+    {open && <div className="category-color-popover">
+      {fontColor ? <div className="category-color-grid" role="group" aria-label="标题字体色色板">
+        {['#ff6600', '#0000ff', '#ff00ff', '#32ad21', '#ff0000', '#ca9663', '#00caca', '#000000'].map(color =>
+          <Button variant="ghost" key={color} style={{ background: color, color: categoryTextColor(color) }} aria-label={`颜色 ${color}`} title={`颜色 ${color}`} aria-pressed={value === color} disabled={disabled} onClick={() => choose(color)}>{value === color && <Icon name="check" />}</Button>)}
+      </div> : <CategoryColorGrid value={value} disabled={disabled} onChange={choose} onPreview={onPreview} />}
+      <Button variant="text" size="compact" className="restore-category-color" disabled={disabled} onClick={() => choose('')}>恢复默认颜色</Button>
+    </div>}
   </div>;
 }
 export function Titlebar({ title, minimize = false, maximize = false }: { title: string; minimize?: boolean; maximize?: boolean }) { return <header className="standard-titlebar"><img className="app-symbol" src="/shanyu.png" alt="" draggable={false} /><span data-tauri-drag-region>{title}</span><span className="titlebar-spacer" data-tauri-drag-region />{minimize && <IconButton aria-label="最小化窗口" onClick={() => void getCurrentWindow().minimize()}><Icon name="minus" /></IconButton>}{maximize && <IconButton aria-label="最大化或还原窗口" onClick={() => void getCurrentWindow().toggleMaximize()}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5h10v10H5z" /></svg></IconButton>}<IconButton aria-label="关闭窗口" onClick={() => void closeWindow()}><Icon name="close" /></IconButton></header>; }

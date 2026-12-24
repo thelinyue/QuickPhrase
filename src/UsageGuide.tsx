@@ -15,12 +15,21 @@ export function UsageGuideWindow({ settings }: { settings?: Settings }) {
   useEffect(() => {
     let disposed = false;
     // 实际可见并完成首帧后才记为已展示，窗口创建失败不会吞掉下次入门提示。
-    const frame = requestAnimationFrame(() => { void getCurrentWindow().isVisible().then(visible => {
-      if (visible && !disposed) return call('mark_usage_guide_shown');
-    }).catch(e => { if (!disposed) setMessage(String(e)); }); });
+    let frame = 0;
+    const markVisible = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => { void getCurrentWindow().isVisible().then(visible => {
+        if (visible && !disposed) {
+          document.removeEventListener('visibilitychange', markVisible);
+          return call('mark_usage_guide_shown');
+        }
+      }).catch(e => { if (!disposed) setMessage(String(e)); }); });
+    };
+    document.addEventListener('visibilitychange', markVisible);
+    markVisible();
     const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); void closeWindow(); } };
     document.addEventListener('keydown', escape);
-    return () => { disposed = true; cancelAnimationFrame(frame); document.removeEventListener('keydown', escape); };
+    return () => { disposed = true; document.removeEventListener('visibilitychange', markVisible); cancelAnimationFrame(frame); document.removeEventListener('keydown', escape); };
   }, []);
   async function begin() { try { await call('window_action', { action: 'start-using' }); } catch (e) { setMessage(String(e)); } }
   const content = topic === '快速开始' ? <>

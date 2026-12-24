@@ -141,7 +141,10 @@ try {
       await click(reopened.getByRole('button', { name: label === 'user-management' ? '新建账号' : '新建共享话术', exact: true }));
       const input = reopened.locator('dialog input').first(); await input.fill('窗口关闭验收'); await input.focus();
       assert.equal(await input.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
-      const closeBox = await reopened.locator('.dialog-window-close').boundingBox(); assert.ok(Math.abs(closeBox.x + closeBox.width - (width - 4)) < 1 && Math.abs(closeBox.y - 4) < 1);
+      const closeBox = await reopened.locator('.dialog-window-close').boundingBox();
+      const original = await reopened.locator('.standard-titlebar button[aria-label="关闭窗口"]').boundingBox();
+      assert.ok(Math.abs(closeBox.x + closeBox.width / 2 - original.x - original.width / 2) < 1);
+      assert.ok(Math.abs(closeBox.y + closeBox.height / 2 - original.y - original.height / 2) < 1);
       await reopened.screenshot({ path: path.join(evidence, label + '-dialog-close.png') });
       await reopened.locator('.dialog-window-close').click({ timeout: 4000 }); await until(() => reopened.isClosed());
     }
@@ -191,7 +194,7 @@ try {
     const start = Date.now(); await publish(teamA, remote);
     await until(() => invoke('get_team_view', { teamId: teamA }), v => v.phrases[0].title === 'QA同步更新', 5000); assert.ok(Date.now() - start < 5000);
     shared = await invoke('get_team_view', { teamId: teamA });
-    await page.locator('[data-row]').filter({ hasText: 'QA同步更新' }).dispatchEvent('contextmenu'); await click(page.getByRole('menuitem', { name: '编辑', exact: true }));
+    await page.locator('[data-row]').filter({ hasText: 'QA同步更新' }).dispatchEvent('contextmenu'); await click(page.getByRole('menuitem', { name: '编辑话术', exact: true }));
     const editor = await view('editor'); await editor.locator('.editor-form').waitFor(); await hideDynamicWindows(editor);
     assert.ok(await editor.getByText('共享话术 · 售前小组', { exact: true }).count()); await editor.locator('#phrase-title').fill('QA保留草稿');
     const remote2 = await api('GET', `teams/${teamA}/snapshot`); remote2.phrases[0].title = 'QA其他成员保存'; await publish(teamA, remote2);

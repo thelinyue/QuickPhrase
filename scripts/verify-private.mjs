@@ -146,13 +146,22 @@ try {
     assert.equal((await invoke('get_library')).libraryId, ownerLibrary);
   });
   const upgradeSeed = { kind: 'phrase', parentId: root, position: 0 };
-  const emptyColor = await invoke('save_category', { category: { ...upgradeSeed, id: '', name: '同步补色', background: '' } });
+  const emptyColor = await invoke('save_category', { category: { ...upgradeSeed, id: '', name: '同步默认色', background: '' } });
   const customColor = await invoke('save_category', { category: { ...upgradeSeed, id: '', name: '远端已有色', background: '#123456' } });
   const syncedCategories = ids => until(() => api('GET', 'me/private/snapshot'), snapshot => ids.every(id => snapshot.records.some(r => r.kind === 'category' && r.id === id && r.value)));
   const remoteColor = (snapshot, id) => snapshot.records.find(r => r.kind === 'category' && r.id === id).value.background || '';
-  const beforeColors = await syncedCategories([emptyColor, customColor]);
+  const automatic = await invoke('save_category', { category: { ...upgradeSeed, id: '', name: '自动色', background: '#ff6666' }, colorSource: 'auto' });
+  const deviceSettings = (await invoke('get_library')).settings;
+  await invoke('save_settings', { settings: { ...deviceSettings, autoGroupColor: true, groupColorMode: 'vivid', autoPhraseBackground: true } });
+  await synced();
+  const beforeColors = await syncedCategories([emptyColor, customColor, automatic]);
   assert.equal(remoteColor(beforeColors, emptyColor), '');
   assert.equal(remoteColor(beforeColors, customColor), '#123456');
+  const colorTeam = await invoke('team_admin', { action: 'create-team', request: { name: '配色测试' } });
+  const teamView = () => invoke('get_team_view', { teamId: colorTeam });
+  const view = await until(teamView, v => v.team?.lifecycleVersion > 0);
+  await invoke('save_team_category', { teamId: colorTeam, expectedVersion: view.team.version, expectedLifecycleVersion: view.team.lifecycleVersion,
+    category: { id: '', name: '共享分类', kind: 'phrase', parentId: null, position: 0, background: '#53c96b' } });
   await startClient('device-b');
   await check('第二设备接入保留相同 ID；同步后图片与附件自动缓存', async () => {
     await invoke('team_login', { server: base, username: 'qa-admin', password });
@@ -162,16 +171,33 @@ try {
     const file = ready.phrases[0].segments[0].blocks[2].path; assert.equal(await fs.readFile(file, 'utf8'), 'private-qa-attachment'); assert.notEqual(file, external);
     oldEdit = { phrase: ready.phrases[0], libraryId: ready.libraryId, revision: ready.privateRevisions[`phrase:${phraseId}`] };
   });
-  await check('个人云库拉取后补齐空色，远端已有色保留，恢复默认后保持为空', async () => {
-    const presetColors = ['#dbe9f7', '#d6eee8', '#eee4f7', '#fce6d5', '#f4e1e9', '#f6edcf', '#e5eed6', '#e3e8ef'];
-    const upgraded = await until(() => api('GET', 'me/private/snapshot'), snapshot => presetColors.includes(remoteColor(snapshot, emptyColor)));
-    assert.equal(remoteColor(upgraded, customColor), '#123456');
-    const local = (await invoke('get_library')).categories.find(c => c.id === emptyColor);
-    assert.equal(local.background, remoteColor(upgraded, emptyColor));
-    await invoke('save_category', { category: { ...local, background: '' } });
-    await until(() => api('GET', 'me/private/snapshot'), snapshot => remoteColor(snapshot, emptyColor) === '');
+  await check('个人云库拉取保留默认色、手选色和自动色，共享分类跨设备一致，恢复默认后保持为空', async () => {
+    const shared = await until(teamView, v => v.categories.some(c => c.name === '共享分类'));
+    assert.equal(shared.categories.find(c => c.name === '共享分类').background, '#53c96b');
+    const library = await invoke('get_library');
+    const local = library.categories.find(c => c.id === automatic);
+    assert.equal(library.categories.find(c => c.id === emptyColor).background, '');
+    assert.equal(library.categories.find(c => c.id === customColor).background, '#123456');
+    assert.equal(local.background, '#ff6666');
+    const source = snapshot => snapshot.records.find(r => r.kind === 'category' && r.id === automatic).value.colorSource;
+    const sources = async () => (await invoke('get_window_library', { route: 'settings', id: '', afterId: '', teamId: '' })).categoryColorSources ?? {};
+    if (beforeColors.categoryColors) {
+      assert.equal((await sources())[automatic], 'auto');
+      assert.equal(source(beforeColors), 'auto');
+      assert.equal(library.settings.autoGroupColor, true);
+      assert.equal(library.settings.groupColorMode, 'vivid');
+      assert.equal(library.settings.autoPhraseBackground, true);
+      await invoke('save_category', { category: local, colorSource: 'manual' });
+      await until(() => api('GET', 'me/private/snapshot'), snapshot => source(snapshot) === 'manual');
+      assert.equal((await sources())[automatic], undefined);
+    } else {
+      assert.equal(source(beforeColors), undefined);
+      assert.equal(library.settings.autoGroupColor, false);
+    }
+    await invoke('save_category', { category: { ...local, background: '' }, colorSource: 'manual' });
+    await until(() => api('GET', 'me/private/snapshot'), snapshot => remoteColor(snapshot, automatic) === '');
     await synced();
-    assert.equal((await invoke('get_library')).categories.find(c => c.id === emptyColor).background, '');
+    assert.equal((await invoke('get_library')).categories.find(c => c.id === automatic).background, '');
   });
   await check('退出后个人库可离线增删改；改动不会上传其他账号', async () => {
     await invoke('team_logout'); const library = await invoke('get_library'); assert.equal(library.libraryId, oldEdit.libraryId); assert.equal(library.privateReady[phraseId], true);

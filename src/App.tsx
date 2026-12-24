@@ -9,8 +9,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { listen } from '@tauri-apps/api/event';
 import { confirm } from '@tauri-apps/plugin-dialog';
 import { call, openWindow, useTeams, useTeamView } from './api';
-import { Button, IconButton, CategoryPicker, FormDialog, Icon, PhraseBackgroundField, useEnterSubmit, type DialogSpec } from './ui';
-import { categoryBackground, categoryColors, nextGroupColor, sharedCategoryColor } from './categoryColors';
+import { Button, IconButton, CategoryColorGrid, CategoryPicker, FormDialog, Icon, PhraseBackgroundField, useEnterSubmit, type DialogSpec } from './ui';
+import { categoryStyle, nextGroupColor, type ColorPreview } from './categoryColors';
 import { CategoryNameInput } from './CategoryNameInput';
 import { PhraseRow } from './PhraseRow';
 import { SearchHistoryBar, useSearchHistory, type SearchUsage } from './SearchHistory';
@@ -129,6 +129,12 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const [cloudTarget, setCloudTarget] = useState<{ epoch: number; server: string; userId: string; libraryId?: string; teamId: string; lifecycle?: number; categoryId: string; groupId: string } | null>(null);
   const cloudAvailable = !!teamStatus.companyFiles && !!teamStatus.user && !teamStatus.offline && !teamStatus.user.mustChangePassword && scopeCanEdit && (!teamId || teamStatus.teams.some(t => t.teamId === teamId && t.editable));
   const cloudContext = useRef({ teamStatus, teamId, library, privateLibrary, cloudAvailable }); cloudContext.current = { teamStatus, teamId, library, privateLibrary, cloudAvailable };
+  const [settingsPreview, setSettingsPreview] = useState<ColorPreview | null>(null);
+  const [menuPreview, setMenuPreview] = useState<string | null>(null);
+  useEffect(() => {
+    const off = listen<ColorPreview | null>('category-color-preview', e => setSettingsPreview(e.payload));
+    return () => { void off.then(stop => stop()); };
+  }, []);
   const menuTrigger = useRef<HTMLElement | null>(null);
   const history = useSearchHistory(privateLibrary.libraryId, setMessage);
   // 历史只在用户进入搜索区域后展示；窗口启动和后台记录刷新不能占用列表空间。
@@ -362,8 +368,8 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const popup = (items: MenuItem[], x: number, y: number, options: Pick<Menu, 'primary' | 'bottom' | 'search' | 'phrase' | 'colors' | 'focusPanel'> = {}) => {
     const { primary, bottom, search, phrase, colors, focusPanel } = options;
     menuTrigger.current = document.activeElement as HTMLElement;
-    const height = items.reduce((n, item) => n + (item ? 32 : 7), colors ? 104 : 4);
-    setMenu({ items, primary, phrase, bottom, search, colors, focusPanel, x: Math.max(2, Math.min(x, innerWidth - (primary || phrase ? 178 : 190))), y: Math.max(2, Math.min(y, innerHeight - height)) });
+    const height = items.reduce((n, item) => n + (item ? 32 : 7), colors ? 164 : 4);
+    setMenu({ items, primary, phrase, bottom, search, colors, focusPanel, x: Math.max(2, Math.min(x, innerWidth - (colors ? 248 : primary || phrase ? 178 : 190))), y: Math.max(2, Math.min(y, innerHeight - height)) });
   };
   const newContent = () => { if (kind === 'phrase' && !writableCategory(root)) return; return openWindow(kind === 'phrase' ? 'editor' : 'file-editor', '', '', '', kind === 'phrase' ? root : fileCategory, '', kind === 'phrase' ? teamId : ''); };
   const chooseCategory = (c: Category) => c.kind === 'phrase' ? setRoot(c.parentId || c.id) : setFileCategory(c.id);
@@ -409,7 +415,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     setDialog({ title: parentId ? '新增二级分类' : '新增一级分类', fields: <label>分类名称<input name="name" type="text" maxLength={40} required autoFocus /></label>, onSubmit: async form => {
       const current = libraryRef.current;
       const name = String(form.get('name'));
-      const background = parentId && current.settings.autoGroupColor ? nextGroupColor(current.categories.map(c => ({ ...c, background: displayedColor(c) })), parentId) : '';
+      const background = parentId && current.settings.autoGroupColor ? nextGroupColor(current.categories.map(c => ({ ...c, background: displayedColor(c) })), parentId, current.settings.groupColorMode) : '';
       const id = await saveCategory({ id: '', name, kind: categoryKind, parentId, position: current.categories.length, background }, background ? 'auto' : undefined);
       if (id && !parentId) { if (categoryKind === 'phrase') setRoot(id); else setFileCategory(id); }
       if (id) await refresh();
@@ -442,6 +448,17 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   function displayedColor(category: Category) {
     const local = !category.readOnly && (category.kind === 'file' || !teamId);
     return local && library.categoryColorSources?.[category.id] === 'default' ? '' : category.background;
+  }
+  // 预览仅覆盖绘制值，保存、重命名和自动配色均读取原始数据。
+  function paintedColor(category: Category) {
+    if (menuPreview && menu?.colors?.id === category.id) return menuPreview;
+    const personal = !category.readOnly && (category.kind === 'file' || !teamId);
+    const preview = personal && settingsPreview?.libraryId === privateLibrary.libraryId && settingsPreview?.kind === category.kind ? settingsPreview : null;
+    if (preview?.id === category.id) return preview.color;
+    const saved = displayedColor(category);
+    if (saved || category.parentId || !personal) return saved;
+    if (preview && !preview.id) return preview.color;
+    return category.kind === 'file' ? settings.fileCategoryColor : settings.phraseCategoryColor;
   }
   function applyCategoryColor(category: Category, background: string) {
     setMenu(null);
@@ -652,9 +669,9 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       { label: '移入回收站', enabled: editable, danger: true, action: () => c && deleteCategory(c) },
     ];
     // 两页共用一个锚点，预留管理页的高度，窄窗切页时不会跳位或盖到窗口外。
-    const height = actions.reduce((sum, item) => sum + (item ? 32 : 7), editable ? 136 : 36);
+    const height = actions.reduce((sum, item) => sum + (item ? 32 : 7), editable ? 196 : 36);
     menuTrigger.current = trigger;
-    setMenu({ x: Math.max(2, Math.min(x, innerWidth - 178)), y: Math.max(2, Math.min(y, innerHeight - height)), primary: true, items: manage ? actions : home, colors: editable ? c : undefined,
+    setMenu({ x: Math.max(2, Math.min(x, innerWidth - (editable && c ? 248 : 178))), y: Math.max(2, Math.min(y, innerHeight - height)), primary: true, items: manage ? actions : home, colors: editable ? c : undefined,
       categoryPage: { title: c ? categoryLabel(c, library.categories) : '共享话术', manage, home, actions } });
   }
   function switchCategoryPage(manage: boolean) {
@@ -737,13 +754,12 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       const isCollapsed = drag.sortingGroups || collapsed.has(c.id);
       const reorder = dragEnabled && writableCategory(c.id);
       const editing = renaming?.id === c.id ? renaming : undefined;
-      const background = displayedColor(c) || (!settings.windowsTheme && (teamId || c.readOnly) ? sharedCategoryColor(c.id) : '');
-      const preset = categoryColors.find(color => color.light === background.toLowerCase());
+      const background = paintedColor(c);
       const toggle = () => {
         setSelected('');
         setCollapsed(previous => { const next = new Set(previous); if (next.has(c.id)) next.delete(c.id); else next.add(c.id); return next; });
       };
-      group.push(<div className={`group-heading${isCollapsed ? ' collapsed' : ''}`} style={{ backgroundColor: categoryBackground(background, false), '--group-preset-dark': preset?.dark } as React.CSSProperties} key={c.id} data-group-id={c.id} data-group-preset={preset ? '' : undefined} data-default-color={!background ? '' : undefined} data-category-editing={editing ? '' : undefined} data-drag-group={reorder && !editing ? c.id : undefined} data-drop={drag.mark('group', c.id)} tabIndex={-1} onContextMenu={e => { if (!(e.target as Element).closest('input')) categoryMenu(c, e); }}
+      group.push(<div className={`group-heading${isCollapsed ? ' collapsed' : ''}`} style={categoryStyle(background)} key={c.id} data-group-id={c.id} data-default-color={!background ? '' : undefined} data-category-editing={editing ? '' : undefined} data-drag-group={reorder && !editing ? c.id : undefined} data-drop={drag.mark('group', c.id)} tabIndex={-1} onContextMenu={e => { if (!(e.target as Element).closest('input')) categoryMenu(c, e); }}
         onPointerDown={reorder && !editing ? e => { if (!(e.target as Element).closest('.group-edit')) drag.press('group', c.id, e); } : undefined}>
         {editing ? <div className="group-toggle"><span className="group-arrow"><Icon name="down" /></span>{renameInput(c, editing)}</div>
           : <Button variant="ghost" className="group-toggle" aria-expanded={!isCollapsed} onClick={toggle} onKeyDown={e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) categoryMenu(c, e); }}><span className="group-arrow"><Icon name="down" /></span><span className="group-name" title={c.name}>{c.name}</span></Button>}
@@ -807,7 +823,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     <div className="category-wrap" onMouseEnter={() => { if (drag.dragging && categories.overflow) setDragExpanded(true); }}>
     <nav key={kind} ref={categories.ref} className={`category-tabs${kind === 'file' ? ' files-tabs' : ' auto-wrapping'}${kind === 'phrase' || settings.fileCategoryHeight > 31 ? ' wrapping' : ''}`} style={kind === 'phrase' ? { minHeight: settings.categoryHeight, maxHeight: categories.expanded ? 200 : categoryLimit, overflowY: categories.expanded ? 'auto' : 'hidden' } : { height: settings.fileCategoryHeight }} aria-label="一级分类">
       {(kind === 'phrase' ? roots : fileCats).map(c => {
-        const background = displayedColor(c) || (c.kind === 'file' ? settings.fileCategoryColor : settings.phraseCategoryColor || (!settings.windowsTheme && (teamId || c.readOnly) ? sharedCategoryColor(c.id) : ''));
+        const background = paintedColor(c);
         const active = (kind === 'phrase' ? displayRoot : fileCategory) === c.id;
         const editing = renaming?.id === c.id ? renaming : undefined;
         const reorder = dragEnabled && !c.readOnly;
@@ -815,7 +831,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
           <Button variant="ghost" tabIndex={-1} aria-hidden="true">{c.name}</Button>{renameInput(c, editing)}
         </span>;
         return <Button variant="ghost" key={c.id} title={c.readOnly ? `${c.name} · 来自${c.sourceLabel} · 只读` : categoryLabel(c, library.categories)}
-          className={active ? 'active' : ''} aria-current={active || undefined} data-default-color={!background ? '' : undefined} style={{ backgroundColor: settings.windowsTheme && active ? 'var(--theme-accent)' : categoryBackground(background, active) }}
+          className={active ? 'active' : ''} aria-current={active || undefined} data-default-color={!background ? '' : undefined} style={categoryStyle(background)}
           data-category-id={c.id} data-drag-root={reorder ? c.id : undefined} data-drop={reorder ? drag.mark('root', c.id) : undefined}
           onPointerDown={reorder ? e => drag.press('root', c.id, e) : undefined} onKeyDown={e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) categoryMenu(c, e); else if (reorder) drag.key('root', c.id, e); }}
           onClick={() => chooseCategory(c)} onContextMenu={e => categoryMenu(c, e)}>{c.name}{c.readOnly && <small className="member-source">{c.sourceLabel} · 只读</small>}</Button>;
@@ -863,13 +879,17 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       if (e.key === 'Tab') { setMenu(null); return; }
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
       e.preventDefault();
-      const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]; const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+      // 色板内部按行列移动，到达上下边界后直接回到相邻菜单项。
+      const grid = document.activeElement?.closest('.category-swatches');
+      const edge = grid?.querySelector(e.key === 'ArrowUp' ? 'button:first-child' : 'button:last-child');
+      const index = buttons.indexOf((edge ?? document.activeElement) as HTMLButtonElement);
       const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : e.key === 'ArrowDown' ? (index + 1) % buttons.length : index < 0 ? buttons.length - 1 : (index - 1 + buttons.length) % buttons.length;
       buttons[next]?.focus();
     }}>{(menu.phrasePage?.title || (menu.categoryPage?.manage && menu.categoryPage.title)) && <Button variant="ghost" role="menuitem" aria-label={`返回，${menu.phrasePage?.title || menu.categoryPage?.title}`} className="category-menu-back" onClick={backFromMenuPage}><span aria-hidden="true">‹</span>{menu.phrasePage?.title || menu.categoryPage?.title}</Button>}
       {menu.items.map((item, i) => item?.setting ? <Button variant="ghost" key={item.setting} role="menuitemcheckbox" aria-checked={!!settings[item.setting]} disabled={settingsSave.busy(item.setting)} aria-busy={settingsSave.busy(item.setting)} onClick={() => changeSettings(item.setting!)}>{item.label}</Button> : item ? <Button variant="ghost" key={i} role="menuitem" danger={item.danger} className={item.nextPage ? 'category-menu-next' : undefined} disabled={item.enabled === false} onClick={() => { if (!item.nextPage) setMenu(null); run(item.action); }}>{item.label}</Button> : <div className="menu-separator" key={i} />)}
       {menu.colors && (!menu.categoryPage || menu.categoryPage.manage) && <div className="category-menu-colors" role="group" aria-label="分类背景色">
-        <div className="category-color-grid">{categoryColors.map(color => <IconButton key={color.light} role="menuitemradio" aria-checked={displayedColor(menu.colors!) === color.light} aria-label={color.name} title={color.name} style={{ backgroundColor: color.light }} onClick={() => applyCategoryColor(menu.colors!, color.light)}>{displayedColor(menu.colors!) === color.light && <Icon name="check" />}</IconButton>)}</div>
+        <CategoryColorGrid menu value={displayedColor(menu.colors)} onPreview={setMenuPreview} onChange={color => applyCategoryColor(menu.colors!, color)} />
         <Button variant="ghost" role="menuitemradio" aria-checked={!displayedColor(menu.colors)} onClick={() => applyCategoryColor(menu.colors!, '')}>默认背景</Button>
       </div>}</div>}
     {cloudTarget && <CompanyFilePicker limit={1} confirmLabel="下一步" close={() => { setCloudTarget(null); menuTrigger.current?.focus(); }} onConfirm={(files, epoch) => { const target = cloudTarget; setCloudTarget(null); run(async () => { if (epoch !== target.epoch || !validCloudTarget(target)) throw new Error('账号、分类或编辑权限已变化，请重新选择云文件。'); await openWindow('editor', '', '', `cloud:${epoch}:${files[0].assetId}`, target.categoryId, target.groupId, target.teamId); }); }} />}{dialog && <FormDialog key={dialog.title} spec={dialog} close={() => setDialog(null)} />}{shortcutPhrase && <ShortcutDialog id={shortcutPhrase.id} value={shortcutPhrase.shortcut} onConfirm={async shortcut => { const latest = [...privateLibrary.phrases, ...(members?.phrases || [])].find(p => p.id === shortcutPhrase.id); if (!latest) throw new Error('话术已被删除，无法设置快捷键。'); if (shortcutPhrase.id.startsWith('member:')) await call('save_member_shortcut', { id: shortcutPhrase.id, shortcut, sessionEpoch: shortcutPhrase.shortcutEpoch }); else await call('change_phrase_metadata', { key: contentKey(latest), shortcut }); }} close={() => setShortcutPhrase(null)} />}

@@ -669,8 +669,12 @@ fn preview_private(path: &Path) -> Result<Option<PendingImport>> {
         let Some(value) = record.value else { continue };
         match record.kind {
             wire::Kind::Category => {
-                let c: shanyu_team_model::Category =
-                    serde_json::from_value(value).map_err(|_| "个人备份分类无效。".to_owned())?;
+                let mut category = value;
+                if let Some(fields) = category.as_object_mut() {
+                    fields.remove("colorSource");
+                }
+                let c: shanyu_team_model::Category = serde_json::from_value(category)
+                    .map_err(|_| "个人备份分类无效。".to_owned())?;
                 library.categories.push(Category {
                     id: c.id,
                     name: c.name,
@@ -731,7 +735,7 @@ fn preview_private(path: &Path) -> Result<Option<PendingImport>> {
                 });
             }
             wire::Kind::Setting => {
-                if !wire::validate_setting(&record.id, &value) {
+                if !crate::private_local::valid_setting(&record.id, &value) {
                     return Err("个人备份设置无效。".into());
                 }
                 let mut settings = serde_json::to_value(&library.settings).map_err(io_error)?;
@@ -1339,8 +1343,9 @@ pub fn write_export(
         let mut metadata = serde_json::to_value(&package).map_err(io_error)?;
         if let Some(settings) = metadata["library"]["settings"].as_object_mut() {
             match package.settings_scope {
-                SettingsScope::Portable => settings
-                    .retain(|key, _| shanyu_team_model::private::SETTINGS.contains(&key.as_str())),
+                SettingsScope::Portable => {
+                    settings.retain(|key, _| crate::private_local::is_setting(key))
+                }
                 SettingsScope::None => settings.clear(),
                 SettingsScope::Device => {}
             }

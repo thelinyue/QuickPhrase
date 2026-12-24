@@ -1,16 +1,17 @@
 import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState, type ReactNode } from 'react';
-import { listen } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
 import { getVersion } from '@tauri-apps/api/app';
 import { open } from '@tauri-apps/plugin-dialog';
 import { call } from './api';
 import { Button, CategoryColorPicker, Feedback, FormDialog, HelpPopover, Icon, IconButton, phraseTitleColor, Titlebar, type DialogSpec } from './ui';
-import { defaultCategoryBackground } from './categoryColors';
+import { colorModes, defaultCategoryBackground } from './categoryColors';
 import { categoryLabel, type Category, type Library, type MainTab, type Settings } from './types';
 import { mainTabLabels, mainTabOrder, moveMainTab } from './MainScopeTabs';
 import { McpSettings } from './McpSettings';
 import { TeamSettings } from './TeamSettings';
 import { DataTransfer } from './DataTransfer';
 import { UpdateSettings } from './Updater';
+import { useBlurIssue } from './windowsTheme';
 import { useSettingsSave } from './useSettingsSave';
 import { useCloseBusy, useCloseGuard } from './close';
 import { useNotices } from './notices';
@@ -40,6 +41,63 @@ const tabs = Object.keys(tabIcons) as (keyof typeof tabIcons)[];
 const hasTab = (name: string): name is keyof typeof tabIcons => Object.hasOwn(tabIcons, name);
 const accountTab = (tab: string) => tab === '缓存管理' ? '数据管理' : ['账号', '共享话术', '账号与同步', '账号与共享'].includes(tab) ? '账号与团队' : tab;
 const FieldErrors = createContext<Record<string, string>>({});
+function BlurStatus() {
+  const issue = useBlurIssue();
+  const [error, setError] = useState('');
+  useEffect(() => setError(''), [issue]);
+  if (!issue) return null;
+  const message = {
+    transparencyOff: 'Windows 透明效果已关闭', highContrast: '当前对比度主题限制了透明效果',
+    unsupported: '当前 Windows 版本暂不支持磨砂效果', failed: '磨砂效果加载失败',
+  }[issue];
+  async function resolveIssue() {
+    setError('');
+    try {
+      if (issue === 'transparencyOff') await call('open_transparency_settings');
+      else await emit('windows-theme-changed');
+    } catch (e) { setError(String(e)); }
+  }
+  return <div className="blur-status" role="status">
+    <span>{message}</span>
+    {(issue === 'transparencyOff' || issue === 'failed') && <Button variant="text" size="compact" onClick={() => void resolveIssue()}>
+      {issue === 'transparencyOff' ? '前往开启 ↗' : '重试'}
+    </Button>}
+    {error && <span className="validation-error">{error}</span>}
+  </div>;
+}
+
+function BlurSlider({ value, save }: { value: number; save: (next: number) => Promise<boolean> }) {
+  const [preview, setPreview] = useState<number>();
+  const draft = useRef<number | undefined>(undefined);
+  const current = preview ?? value;
+  // 拖动只更新各窗口材质，松手、切页或关闭时再写入设备设置。
+  const send = (level: number | null) => emit('blur-preview', level).catch(() => {});
+  useEffect(() => () => { if (draft.current !== undefined) void send(null); }, []);
+  async function commit() {
+    const level = draft.current;
+    if (level === undefined) return true;
+    draft.current = undefined;
+    setPreview(undefined);
+    const ok = await save(level);
+    if (draft.current === undefined) await send(null);
+    return ok;
+  }
+  useSettingsCommit(commit);
+  return <>
+    <div className="blur-slider">
+      <input type="range" min="0" max="100" aria-label="全局磨砂" aria-valuetext={current ? current + '%' : '关闭'}
+        data-setting="mainBlur" value={current} onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
+        onChange={e => {
+          const level = e.currentTarget.valueAsNumber;
+          draft.current = level;
+          setPreview(level);
+          void send(level);
+        }} onLostPointerCapture={() => void commit()} onKeyUp={() => void commit()} onBlur={() => void commit()} />
+      <output>{current ? current + '%' : '关闭'}</output>
+    </div>
+    {current > 0 && <BlurStatus />}
+  </>;
+}
 function Row({ label, children, hint }: { label: ReactNode; children: ReactNode; hint?: string }) {
   const errors = useContext(FieldErrors), ref = useRef<HTMLDivElement>(null); const [message, setMessage] = useState('');
   useLayoutEffect(() => { setMessage([...new Set(Array.from(ref.current?.querySelectorAll<HTMLElement>('[data-setting]') || []).map(el => errors[el.dataset.setting!]).filter(Boolean))].join(' ')); }, [errors]);
@@ -126,6 +184,9 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
   // 恢复默认使用旧标记或空值，兼容已保存的自定义颜色。
   const defaultTitleColor = 'var(--phrase-title-color)';
   const defaultCategoryColor = defaultCategoryBackground;
+  const previewCategory = (kind: Category['kind'], id?: string) => (color: string | null) => {
+    void emit('category-color-preview', color ? { libraryId: library.libraryId, kind, id, color } : null).catch(() => {});
+  };
   // 菜单入口既支持首次打开，也支持已有设置窗口切换页面和分类，不重新创建窗口。
   useEffect(() => {
     let disposed = false; let unlisten: (() => void) | undefined;
@@ -243,6 +304,7 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     <section className="settings-section"><h2 className="settings-section-title">主题与文字</h2>
     <Row label="外观">{radio('appearance', 'light', '浅色')}{radio('appearance', 'dark', '深色')}{radio('appearance', 'system', '跟随系统')}</Row>
     <Row label="主题风格"><select aria-label="主题风格" data-setting="theme" value={settings.windowsTheme ? 'windows' : settings.theme} disabled={busy('theme') || busy('windowsTheme')} onChange={e => { const theme = e.target.value; void change(theme === 'windows' ? { windowsTheme: true } : { theme: theme as Settings['theme'], ...(settings.windowsTheme ? { windowsTheme: false } : {}) }); }}>{([['windows', 'Windows 系统（默认）'], ['default', '雾蓝灰'], ['green', '清新绿'], ['blue', '竹月蓝'], ['black', '鸦青黑'], ['pink', '少女粉'], ['lavender', '长春花蓝'], ['orange', '活力橙']] as const).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Row>
+    {settings.windowsTheme && <Row label="全局磨砂"><BlurSlider value={settings.mainBlur ?? 60} save={mainBlur => change({ mainBlur })} /></Row>}
     <Row label="话术字体大小"><select aria-label="话术字体大小" data-setting="fontSize" value={settings.fontSize} disabled={busy('fontSize')} onChange={e => void change({ fontSize: Number(e.target.value) })}>{[...new Set([10, 12, 14, 16, 18, settings.fontSize ?? 14])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}</option>)}</select></Row>
     <Row label={<>标题颜色<HelpPopover name="标题颜色说明"><p>单条话术自行设置的颜色优先。</p></HelpPopover></>}><span data-setting="titleColor"><CategoryColorPicker label="话术标题" fontColor value={phraseTitleColor('', settings.titleColor) || ''} defaultColor={defaultTitleColor} disabled={busy('titleColor')} onChange={color => void change({ titleColor: color || '#ff5100' })} /></span></Row>
 
@@ -250,18 +312,24 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     <Row label="显示顺序"><div className="setting-tab-order" role="group" aria-label="内容入口显示顺序">{mainTabOrder(settings).map((item, index, order) => <select key={index} aria-label={`内容入口第${index + 1}位`} data-setting="mainTabOrder" value={item} disabled={busy('mainTabOrder')} onChange={e => {
       if (e.target.value !== item) void change({ mainTabOrder: moveMainTab(order, e.target.value as MainTab, index) });
     }}>{Object.entries(mainTabLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>)}</div></Row>
-    <Row label="分类默认背景色"><span data-setting="phraseCategoryColor"><CategoryColorPicker label="个人分类" value={settings.phraseCategoryColor} defaultColor={defaultCategoryColor} disabled={busy('phraseCategoryColor')} onChange={color => void change({ phraseCategoryColor: color })} /></span><span data-setting="fileCategoryColor"><CategoryColorPicker label="文件分类" value={settings.fileCategoryColor} defaultColor={defaultCategoryColor} disabled={busy('fileCategoryColor')} onChange={color => void change({ fileCategoryColor: color })} /></span></Row>
+    <Row label="分类默认背景色"><span data-setting="phraseCategoryColor"><CategoryColorPicker label="个人分类" onPreview={previewCategory('phrase')} value={settings.phraseCategoryColor} defaultColor={defaultCategoryColor} disabled={busy('phraseCategoryColor')} onChange={color => void change({ phraseCategoryColor: color })} /></span><span data-setting="fileCategoryColor"><CategoryColorPicker label="文件分类" onPreview={previewCategory('file')} value={settings.fileCategoryColor} defaultColor={defaultCategoryColor} disabled={busy('fileCategoryColor')} onChange={color => void change({ fileCategoryColor: color })} /></span></Row>
     <Row label="单个分类背景色"><select aria-label="背景色所属分类" value={colorCategory} disabled={saving} onChange={e => setColorCategory(e.target.value)}>{library.categories.filter(c => !c.readOnly).map(c => {
       const parent = library.categories.find(item => item.id === c.parentId);
       return <option value={c.id} key={c.id}>{parent && categoryLabel(parent, library.categories) + ' / '}{categoryLabel(c, library.categories)}{c.kind === 'file' ? '（文件）' : ''}</option>;
-    })}</select><CategoryColorPicker key={colorCategory} label={category?.name || '分类'} value={usingDefault ? '' : category?.background || ''} defaultColor={(category?.parentId ? '' : category?.kind === 'file' ? settings.fileCategoryColor : settings.phraseCategoryColor) || defaultCategoryColor} disabled={saving || !category} onChange={color => void categoryColor(color)} />
+    })}</select><CategoryColorPicker key={colorCategory} onPreview={category && previewCategory(category.kind, category.id)} label={category?.name || '分类'} value={usingDefault ? '' : category?.background || ''} defaultColor={(category?.parentId ? '' : category?.kind === 'file' ? settings.fileCategoryColor : settings.phraseCategoryColor) || defaultCategoryColor} disabled={saving || !category} onChange={color => void categoryColor(color)} />
       {usingDefault && category && <Button variant="text" disabled={saving} onClick={() => void categoryColor()}>还原旧色</Button>}
     </Row>
     {reviewable.length > 0 && <Row label="整理分类配色">
       {reviewable.some(c => c.kind === 'phrase') && <Button onClick={() => reviewColors('phrase')}>个人话术</Button>}
       {reviewable.some(c => c.kind === 'file') && <Button onClick={() => reviewColors('file')}>文件</Button>}
     </Row>}
-    <Row label="新增二级分类">{checkbox('autoGroupColor', '自动配色', '新增二级分类时自动配色')}</Row>
+    <Row label="新增二级分类">
+      {checkbox('autoGroupColor', '自动配色', '新增二级分类时自动配色')}
+      {settings.autoGroupColor && <select aria-label="分类配色偏好" data-setting="groupColorMode" value={settings.groupColorMode ?? 'soft'} disabled={busy('groupColorMode')}
+        onChange={e => void change({ groupColorMode: e.target.value as Settings['groupColorMode'] })}>
+        {Object.entries(colorModes).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+      </select>}
+    </Row>
     <Row label="新增话术">{checkbox('autoPhraseBackground', '自动设置标题背景色', '新增话术自动设置标题背景色')}</Row>
     <Row label="话术显示模式">{([[true, true, '显示标题和内容'], [true, false, '只显示标题'], [false, true, '只显示内容']] as const).map(([showTitle, showPreview, text]) => <label key={text}><input type="radio" name="display-mode" checked={settings.showTitle === showTitle && settings.showPreview === showPreview} data-setting="showTitle" disabled={busy('showTitle', 'showPreview')} onChange={() => void change({ showTitle, showPreview })} />{text}</label>)}</Row>
     <Row label="二级分类下的话术">{radio('expand', true, '默认展开')}{radio('expand', false, '默认收起')}</Row>

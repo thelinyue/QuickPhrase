@@ -1,5 +1,6 @@
+import { prepareFirstFrame, useWindowBlur } from './windowsTheme';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { call, openWindow, useLibrary } from './api';
 import { Button } from './ui';
@@ -84,6 +85,7 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
   const route = location.hash.slice(1).split('?')[0];
   const [cacheActive, setCacheActive] = useState(false);
   const { library, error, refresh } = useLibrary(cacheActive ? 'settings-cache' : route);
+  useWindowBlur(library?.settings.mainBlur);
   const [Page, setPage] = useState<Page>();
   const [loadError, setLoadError] = useState('');
   useEffect(() => {
@@ -93,13 +95,31 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
     return () => { disposed = true; };
   }, [route]);
   const ready = !!(library && Page) || !!error || !!loadError;
+  const present = reusable || new URLSearchParams(location.hash.split('?')[1]).has('present');
   const shown = useRef(false);
   useEffect(() => {
-    if (!reusable || !ready || shown.current) return;
-    shown.current = true;
-    const current = getCurrentWindow();
-    void current.show().then(() => current.setFocus());
-  }, [reusable, ready]);
+    const native = !route || route === 'update' || route === 'search-history-confirm' || route === 'common-dock';
+    if (shown.current || (!present && !native)) return;
+    // 取数过慢时允许用户看到加载状态并关闭窗口。原生管理的窗口由 Rust 兜底。
+    if (!ready) {
+      if (native) return;
+      const timeout = setTimeout(() => { void getCurrentWindow().show().catch(e => setLoadError(String(e))); }, 2000);
+      return () => clearTimeout(timeout);
+    }
+    let disposed = false;
+    void prepareFirstFrame().then(async () => {
+      if (disposed || shown.current) return;
+      shown.current = true;
+      if (native) {
+        await emit('frame-ready-' + (route || 'main'));
+        return;
+      }
+      const current = getCurrentWindow();
+      await current.show();
+      if (!disposed) await current.setFocus();
+    }).catch(e => { if (!disposed) setLoadError('窗口显示失败：' + String(e)); });
+    return () => { disposed = true; };
+  }, [present, ready, route]);
   const [guideError, setGuideError] = useState('');
   useEffect(() => {
     if (route) return;
@@ -132,9 +152,10 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
     return () => { document.removeEventListener('pointerdown', dismissPhrasePreview); document.removeEventListener('scroll', dismissPhrasePreview, true); document.removeEventListener('keydown', escape); };
   }, [route]);
   useLayoutEffect(() => {
-    document.documentElement.dataset.theme = library?.settings.windowsTheme ? 'windows' : library?.settings.theme || 'default';
-    document.documentElement.dataset.appearance = library?.settings.appearance || 'light';
-    document.documentElement.style.setProperty('--phrase-size', `${library?.settings.fontSize || 14}px`);
+    if (!library) return;
+    document.documentElement.dataset.theme = library.settings.windowsTheme ? 'windows' : library.settings.theme || 'default';
+    document.documentElement.dataset.appearance = library.settings.appearance || 'light';
+    document.documentElement.style.setProperty('--phrase-size', `${library.settings.fontSize || 14}px`);
   }, [library?.settings.theme, library?.settings.windowsTheme, library?.settings.appearance, library?.settings.fontSize]);
   useEffect(() => {
     if (route === 'phrase-preview' || route === 'shortcut-candidates') return;

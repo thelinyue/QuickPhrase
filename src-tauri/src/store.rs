@@ -6,9 +6,15 @@ use std::{
     time::Duration,
 };
 
-// 和界面的分类色板使用同一组保存值，话术标题的鲜明色板另行管理。
+// 旧版批量配色识别依赖原来的颜色和顺序，不能随新色板扩充。
 const CATEGORY_BACKGROUNDS: [&str; 8] = [
     "#dbe9f7", "#d6eee8", "#eee4f7", "#fce6d5", "#f4e1e9", "#f6edcf", "#e5eed6", "#e3e8ef",
+];
+
+const GROUP_BACKGROUNDS: [&str; 24] = [
+    "#fce4e4", "#fce6d5", "#f6edcf", "#e5eed6", "#d6eee8", "#dbe9f7", "#eee4f7", "#f4e1e9",
+    "#ffb3b3", "#ffc18c", "#ffe08a", "#a9dda3", "#8eddd0", "#99c6ff", "#c8acf5", "#f5aacd",
+    "#ff6666", "#ff933d", "#ffcc33", "#53c96b", "#26c6b0", "#549eff", "#aa7afa", "#f76ba7",
 ];
 
 #[derive(serde::Deserialize)]
@@ -211,7 +217,7 @@ impl Store {
             .map_err(db_error)
     }
     // 旧库只保存最终颜色。色板中的手选色与自动色可能完全相同，首次打开仅登记待确认项。
-    // 来源只属于本库，不将备份、同步或后续手选的颜色重新推断成自动色。
+    // 仅首次升级推断旧来源，后续同步使用明确记录的来源。
     fn init_category_colors(tx: &Transaction<'_>) -> Result<()> {
         if tx
             .table_exists(None, "category_color_sources")
@@ -314,11 +320,24 @@ impl Store {
         Ok(())
     }
     pub fn category_color_sources(&self, kind: &str) -> Result<HashMap<String, String>> {
+        self.color_sources(kind, false)
+    }
+    pub fn color_sources_for_sync(&self) -> Result<HashMap<String, String>> {
+        // 整库重建也要保留尚未解决冲突的本地配色；整理界面仍排除冲突记录。
+        self.color_sources("phrase", true)
+    }
+    fn color_sources(
+        &self,
+        kind: &str,
+        include_conflicts: bool,
+    ) -> Result<HashMap<String, String>> {
         let mut stmt = self.conn.prepare("SELECT c.id,CASE WHEN d.id IS NULL THEN s.source ELSE 'default' END
             FROM categories c JOIN category_color_sources s USING(id) LEFT JOIN category_default_overrides d USING(id)
-            WHERE c.kind=?1 AND NOT EXISTS(SELECT 1 FROM sync_records WHERE kind='category' AND id=c.id AND conflict=1)").map_err(db_error)?;
+            WHERE c.kind=?1 AND (?2 OR NOT EXISTS(SELECT 1 FROM sync_records WHERE kind='category' AND id=c.id AND conflict=1))").map_err(db_error)?;
         let rows = stmt
-            .query_map([kind], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_map(params![kind, include_conflicts], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .map_err(db_error)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_error)
     }
@@ -343,6 +362,12 @@ impl Store {
                 )
                 .map_err(db_error)?;
             } else {
+                // 保留相同色值也会把自动配色改为手选，需要触发分类同步。
+                tx.execute(
+                    "UPDATE categories SET background=background WHERE id=?1 AND kind='phrase'",
+                    [&item.id],
+                )
+                .map_err(db_error)?;
                 tx.execute("DELETE FROM category_color_sources WHERE id=?1", [&item.id])
                     .map_err(db_error)?;
             }
@@ -788,7 +813,8 @@ impl Store {
         let automatic = source == "auto"
             && c.id.is_empty()
             && c.parent_id.is_some()
-            && CATEGORY_BACKGROUNDS.contains(&c.background.as_str());
+            && (GROUP_BACKGROUNDS.contains(&c.background.as_str())
+                || CATEGORY_BACKGROUNDS.contains(&c.background.as_str()));
         if !automatic && source != "manual" {
             return Err("分类配色方式无效。".into());
         }

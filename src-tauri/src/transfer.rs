@@ -580,7 +580,7 @@ fn import_settings(pending: &mut PendingImport, current: &Settings, device: bool
     let mut next = serde_json::to_value(current).map_err(db_error)?;
     let incoming = serde_json::to_value(&pending.library.settings).map_err(db_error)?;
     for (key, value) in incoming.as_object().ok_or("备份设置格式无效。")? {
-        if wire::private::SETTINGS.contains(&key.as_str()) != device {
+        if local::is_setting(key) != device {
             next[key] = value.clone();
         }
     }

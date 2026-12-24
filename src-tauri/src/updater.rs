@@ -651,8 +651,8 @@ pub fn ensure_update_idle() -> Result<()> {
     update_activity::ensure_idle()
 }
 
-#[tauri::command(async)]
-pub fn open_update_window(app: tauri::AppHandle, source: tauri::Window) -> Result<()> {
+#[tauri::command]
+pub async fn open_update_window(app: tauri::AppHandle, source: tauri::Window) -> Result<()> {
     const LABEL: &str = "update";
     if let Some(window) = app.get_webview_window(LABEL) {
         window.unminimize().map_err(db_error)?;
@@ -672,12 +672,16 @@ pub fn open_update_window(app: tauri::AppHandle, source: tauri::Window) -> Resul
         )
     });
     let (width, height) = available.unwrap_or((520.0, 440.0));
+    let frame = crate::startup::first_frame(&app, LABEL);
     let window = tauri::WebviewWindowBuilder::new(
         &app,
         LABEL,
         tauri::WebviewUrl::App("index.html#update".into()),
     )
     .title("闪语更新")
+    .transparent(true)
+    .no_redirection_bitmap(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
     .inner_size(width.min(520.0), height.min(440.0))
     .min_inner_size(width.min(360.0), height.min(320.0))
     .decorations(false)
@@ -686,6 +690,7 @@ pub fn open_update_window(app: tauri::AppHandle, source: tauri::Window) -> Resul
     .general_autofill_enabled(false)
     .build()
     .map_err(db_error)?;
+    let _ = frame.await;
     let show = || -> Result<()> {
         if let Some(monitor) = monitor {
             let work = monitor.work_area();

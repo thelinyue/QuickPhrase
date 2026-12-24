@@ -419,6 +419,9 @@ pub fn prepare_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow> {
         tauri::WebviewUrl::App("index.html#search-preload".into()),
     )
     .title("搜索话术")
+    .transparent(true)
+    .no_redirection_bitmap(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
     .inner_size(360.0, 48.0)
     .decorations(false)
     .resizable(false)

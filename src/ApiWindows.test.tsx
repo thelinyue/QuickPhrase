@@ -14,6 +14,15 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({ WebviewWindow: class {
 } }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+it('普通窗口先隐藏创建，由页面在主题就绪后显示', async () => {
+  windows.getByLabel.mockResolvedValueOnce(null);
+  await openWindow('usage-guide');
+  expect(windows.created).toHaveBeenCalledWith('usage-guide', expect.objectContaining({
+    visible: false, focus: false, transparent: true, noRedirectionBitmap: true,
+    url: expect.stringContaining('&present=1'),
+  }));
+});
+
 it('空闲编辑器接受新会话后等页面就绪再显示，不提前展示旧内容', async () => {
   const editor = { show: vi.fn(), setFocus: vi.fn() };
   windows.getByLabel.mockResolvedValue(editor);

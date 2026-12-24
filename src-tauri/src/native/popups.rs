@@ -10,7 +10,15 @@ use windows::{
         Foundation::*,
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
-        UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{
+            Controls::{
+                BeginBufferedPaint, BufferedPaintInit, BufferedPaintUnInit, EndBufferedPaint,
+                GetBufferedPaintBits, BPBF_TOPDOWNDIB,
+            },
+            HiDpi::GetDpiForWindow,
+            Input::KeyboardAndMouse::*,
+            WindowsAndMessaging::*,
+        },
     },
 };
 
@@ -115,7 +123,21 @@ pub fn create(app: &tauri::AppHandle) -> crate::model::Result<(i64, i64)> {
             .map(|w| w.0 as i64)
             .map_err(|e| format!("创建{title}失败：{e}"))
         };
-        Ok((build("悬浮窗 · 闪语")?, build("快捷键候选 · 闪语")?))
+        let floating = build("悬浮窗 · 闪语")?;
+        let candidate = build("快捷键候选 · 闪语")?;
+        // 无激活窗口第一次显示后才开启 DWM 会保留实色，须在显示前初始化。
+        let settings = app
+            .state::<AppState>()
+            .native
+            .settings
+            .read()
+            .unwrap()
+            .clone();
+        let dark = dark_mode(settings.appearance);
+        for handle in [floating, candidate] {
+            update_material(HWND(handle as *mut _), &settings, dark);
+        }
+        Ok((floating, candidate))
     }
 }
 
@@ -173,9 +195,23 @@ fn dark_mode(appearance: crate::model::Appearance) -> bool {
     }
 }
 
+unsafe fn update_material(window: HWND, settings: &crate::model::Settings, dark: bool) {
+    // 原生浮条和候选框没有 WebView。仅在材质切换时重设 DWM，避免滚动候选时反复合成。
+    let mode = if settings.windows_theme && settings.main_blur > 0 {
+        1 + dark as isize
+    } else {
+        0
+    };
+    let previous = GetWindowLongPtrW(window, GWLP_USERDATA);
+    if mode != previous {
+        let active = crate::windows_theme::set_acrylic(window, mode != 0, dark).unwrap_or(false);
+        SetWindowLongPtrW(window, GWLP_USERDATA, if active { mode } else { 0 });
+    }
+}
+
 unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
     let mut ps = PAINTSTRUCT::default();
-    let dc = BeginPaint(window, &mut ps);
+    let target = BeginPaint(window, &mut ps);
     let mut rect = RECT::default();
     let _ = GetClientRect(window, &mut rect);
     let dpi = GetDpiForWindow(window).max(96) as i32;
@@ -186,14 +222,39 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
     // 与 WebView 的正文及选中状态共用明暗规则，品牌色不进入文字配色。
     let selected = 0x445160;
     let foreground = if dark { 0xffffff } else { 0x000000 };
-    let muted = if dark { 0xc1c8d0 } else { 0x4b535d };
-    let surface = if dark { 0x1c232c } else { 0xffffff };
+    let muted = if dark { 0xc8c8c8 } else { 0x505050 };
+    let surface = if dark { 0x191919 } else { 0xffffff };
+    update_material(window, &settings, dark);
+    let mut dc = target;
+    let mut buffer = 0;
+    let mut bits = std::ptr::null_mut();
+    let mut stride = 0;
+    if GetWindowLongPtrW(window, GWLP_USERDATA) != 0 && BufferedPaintInit().is_ok() {
+        buffer = BeginBufferedPaint(target, &rect, BPBF_TOPDOWNDIB, None, &mut dc);
+        if buffer == 0
+            || GetBufferedPaintBits(buffer, &mut bits, &mut stride).is_err()
+            || bits.is_null()
+            || stride < rect.right
+        {
+            if buffer != 0 {
+                let _ = EndBufferedPaint(buffer, false);
+            }
+            let _ = BufferedPaintUnInit();
+            buffer = 0;
+            dc = target;
+        }
+    }
     let fill = |area: RECT, rgb: u32| {
         let brush = CreateSolidBrush(color(rgb));
         FillRect(dc, &area, brush);
         let _ = DeleteObject(brush.into());
     };
-    fill(rect, if floating { selected } else { surface });
+    let background = if floating && buffer == 0 {
+        selected
+    } else {
+        surface
+    };
+    fill(rect, background);
     let font = CreateFontW(
         -px(13),
         0,
@@ -247,7 +308,14 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
                 DI_NORMAL,
             );
         }
-        text("闪语", 42, 0, width, 34, 0xffffff);
+        text(
+            "闪语",
+            42,
+            0,
+            width,
+            34,
+            if buffer == 0 { 0xffffff } else { foreground },
+        );
     } else {
         ROWS.with_borrow(|rows| {
             if let Some(rows) = rows {
@@ -331,10 +399,36 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
     }
     let _ = SelectObject(dc, old);
     let _ = DeleteObject(font.into());
+    if buffer != 0 {
+        // GDI 不写有效的 alpha。只对纯底色预乘透明度，保留图标、文字和选中行。
+        let alpha = (255.0 * (1.0 - 0.77 * (f32::from(settings.main_blur) / 100.0).sqrt())) as u8;
+        for y in 0..rect.bottom {
+            let row = std::slice::from_raw_parts_mut(
+                bits.add(y as usize * stride as usize),
+                rect.right as usize,
+            );
+            for pixel in row {
+                let rgb = u32::from_be_bytes([0, pixel.rgbRed, pixel.rgbGreen, pixel.rgbBlue]);
+                pixel.rgbReserved = 255;
+                if rgb == background {
+                    pixel.rgbReserved = alpha;
+                    for channel in [&mut pixel.rgbRed, &mut pixel.rgbGreen, &mut pixel.rgbBlue] {
+                        *channel = (u16::from(*channel) * u16::from(alpha) / 255) as u8;
+                    }
+                }
+            }
+        }
+        let _ = EndBufferedPaint(buffer, true);
+        let _ = BufferedPaintUnInit();
+    }
     let _ = EndPaint(window, &ps);
 }
 
 unsafe extern "system" fn proc(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if matches!(msg, WM_SETTINGCHANGE | WM_DWMCOMPOSITIONCHANGED) {
+        SetWindowLongPtrW(window, GWLP_USERDATA, -1);
+        let _ = InvalidateRect(Some(window), None, false);
+    }
     if msg == WM_MOUSEACTIVATE {
         return LRESULT(MA_NOACTIVATE as isize);
     }

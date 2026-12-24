@@ -91,8 +91,8 @@ fn refreshed(app: &tauri::AppHandle, state: &AppState) -> Result<()> {
             let applied = state.native.settings.read().unwrap().clone();
             let mut value = serde_json::to_value(store.settings()?).map_err(store::db_error)?;
             let old = serde_json::to_value(&applied).map_err(store::db_error)?;
-            for key in shanyu_team_model::private::SETTINGS {
-                value[*key] = old[*key].clone();
+            for key in private_local::setting_keys() {
+                value[key] = old[key].clone();
             }
             store
                 .conn
@@ -1899,7 +1899,7 @@ fn save_settings(
             let mut values = serde_json::to_value(device.settings()?).map_err(store::db_error)?;
             let incoming = serde_json::to_value(&settings).map_err(store::db_error)?;
             for (key, value) in incoming.as_object().unwrap() {
-                if !shanyu_team_model::private::SETTINGS.contains(&key.as_str()) {
+                if !private_local::is_setting(key) {
                     values[key] = value.clone();
                 }
             }
@@ -2122,7 +2122,6 @@ pub fn run() {
         !std::env::args().any(|arg| arg == "--autostart"),
     ));
     let duplicate_launch = launch.clone();
-    let page_launch = launch.clone();
     tauri::Builder::default()
         .manage(launch.clone())
         .manage(window_sessions::Sessions::default())
@@ -2134,17 +2133,12 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
-        .on_page_load(move |_webview, payload| {
+        .on_page_load(|_webview, _payload| {
             #[cfg(windows)]
             native::apply_window_corners(&_webview.window());
-            if _webview.label() == "main"
-                && payload.event() == tauri::webview::PageLoadEvent::Finished
-            {
-                page_launch.page_ready();
-                startup::dispatch(_webview.app_handle(), &page_launch);
-            }
         })
         .setup(move |app| {
+            let frame = startup::first_frame(app.handle(), "main");
             #[cfg(windows)]
             windows_theme::observe(app.handle());
             #[cfg(windows)]
@@ -2230,12 +2224,15 @@ pub fn run() {
             updater::start_background(app.handle().clone());
             mcp::start(app.handle().clone());
             // 无激活浮层可以滚动和关闭，查看正文不会替换当前聊天输入目标。
-            tauri::WebviewWindowBuilder::new(
+            let preview = tauri::WebviewWindowBuilder::new(
                 app,
                 "phrase-preview",
                 tauri::WebviewUrl::App("index.html#phrase-preview".into()),
             )
             .title("话术预览 · 闪语")
+            .transparent(true)
+            .no_redirection_bitmap(true)
+            .background_color(tauri::window::Color(0, 0, 0, 0))
             .inner_size(300.0, 160.0)
             .decorations(false)
             .shadow(false)
@@ -2247,7 +2244,12 @@ pub fn run() {
             .visible(false)
             .general_autofill_enabled(false)
             .build()?;
-            quick_search::prepare_window(app.handle()).map_err(std::io::Error::other)?;
+            let search =
+                quick_search::prepare_window(app.handle()).map_err(std::io::Error::other)?;
+            #[cfg(windows)]
+            for window in [&preview, &search] {
+                windows_theme::prepare(window, &settings);
+            }
             native.start(app.handle()).map_err(std::io::Error::other)?;
             // 成员缓存和本机绑定在 TeamClient 创建时已恢复；必须在后台同步前加入监听表。
             // 未开启本人同步、离线或服务端内容未变化时，不会有后续内容通知补做这次刷新。
@@ -2309,32 +2311,47 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 window.set_always_on_top(settings.pinned)?;
                 window.set_resizable(settings.free_resize)?;
+                #[cfg(windows)]
+                windows_theme::prepare(&window, &settings);
                 // 主窗口为窄侧栏，配置中禁用最大化，避免标题栏双击与吸附定位分离外框和 WebView 尺寸。
                 // 保留独立编辑／排序窗口的最大化能力，以及主窗口的拖动、拉宽和最小化。
                 // 自启只跟随；手动启动通过同一原生队列恢复并显示，无目标时独立打开。
             }
             launch.services_ready();
-            startup::dispatch(app.handle(), &launch);
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = frame.await;
+                launch.page_ready();
+                handle
+                    .state::<AppState>()
+                    .native
+                    .main_frame_ready
+                    .store(true, std::sync::atomic::Ordering::Release);
+                startup::dispatch(&handle, &launch);
+            });
             log::info!("闪语已启动，用户数据目录：{}", dir.display());
             if show_directory_result {
-                let window = tauri::WebviewWindowBuilder::new(
+                let mut url = String::from("index.html#settings?tab=%E5%85%B3%E4%BA%8E");
+                if !cfg!(debug_assertions) || std::env::var_os("SHANYU_TEST_DATA_DIR").is_none() {
+                    url.push_str("&present=1");
+                }
+                tauri::WebviewWindowBuilder::new(
                     app,
                     "settings",
-                    tauri::WebviewUrl::App("index.html#settings?tab=%E5%85%B3%E4%BA%8E".into()),
+                    tauri::WebviewUrl::App(url.into()),
                 )
+                .visible(false)
+                .focused(false)
+                .transparent(true)
+                .no_redirection_bitmap(true)
+                .background_color(tauri::window::Color(0, 0, 0, 0))
                 .title("设置 · 闪语")
                 .inner_size(594.0, 620.0)
                 .min_inner_size(480.0, 480.0)
                 .decorations(false)
                 .center()
-                .general_autofill_enabled(false);
-                #[cfg(debug_assertions)]
-                let window = if std::env::var_os("SHANYU_TEST_DATA_DIR").is_some() {
-                    window.visible(false).focused(false)
-                } else {
-                    window
-                };
-                window.build()?;
+                .general_autofill_enabled(false)
+                .build()?;
             }
             Ok(())
         })
@@ -2597,6 +2614,7 @@ pub fn run() {
                 mcp::get_mcp_connection,
                 window_action,
                 windows_theme::apply_windows_theme,
+                windows_theme::open_transparency_settings,
                 report_error
             ];
             handler(invoke)

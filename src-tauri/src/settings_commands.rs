@@ -91,6 +91,8 @@ pub struct SettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub windows_theme: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_blur: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub appearance: Option<Appearance>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title_color: Option<String>,
@@ -98,6 +100,8 @@ pub struct SettingsPatch {
     pub phrase_category_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_group_color: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_color_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_phrase_background: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -189,7 +193,7 @@ pub fn patch_settings(
         let mut personal = serde_json::to_value(&old_personal).map_err(db_error)?;
         let mut local = serde_json::to_value(&old_device).map_err(db_error)?;
         for (key, value) in incoming.as_object().unwrap() {
-            if shanyu_team_model::private::SETTINGS.contains(&key.as_str()) {
+            if private_local::is_setting(key) {
                 personal[key] = value.clone();
             } else {
                 local[key] = value.clone();
@@ -233,6 +237,21 @@ pub fn patch_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn main_blur_defaults_and_bounds() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.main_blur, 60);
+        for value in [0, 60, 100, 101] {
+            let patch: SettingsPatch =
+                serde_json::from_value(serde_json::json!({"mainBlur": value})).unwrap();
+            let result = patch.merge(&old);
+            if value > 100 {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap().main_blur, value);
+            }
+        }
+    }
     #[test]
     fn phrase_background_is_opt_in_and_independent_of_category_colors() {
         let old: Settings = serde_json::from_str(r#"{"autoGroupColor":false}"#).unwrap();

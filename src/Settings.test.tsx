@@ -2,11 +2,12 @@ import { WindowCloseScope } from './close';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render as testingRender, screen, waitFor } from '@testing-library/react';
+import { categoryColors, nextGroupColor, colorModes } from './categoryColors';
 import { SettingsWindow } from './Settings';
 import { call } from './api';
 import { getVersion } from '@tauri-apps/api/app';
 import { open } from '@tauri-apps/plugin-dialog';
-import type { Library } from './types';
+import type { Category, Library, Settings } from './types';
 
 vi.mock('./api', () => ({ call: vi.fn(async () => 0), closeWindow: vi.fn(async () => {}) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
@@ -21,6 +22,24 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); });
 const library: Library = { categories: [], phrases: ['P1', 'P2'].map(id => ({ id, rootId: 'root', groupId: null, title: '话术', color: '', background: '', shortcut: '', position: 0, segments: [{ blocks: [{ kind: 'text', text: '正文' }] }] })), commonPhrases: [{ id: 'C1', text: '您好', position: 0 }], files: [], dataDir: '', settings: {} as Library['settings'] };
 const deletions = () => vi.mocked(call).mock.calls.filter(([command]) => command === 'delete_local_content');
 const submit = () => fireEvent.submit(screen.getByRole('dialog').querySelector('form')!);
+
+it('四种自动配色按同级用量轮换，手选中性色不参与自动分配', () => {
+  for (const mode of Object.keys(colorModes) as NonNullable<Settings['groupColorMode']>[]) {
+    const siblings: Category[] = [];
+    const count = mode === 'mixed' ? 24 : 8;
+    for (let i = 0; i < count; i++) {
+      const background = nextGroupColor(siblings, 'root', mode);
+      expect(siblings.some(c => c.background === background)).toBe(false);
+      const index = categoryColors.findIndex(c => c.light === background);
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(index).toBeLessThan(24);
+      if (mode !== 'mixed') expect(categoryColors[index].name.startsWith(colorModes[mode])).toBe(true);
+      siblings.push({ id: String(i), name: String(i), kind: 'phrase', position: i, parentId: 'root', background });
+    }
+    expect(nextGroupColor(siblings, 'root', mode)).not.toBe(siblings.at(-1)?.background);
+    expect(nextGroupColor(siblings, 'other', mode)).toBe(siblings[0].background);
+  }
+});
 
 it('可识别的旧配色自动跟随默认，并可直接还原原色', async () => {
   const file = { id: 'file', name: '文件', kind: 'file' as const, parentId: null, position: 0, background: '#dbe9f7' };
