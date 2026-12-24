@@ -690,6 +690,7 @@ pub(crate) use platform::observes_focus_changes;
 pub use platform::{consume_delivery_key, file_icon, install_webview_shortcuts, open_file};
 #[cfg(windows)]
 mod platform {
+    use super::docking::{FollowPosition, FollowQueue};
     use super::shortcuts::{KeyAction, KeyEvent, ShortcutMatcher};
     use super::*;
     use std::{
@@ -1802,9 +1803,8 @@ mod platform {
         target_context: bool,
         original_rect: Option<RECT>,
         width: super::docking::DockWidth,
-        foreground: i64,
-        /// 底栏独立记录前台切换，在目标所在层内维持目标、侧栏、底栏的顺序。
-        common_foreground: i64,
+        main_follow: FollowQueue,
+        common_follow: FollowQueue,
         common_unused: Option<Instant>,
         common_pending: Arc<AtomicBool>,
         main_hidden: Option<Instant>,
@@ -2055,8 +2055,6 @@ mod platform {
         /// 独立横条不改变聊天窗口的焦点；即使主窗口没有左右吸附，也可跟随底边。
         /// 常用短语固定贴在目标下方，投递通知向上展开。
         unsafe fn update_common(&mut self, state: &Arc<NativeState>, foreground: HWND) {
-            let foreground_changed = self.common_foreground != foreground.0 as i64;
-            self.common_foreground = foreground.0 as i64;
             let Some(windows) = state.windows.get() else {
                 return;
             };
@@ -2067,6 +2065,7 @@ mod platform {
                 settings.dock_common && *state.display_mode.lock().unwrap() != DisplayMode::Hidden
             });
             let Some(target) = target else {
+                self.common_follow.cancel();
                 if !bar.0.is_null() {
                     if IsWindowVisible(bar).as_bool() {
                         let _ = ShowWindow(bar, SW_HIDE);
@@ -2083,6 +2082,7 @@ mod platform {
             };
             self.common_unused = None;
             if bar.0.is_null() {
+                self.common_follow.cancel();
                 self.set_common_window(state, true);
                 return;
             }
@@ -2111,33 +2111,10 @@ mod platform {
                 desired.bottom +=
                     ((frame.bottom - frame.top) - (client.bottom - client.top)).max(0);
             }
-            let bounds = super::docking::window_bounds_for_frame(&desired, &current, &frame);
-            let (x, y, width, height) = (
-                bounds.left,
-                bounds.top,
-                bounds.right - bounds.left,
-                bounds.bottom - bounds.top,
-            );
-            let topmost = GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0;
-            let is_topmost = GetWindowLongPtrW(bar, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0;
             let main = hwnd(windows.0);
             let expanded = above_height > 0;
-            let anchor = if expanded {
-                // 插到目标之前而不是全局置顶；跳过底栏自身，避免把自身作为插入锚点。
-                let previous = GetWindow(target, GW_HWNDPREV).unwrap_or(HWND_TOP);
-                let previous = if previous == bar {
-                    GetWindow(bar, GW_HWNDPREV).unwrap_or(HWND_TOP)
-                } else {
-                    previous
-                };
-                if !topmost
-                    && GetWindowLongPtrW(previous, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0
-                {
-                    HWND_TOP
-                } else {
-                    previous
-                }
-            } else if self.original_rect.is_some()
+            let reference = if !expanded
+                && self.original_rect.is_some()
                 && IsWindowVisible(main).as_bool()
                 && !IsIconic(main).as_bool()
             {
@@ -2145,51 +2122,17 @@ mod platform {
             } else {
                 target
             };
-            if !IsWindowVisible(bar).as_bool()
-                || foreground_changed
-                || is_topmost != topmost
-                || if expanded {
-                    GetWindow(target, GW_HWNDPREV).ok() != Some(bar)
-                } else {
-                    GetWindow(anchor, GW_HWNDNEXT).ok() != Some(bar)
-                }
-                || current.left != x
-                || current.top != y
-                || current.right - current.left != width
-                || current.bottom - current.top != height
-            {
-                // 展开时底栏在目标前，收起后回到原有层级；跟随目标的置顶状态，不抢焦点。
-                // 不移动共同所有者，否则 Windows 会把侧栏一起带到目标前方，收起后也无法恢复顺序。
-                // 跨线程定位异步提交，避免界面等待设置响应时与后台同步窗口消息互相等待。
-                if expanded && is_topmost != topmost {
-                    let _ = SetWindowPos(
-                        bar,
-                        Some(if topmost {
-                            HWND_TOPMOST
-                        } else {
-                            HWND_NOTOPMOST
-                        }),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE
-                            | SWP_NOSIZE
-                            | SWP_NOACTIVATE
-                            | SWP_NOOWNERZORDER
-                            | SWP_ASYNCWINDOWPOS,
-                    );
-                }
-                let _ = SetWindowPos(
-                    bar,
-                    Some(anchor),
-                    x,
-                    y,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
-                );
-            }
+            self.common_follow.update(
+                state,
+                FollowPosition {
+                    window: bar.0 as i64,
+                    reference: reference.0 as i64,
+                    before: expanded,
+                    topmost: GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0,
+                    bounds: super::docking::window_bounds_for_frame(&desired, &current, &frame),
+                },
+                current,
+            );
         }
         /// 返回异步恢复使用的矩形及 DPI，首次独立定位不再读回尚未处理的旧侧栏位置。
         unsafe fn restore(&mut self, main: HWND, pinned: bool) -> Result<Option<(RECT, u32)>> {
@@ -2359,10 +2302,12 @@ mod platform {
                 || !self.floating.ready()
                 || self.standalone_pending.load(Ordering::Acquire)
             {
+                self.main_follow.cancel();
                 return;
             }
             // 最小化必须在裁剪和贴边定位结束后执行，否则待处理的定位会覆盖系统最小化。
             if state.minimized.load(Ordering::Acquire) {
+                self.main_follow.cancel();
                 if self.edge.clear(state, main) {
                     if let Some(tray) = self.minimize.take() {
                         self.floating.minimize(state, main, tray);
@@ -2389,6 +2334,7 @@ mod platform {
             };
             self.target_context = target.is_some() && mode != DisplayMode::Hidden;
             if !settings.dock || mode == DisplayMode::Standalone {
+                self.main_follow.cancel();
                 MAIN_DOCKED.store(false, Ordering::Release);
                 if !show && !self.edge.clear(state, main) {
                     return;
@@ -2427,9 +2373,11 @@ mod platform {
                 return;
             }
             if !self.edge.clear(state, main) {
+                self.main_follow.cancel();
                 return;
             }
             if !show {
+                self.main_follow.cancel();
                 if visible {
                     let _ = ShowWindow(main, SW_HIDE);
                 }
@@ -2453,11 +2401,13 @@ mod platform {
             }
             // 非托盘最小化保持最小化状态，自动跟随不擅自还原；明确唤起时由 show 恢复。
             if IsIconic(main).as_bool() {
+                self.main_follow.cancel();
                 return;
             }
             // 主窗口若被系统或外部操作最大化，先异步还原且不激活，下一轮再读取正常尺寸。
             // 不能用 SetWindowPos 直接缩小最大化窗口，否则 WebView 仍保留全屏尺寸而显示空白。
             if IsZoomed(main).as_bool() {
+                self.main_follow.cancel();
                 let _ = ShowWindowAsync(main, SW_SHOWNOACTIVATE);
                 return;
             }
@@ -2483,42 +2433,18 @@ mod platform {
                 - ((m.right - m.left) - (frame.right - frame.left)))
                 .max(1);
             let bounds = super::docking::sidebar_bounds(&r, width, settings.dock_side == "left");
-            // 吸附期间层级由目标决定；独立窗口的置顶选择留到 restore 时恢复。
-            let topmost = GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0;
-            let is_topmost = GetWindowLongPtrW(main, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0;
-            let foreground_changed = self.foreground != foreground.0 as i64;
-            self.foreground = foreground.0 as i64;
-            let bounds = super::docking::window_bounds_for_frame(&bounds, &m, &frame);
-            let (x, y, width, height) = (
-                bounds.left,
-                bounds.top,
-                bounds.right - bounds.left,
-                bounds.bottom - bounds.top,
+            // 吸附期间层级由目标决定，独立窗口的置顶选择留到恢复时应用。
+            self.main_follow.update(
+                state,
+                FollowPosition {
+                    window: main.0 as i64,
+                    reference: target.0 as i64,
+                    before: false,
+                    topmost: GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0,
+                    bounds: super::docking::window_bounds_for_frame(&bounds, &m, &frame),
+                },
+                m,
             );
-            if !visible
-                || m.left != x
-                || m.top != y
-                || m.right - m.left != width
-                || m.bottom - m.top != height
-                || foreground_changed
-                || GetWindow(target, GW_HWNDNEXT).ok() != Some(main)
-                || is_topmost != topmost
-            {
-                // 侧栏紧邻目标后方，目标普通／置顶时都跟随同层；不引用任务栏等其他层的窗口。
-                // 快速移动目标时，即使几何尚未刷新，目标内容也先于侧栏显示。
-                // 不同步等待界面线程处理定位消息，设置命令才能继续在后台队列中响应。
-                if let Err(error) = SetWindowPos(
-                    main,
-                    Some(target),
-                    x,
-                    y,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
-                ) {
-                    state.notify_error(format!("闪语跟随目标窗口失败：{error}"));
-                }
-            }
         }
     }
 

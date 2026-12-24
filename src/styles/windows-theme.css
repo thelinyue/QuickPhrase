@@ -122,9 +122,9 @@
 :root[data-theme="windows"] .category-tabs button[data-default-color],
 :root[data-theme="windows"] .group-heading[data-default-color] { color: var(--theme-text); }
 :root[data-theme="windows"] .category-tabs button[data-default-color]:not(.active,[data-drop],:focus-visible) {
-  font-weight: 400; box-shadow: inset 0 0 0 1px var(--theme-line), inset 0 -1px var(--theme-control-line), 0 1px 2px #00000008;
+  box-shadow: inset 0 0 0 1px var(--theme-line), inset 0 -1px var(--theme-control-line), 0 1px 2px #00000008;
 }
-:root[data-theme="windows"] .category-tabs button[data-default-color]:not(.active,[data-drop]):hover { --category-default: var(--theme-hover); filter: none; }
+:root[data-theme="windows"] .category-tabs button[data-default-color]:not(.active,[data-drop]):hover { --category-default: var(--theme-hover); background-image: none; }
 
 :root[data-theme="windows"] .main-scope-tabs .scope-name:not(.active):is(:hover, :focus-visible, [aria-expanded="true"]) {
   color: var(--theme-text); background: var(--theme-hover);
@@ -138,7 +138,7 @@
   filter: none;
   box-shadow: inset 0 0 0 1px var(--theme-accent);
 }
-:root[data-theme="windows"] .ui-button:not(:disabled):active { filter: none; background: var(--windows-pressed); }
+:root[data-theme="windows"] .ui-button:not(:disabled,[data-category-id]):active { filter: none; background: var(--windows-pressed); }
 :root[data-theme="windows"] .ui-button--primary:not(.ui-button--danger):active { background: var(--windows-accent-pressed); }
 :root[data-theme="windows"] .ui-button--primary.ui-button--danger { color: var(--theme-surface); }
 :root[data-theme="windows"] .ui-button--primary.ui-button--danger:active { background: var(--theme-danger-hover); }
@@ -201,9 +201,6 @@
   :is(.category-tabs button[data-category-id], .group-heading, .category-color-trigger i, .category-swatches button) {
   --category-fill: var(--category-dark, var(--category-default));
   --category-ink: var(--category-dark-ink, var(--theme-text));
-}
-:root[data-theme="windows"]:is([data-appearance="dark"], [data-appearance="system"][data-system-dark]) .category-tabs button.active:not([data-default-color],[data-drop]) {
-  background-image: linear-gradient(#ffffff12, #ffffff12); border-color: #fff5;
 }
 
 /* 每个窗口只叠一层底色。DWM 已柔化桌面，避免各面板反复叠白。 */
@@ -305,8 +302,11 @@
 :root[data-theme="windows"][data-native-acrylic] .category-tabs button[data-default-color]:not(.active,[data-drop]):hover { --category-default: var(--control-hover); }
 :root[data-theme="windows"][data-native-acrylic] .group-heading[data-default-color] { --category-default: var(--theme-text); --category-coverage: 6%; }
 :root[data-theme="windows"][data-native-acrylic] .group-heading[data-default-color]:not([data-drop]):hover { --category-default: var(--theme-text); --category-coverage: 10%; }
-:root[data-theme="windows"] .category-tabs button[data-category-id].active[data-default-color]:not([data-drop]) {
-  background: var(--theme-selection); color: var(--theme-text); filter: none;
+:root[data-theme="windows"] .category-tabs button[data-category-id].active[data-default-color] {
+  background-color: var(--category-tab-selection, var(--theme-selection)); color: var(--theme-text);
+}
+:root[data-theme="windows"][data-native-acrylic] .category-tabs {
+  --category-tab-selection: color-mix(in srgb, var(--theme-text) 18%, var(--windows-control));
 }
 :root[data-theme="windows"][data-native-acrylic] .main-window .search-panel {
   background: color-mix(in srgb, var(--theme-surface) 72%, transparent);

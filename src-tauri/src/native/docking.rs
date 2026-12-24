@@ -1,3 +1,179 @@
+use std::sync::{Arc, Mutex};
+use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
+
+use super::{platform::hwnd, NativeState};
+
+#[derive(Clone, Copy)]
+pub(super) struct FollowPosition {
+    pub window: i64,
+    pub reference: i64,
+    pub before: bool,
+    pub topmost: bool,
+    pub bounds: RECT,
+}
+
+impl FollowPosition {
+    unsafe fn flags(self, current: RECT) -> Option<SET_WINDOW_POS_FLAGS> {
+        let window = hwnd(self.window);
+        let reference = hwnd(self.reference);
+        let neighbor = if self.before {
+            GetWindow(reference, GW_HWNDPREV)
+        } else {
+            GetWindow(reference, GW_HWNDNEXT)
+        };
+        follow_flags(
+            current,
+            self.bounds,
+            IsWindowVisible(window).as_bool(),
+            neighbor.ok() == Some(window)
+                && (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0)
+                    == self.topmost,
+        )
+    }
+
+    unsafe fn apply(self) -> windows::core::Result<()> {
+        let window = hwnd(self.window);
+        let reference = hwnd(self.reference);
+        if !IsWindow(Some(window)).as_bool()
+            || !IsWindowVisible(reference).as_bool()
+            || IsIconic(reference).as_bool()
+            || IsIconic(window).as_bool()
+        {
+            return Ok(());
+        }
+        let mut current = RECT::default();
+        GetWindowRect(window, &mut current)?;
+        let Some(flags) = self.flags(current) else {
+            return Ok(());
+        };
+        let anchor = if flags.contains(SWP_NOZORDER) {
+            None
+        } else if self.before {
+            // 底栏展开时在目标前面，收起时恢复同层顺序。只在层级确实变化时调整。
+            let is_topmost = GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0;
+            if is_topmost != self.topmost {
+                SetWindowPos(
+                    window,
+                    Some(if self.topmost {
+                        HWND_TOPMOST
+                    } else {
+                        HWND_NOTOPMOST
+                    }),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                )?;
+            }
+            let mut previous = GetWindow(reference, GW_HWNDPREV).unwrap_or(HWND_TOP);
+            if previous == window {
+                previous = GetWindow(window, GW_HWNDPREV).unwrap_or(HWND_TOP);
+            }
+            Some(
+                if !self.topmost
+                    && GetWindowLongPtrW(previous, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0
+                {
+                    HWND_TOP
+                } else {
+                    previous
+                },
+            )
+        } else {
+            Some(reference)
+        };
+        SetWindowPos(
+            window,
+            anchor,
+            self.bounds.left,
+            self.bounds.top,
+            self.bounds.right - self.bounds.left,
+            self.bounds.bottom - self.bounds.top,
+            flags,
+        )
+    }
+}
+
+fn follow_flags(
+    current: RECT,
+    desired: RECT,
+    visible: bool,
+    ordered: bool,
+) -> Option<SET_WINDOW_POS_FLAGS> {
+    let moved = (current.left, current.top) != (desired.left, desired.top);
+    let resized = (current.right - current.left, current.bottom - current.top)
+        != (desired.right - desired.left, desired.bottom - desired.top);
+    if !moved && !resized && visible && ordered {
+        return None;
+    }
+    let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if !moved {
+        flags |= SWP_NOMOVE;
+    }
+    if !resized {
+        flags |= SWP_NOSIZE;
+    }
+    if ordered {
+        flags |= SWP_NOZORDER;
+    }
+    if !visible {
+        flags |= SWP_SHOWWINDOW;
+    }
+    Some(flags)
+}
+
+#[derive(Default)]
+struct PendingFollow {
+    queued: bool,
+    latest: Option<FollowPosition>,
+}
+
+/// 每个面板只排一个界面线程任务。位置更新覆盖旧目标，界面线程执行前再检查真正需要变动的属性。
+#[derive(Default)]
+pub(super) struct FollowQueue(Arc<Mutex<PendingFollow>>);
+
+impl FollowQueue {
+    pub fn cancel(&self) {
+        self.0.lock().unwrap().latest = None;
+    }
+
+    pub unsafe fn update(&self, state: &Arc<NativeState>, position: FollowPosition, current: RECT) {
+        let Some(app) = state.app.get() else { return };
+        {
+            let mut pending = self.0.lock().unwrap();
+            if pending.queued {
+                pending.latest = Some(position);
+                return;
+            }
+            if position.flags(current).is_none() {
+                return;
+            }
+            pending.queued = true;
+            pending.latest = Some(position);
+        }
+        let queue = self.0.clone();
+        let state = state.clone();
+        if app
+            .run_on_main_thread(move || {
+                // 先释放短锁。SetWindowPos 会同步触发窗口消息，回调不应等待跟随线程。
+                let position = {
+                    let mut pending = queue.lock().unwrap();
+                    pending.queued = false;
+                    pending.latest.take()
+                };
+                if let Some(position) = position {
+                    if let Err(error) = unsafe { position.apply() } {
+                        state.notify_error(format!("闪语跟随目标窗口失败：{error}"));
+                    }
+                }
+            })
+            .is_err()
+        {
+            *self.0.lock().unwrap() = PendingFollow::default();
+        }
+    }
+}
+
 /// 用户设置的外框宽度以 DIP 保存，定位时按侧栏自身 DPI 转换，与界面内容的缩放一致。
 /// 只接纳真实拖拽调整大小，不把跟随裁剪、边框补偿或 DPI 通知产生的宽度记成用户选择。
 #[derive(Default)]
@@ -115,6 +291,36 @@ pub fn bottom_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn follow_moves_without_resizing_reordering_or_showing_again() {
+        let current = RECT {
+            left: 10,
+            top: 20,
+            right: 310,
+            bottom: 520,
+        };
+        let moved = RECT {
+            left: 50,
+            top: 70,
+            right: 350,
+            bottom: 570,
+        };
+        let flags = follow_flags(current, moved, true, true).unwrap();
+        assert_eq!(
+            flags,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+        );
+        assert_eq!(follow_flags(moved, moved, true, true), None);
+        let resized = RECT {
+            right: 410,
+            ..moved
+        };
+        let flags = follow_flags(moved, resized, false, false).unwrap();
+        assert_eq!(
+            flags,
+            SWP_NOMOVE | SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+        );
+    }
     #[test]
     fn undocking_does_not_return_to_a_different_monitor() {
         use windows::Win32::Foundation::RECT;

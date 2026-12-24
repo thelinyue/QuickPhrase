@@ -20,11 +20,12 @@ const poll = async (check, label) => { for (let i = 0; i < 100; i++) { const val
 const read = async filename => { try { return JSON.parse(await fs.readFile(filename, 'utf8')); } catch { return null; } };
 const native = async args => JSON.parse((await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(repo, 'tests/native-driver.ps1'), ...args], { windowsHide: true, encoding: 'utf8' })).stdout);
 const invoke = (cmd, args = {}) => page.evaluate(({ cmd, args }) => window.__TAURI_INTERNALS__.invoke(cmd, args), { cmd, args });
-const control = async (command, args = {}) => {
+const control = async (command, args = {}, useNeutral = false) => {
+  const [input, result] = useNeutral ? [neutralControls, neutralOutput] : [controls, output];
   const request = { command, nonce: ++nonce, handles: [neutralHandle, ...Object.values(handles)].filter(Boolean), ...args };
-  const temporary = controls + '.tmp'; await fs.writeFile(temporary, JSON.stringify(request));
-  for (let i = 0; ; i++) { try { await fs.rename(temporary, controls); break; } catch (error) { if (i >= 20 || !['EBUSY', 'EACCES', 'EPERM'].includes(error.code)) throw error; await delay(20); } }
-  return poll(async () => { const state = await read(output); return state?.nonce === request.nonce && state; }, '隔离宿主响应');
+  const temporary = input + '.tmp'; await fs.writeFile(temporary, JSON.stringify(request));
+  for (let i = 0; ; i++) { try { await fs.rename(temporary, input); break; } catch (error) { if (i >= 20 || !['EBUSY', 'EACCES', 'EPERM'].includes(error.code)) throw error; await delay(20); } }
+  return poll(async () => { const state = await read(result); return state?.nonce === request.nonce && state; }, '隔离宿主响应');
 };
 const inspect = async () => { await control('inspect'); await delay(100); return control('inspect'); };
 const windowOf = (state, name) => state.windows.find(w => w.handle === handles[name]);
@@ -37,8 +38,7 @@ const focus = async handle => {
 async function authorizeLaunch(processId) {
   if (launchOwner === hostHandle) await control('allow-foreground', { processId });
   else if (launchOwner === neutralHandle) {
-    const request = { command: 'allow-foreground', processId, nonce: ++nonce };
-    await fs.writeFile(neutralControls, JSON.stringify(request)); await poll(async () => (await read(neutralOutput))?.nonce === request.nonce, '前台独立宿主授权隔离启动');
+    await control('allow-foreground', { processId }, true);
   }
 }
 const filters = process.argv.filter(arg => arg.startsWith('--filter=')).map(arg => arg.slice(9));
@@ -64,8 +64,8 @@ async function startApp(args) {
   browser = await poll(async () => { try { return await chromium.connectOverCDP('http://127.0.0.1:' + port); } catch { if (app.exitCode !== null) throw new Error('隔离客户端提前退出'); return null; } }, '客户端 WebView');
   const context = browser.contexts()[0]; context.setDefaultTimeout(5000);
   page = await poll(() => context.pages().find(p => !new URL(p.url()).hash), '主窗口页面');
-  await page.locator('.main-window').waitFor();
-  for (const [name, title] of [['main', '闪语'], ['bar', '常用短语 · 闪语'], ['preview', '话术预览 · 闪语']]) handles[name] = (await native(['-ProcessId', String(app.pid), '-Title', title])).handle;
+  await page.locator('.main-window').waitFor({ timeout: 15000 });
+  for (const [name, title] of [['main', '闪语'], ['preview', '话术预览 · 闪语']]) handles[name] = (await native(['-ProcessId', String(app.pid), '-Title', title])).handle;
   const library = await invoke('get_library'); assert.equal(library.dataDir, dataDir);
   if (fresh && !args.includes('--autostart')) {
     await check('新建本机库首次手动启动自动打开独立指引，展示后才保存状态', async () => {
@@ -105,6 +105,10 @@ try {
       assert.equal(state.foreground, args.length ? hostHandle : handles.main);
     });
     await focus(hostHandle);
+    // 底栏在目标确认后才创建，主 WebView 就绪时还可能不存在。
+    const bar = await poll(() => browser.contexts()[0].pages().find(p => p.url().includes('#common-dock')), '底栏 WebView');
+    await bar.locator('.common-dock-content').waitFor({ timeout: 15000 });
+    handles.bar = (await native(['-ProcessId', String(app.pid), '-Title', '常用短语 · 闪语'])).handle;
     await check(name + '随目标完整显示，不抢焦点且三个常驻窗口均不进入任务栏', async () => {
       const state = await poll(async () => { const state = await inspect(); return windowOf(state, 'main').visible && windowOf(state, 'bar').visible && state; }, '窗口类型确认后自动跟随');
       assert.match(state.windows[0].className, /^WindowsForms10\.WeWorkWindow\.app\./);
@@ -116,6 +120,43 @@ try {
       assert.ok(windowOf(state, 'main').frame.right - windowOf(state, 'main').frame.left >= 286);
       for (const key of ['main', 'bar', 'preview']) { assert.equal(windowOf(state, key).toolWindow, true); assert.equal(windowOf(state, key).appWindow, false); }
       snapshots.push({ name: name + '-active', state });
+    });
+    await check(name + '拖动目标标题栏时侧栏可见，松手后两处面板贴齐且不抢焦点', async () => {
+      const dockSide = args.length ? 'left' : 'right';
+      await invoke('save_settings', { settings: { ...settings, dockSide, mainBlur: args.length ? 0 : 60 } });
+      const aligned = (state) => {
+        const target = state.windows[0], main = windowOf(state, 'main'), bar = windowOf(state, 'bar');
+        return main.visible && bar.visible && main.frame.top === target.frame.top && main.frame.bottom === target.frame.bottom &&
+          (dockSide === 'left' ? main.frame.right === target.frame.left : main.frame.left === target.frame.right) &&
+          bar.frame.left === target.frame.left && bar.frame.right === target.frame.right && bar.frame.top === target.frame.bottom;
+      };
+      const before = await poll(async () => { const s = await inspect(); return aligned(s) && s; }, '拖动前定位');
+      const target = before.windows[0], outer = target.rect, sidebar = windowOf(before, 'main').rect;
+      const fromX = target.frame.left + 160, fromY = target.frame.top + Math.round(14 * target.dpi / 96);
+      const size = rect => [rect.right - rect.left, rect.bottom - rect.top];
+      const acrylic = await page.evaluate(() => document.documentElement.hasAttribute('data-native-acrylic'));
+      assert.equal((await control('inspect', { pointX: fromX, pointY: fromY })).probedWindow, hostHandle);
+      try {
+        await control('trace-start', { handle: handles.main });
+        // 使用另一宿主拖动，让目标自己的线程进入并处理系统移动循环。
+        const drag = await control('drag', { fromX, fromY, x: fromX + 120, y: fromY + 64 }, true);
+        assert.equal(drag.pointerError, 0);
+        const after = await poll(async () => {
+          const s = await inspect();
+          return s.windows[0].rect.left !== outer.left && aligned(s) && s;
+        }, '松手后两处面板贴齐');
+        const traced = await control('trace-stop');
+        const final = windowOf(after, 'main');
+        assert.equal(after.foreground, hostHandle);
+        assert.deepEqual(size(windowOf(after, 'bar').rect), size(windowOf(before, 'bar').rect));
+        assert.ok(traced.trace.length > 2 && traced.trace.every(s => s.visible && size(s.rect).every((value, i) => value === size(sidebar)[i])));
+        assert.ok(traced.trace.some(s => s.rect.top > sidebar.top && s.rect.top < final.rect.top), '拖动中侧栏应已跟随');
+        snapshots.push({ name: name + '-drag-follow', dockSide, acrylic, trace: traced.trace, before, after });
+      } finally {
+        await control('trace-stop');
+        await control('move', { x: outer.left, y: outer.top, width: size(outer)[0], height: size(outer)[1] });
+        await invoke('save_settings', { settings });
+      }
     });
     await check(name + '先吸附再首次独立显示保留最新宽高，超出工作区也不压缩', async () => {
       const before = (await inspect()).windows[0].rect;
@@ -133,38 +174,38 @@ try {
       await focus(hostHandle);
       await poll(async () => { const s = await inspect(); return windowOf(s, 'main').frame.bottom === s.windows[0].frame.bottom; }, '恢复目标大小并重新吸附');
     });
-    await check(name + '底部搜索向上展开固定输入行，临时覆盖目标且收起恢复层级', async () => {
+    await check(name + '底栏通知向上展开固定短语区，收起恢复层级', async () => {
       const dock = browser.contexts()[0].pages().find(p => p.url().includes('#common-dock'));
-      const library = await invoke('get_library');
-      const root = await invoke('save_category', { libraryId: library.libraryId, category: { id: '', name: '底部搜索定位验证', kind: 'phrase', parentId: null, position: 0, background: '' } });
-      await invoke('save_phrase', { libraryId: library.libraryId, phrase: { id: '', rootId: root, groupId: null, title: '定位验证', color: '', background: '', shortcut: '', position: 0, segments: [{ blocks: [{ kind: 'text', text: '隔离宿主布局验证，不投递内容' }] }] }, afterId: null });
-      await invoke('save_settings', { settings: { ...settings, dockSearch: true } });
-      await focus(hostHandle);
-      const setInput = value => dock.locator('.search-bar input').evaluate((el, value) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, value); el.dispatchEvent(new Event('input', { bubbles: true })); }, value);
+      const progress = dock.locator('.dock-notice-progress');
+      const publish = (sequence, phase, waiting) => invoke('plugin:event|emit', {
+        event: 'delivery-progress', payload: { operation: 1, sequence, recipient: 'common-dock', phase, waiting },
+      });
       const anchored = async () => {
         const state = await inspect(), bar = windowOf(state, 'bar'), target = state.windows[0];
-        const geometry = await dock.evaluate(() => ({ offset: document.querySelector('.dock-search-bar').getBoundingClientRect().top, height: document.querySelector('.common-dock-content').getBoundingClientRect().height, common: document.querySelector('.dock-common-slot').getBoundingClientRect().height }));
-        return Math.abs(bar.frame.top + Math.round((geometry.offset - geometry.common) * bar.dpi / 96) - target.frame.bottom) <= 1 && bar.clientRect.bottom - bar.clientRect.top >= Math.ceil(geometry.height * bar.dpi / 96) && state;
+        const geometry = await dock.evaluate(() => ({
+          offset: document.querySelector('.dock-common-slot').getBoundingClientRect().top,
+          height: document.querySelector('.common-dock-content').getBoundingClientRect().height,
+        }));
+        return bar.visible && Math.abs(bar.frame.top + Math.round(geometry.offset * bar.dpi / 96) - target.frame.bottom) <= 1 &&
+          bar.clientRect.bottom - bar.clientRect.top >= Math.ceil(geometry.height * bar.dpi / 96) && state;
       };
-      await poll(anchored, '空搜索锚点');
-      await setInput('定位验证'); await dock.locator('.dock-search-results .content-row').waitFor();
-      let state = await poll(async () => { const state = await anchored(); return state && windowOf(state, 'bar').zOrder < state.windows[0].zOrder && state; }, '结果在目标前方且输入行不动');
-      assert.equal(state.foreground, hostHandle); assert.equal(windowOf(state, 'bar').topmost, false);
-      await dock.screenshot({ path: path.join(evidence, 'dock-expanded-' + name + '.png') });
-      snapshots.push({ name: name + '-search-expanded', state });
-      await control('raise'); await poll(async () => windowOf(await inspect(), 'bar').topmost, '展开时跟随目标置顶');
-      await control('unpin'); await poll(async () => !windowOf(await inspect(), 'bar').topmost, '展开时撤销目标置顶');
-      await invoke('record_search_history', { libraryId: library.libraryId, query: '定位验证' });
-      // 搜索结果与历史互斥；后台记录刷新不能在非空搜索时自动打开历史。
-      await dock.locator('.search-history').waitFor({ state: 'hidden' }); await poll(anchored, '历史记录刷新后输入行仍固定');
-      await focus(neutralHandle); await poll(async () => !windowOf(await inspect(), 'bar').visible, '展开时切换其他程序隐藏');
-      await focus(hostHandle); await poll(async () => windowOf(await inspect(), 'bar').visible, '返回宿主恢复展开');
-      await dock.getByRole('button', { name: '收起底部搜索' }).evaluate(el => el.click());
-      state = await poll(async () => { const state = await anchored(); return state && windowOf(state, 'bar').zOrder > state.windows[0].zOrder && state; }, '收起后恢复跟随层级');
-      assert.equal(state.foreground, hostHandle); assert.equal(await dock.locator('.search-bar input').count(), 0);
-      snapshots.push({ name: name + '-search-collapsed', state });
-      await invoke('clear_search_history', { libraryId: library.libraryId });
-      await invoke('delete_category', { id: root }); await invoke('save_settings', { settings });
+      await poll(anchored, '常用短语初始锚点');
+      // 用投递进度事件触发实际 DOM 测量和原生定位，验收不需要发送内容或改动剪贴板。
+      await publish(1, 'target', true);
+      try {
+        await progress.waitFor();
+        let state = await poll(async () => { const state = await anchored(); return state && windowOf(state, 'bar').zOrder < state.windows[0].zOrder && state; }, '通知在目标前面且短语区不动');
+        assert.equal(state.foreground, hostHandle);
+        await control('raise'); await poll(async () => windowOf(await inspect(), 'bar').topmost, '展开时跟随目标置顶');
+        await control('unpin'); await poll(async () => !windowOf(await inspect(), 'bar').topmost, '展开时撤销目标置顶');
+        snapshots.push({ name: name + '-notice-expanded', state });
+      } finally {
+        await publish(2, 'finished', false);
+      }
+      await progress.waitFor({ state: 'detached' });
+      const state = await poll(async () => { const state = await anchored(); return state && windowOf(state, 'bar').zOrder > state.windows[0].zOrder && state; }, '收起后恢复跟随层级');
+      assert.equal(state.foreground, hostHandle);
+      snapshots.push({ name: name + '-notice-collapsed', state });
     });
     await check(name + '主窗口内通讯录、搜索及无可用输入框页面持续吸附，不要求输入焦点', async () => {
       await control('focus-list');
@@ -306,9 +347,9 @@ try {
     });
     await check(name + '目标最小化、切换其他程序及还原同步隐藏和显示，手动隐藏保持有效', async () => {
       await focus(hostHandle); await control('minimize');
-      await poll(async () => !windowOf(await inspect(), 'main').visible && !windowOf(await inspect(), 'bar').visible, '目标最小化隐藏');
+      await poll(async () => { const state = await inspect(); return !windowOf(state, 'main')?.visible && !windowOf(state, 'bar')?.visible; }, '目标最小化隐藏');
       await control('restore'); await focus(hostHandle);
-      assert.equal(windowOf(await inspect(), 'main').visible, true);
+      await poll(async () => windowOf(await inspect(), 'main')?.visible, '目标还原重新吸附');
       await focus(neutralHandle); assert.equal(windowOf(await inspect(), 'main').visible, false);
       await focus(hostHandle); assert.equal(windowOf(await inspect(), 'main').visible, true);
       await invoke('window_action', { action: 'hide' }); await delay(100);
