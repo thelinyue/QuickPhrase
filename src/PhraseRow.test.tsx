@@ -13,7 +13,21 @@ function Harness({ action }: { action: (id: string, mode: string) => void }) {
   return <>{['A', 'B'].map((id, i) => <PhraseRow key={id} phrase={phrase(id)} index={i} selected={selected === id} busy={busy} settings={settings} onSelect={() => select(id)} onContext={() => {}} onDeliver={mode => { if (!busy) { action(id, mode); setBusy(true); } }} />)}</>;
 }
 describe('话术行发送规则', () => {
-  it('快捷键浮层点击和双击沿用话术行操作，状态位于覆盖区域外', async () => {
+  it('列表显示段数，搜索优先显示来源和正文命中，忙碌时保留原生整理属性', () => {
+    const item = phrase('长话术');
+    item.segments.push({ blocks: [{ kind: 'text', text: '第二段' }] });
+    const props = { phrase: item, canReorder: true, index: 0, selected: false, busy: false, settings, onSelect: vi.fn(), onContext: vi.fn(), onDeliver: vi.fn() };
+    const view = render(<PhraseRow {...props} />);
+    expect(screen.getByText('2段')).toBeTruthy();
+    const button = screen.getByRole('button');
+    view.rerender(<PhraseRow {...props} busy />);
+    expect(button.dataset.canReorder).toBe('true');
+    view.rerender(<PhraseRow {...props} source="售后组" snippet="…😀技术手册" query="jssc 技术手册" />);
+    expect(screen.getByText('售后组')).toBeTruthy();
+    expect(screen.queryByText('2段')).toBeNull();
+    expect(screen.getByText('技术手册').tagName).toBe('MARK');
+  });
+  it('快捷键标签点击和双击沿用话术行操作，状态位于标签区域外', async () => {
     const props = { index: 0, selected: false, busy: false, settings, onSelect: vi.fn(), onContext: vi.fn(), onDeliver: vi.fn() };
     render(<PhraseRow {...props} phrase={{ ...phrase('B'), shortcut: 'Ctrl+1+2', ready: false }} />);
     const badge = screen.getByTitle('Ctrl+1+2');
@@ -31,7 +45,7 @@ describe('话术行发送规则', () => {
     item.segments[1].blocks.pop(); view.rerender(<PhraseRow {...props} phrase={{ ...item }} />);
     expect(screen.getByTitle('含文件话术')).toBeTruthy();
     item.segments.pop(); view.rerender(<PhraseRow {...props} phrase={{ ...item }} />);
-    expect(screen.getByTitle('文字话术')).toBeTruthy();
+    expect(document.querySelector('.row-icon')).toBeNull();
   });
   it.each(['', '#ff5100', '#FF5100'])('默认标题色 %s 由主题接管，不修改话术记录', color => {
     const item = { ...phrase('B'), color };
@@ -49,7 +63,8 @@ describe('话术行发送规则', () => {
     view.rerender(<PhraseRow {...props} phrase={{ ...item, color: '#ff5100' }} />);
     expect(title().style.color).toBe('rgb(0, 0, 255)');
     view.rerender(<PhraseRow {...props} file={{ id: 'F', categoryId: 'files', name: '附件.txt', path: 'C:/附件.txt', position: 0, missing: false }} />);
-    expect((screen.getByText('附件.txt', { selector: '.row-title' }) as HTMLElement).style.color).toBe('');
+    expect(screen.getByTitle('附件.txt').style.color).toBe('');
+    expect(screen.getByTitle('附件.txt').querySelector('.file-name-extension')?.textContent).toBe('.txt');
     expect(item.color).toBe('#ca9663');
   });
   it('用户开启双击发送后列表和搜索提交send，文件双击与Enter仍只插入', async () => {
@@ -84,7 +99,7 @@ describe('话术行发送规则', () => {
   it('无标题、无文字的图片话术仍有可识别的列表名称', () => {
     const media = { ...phrase('image'), title: '', segments: [{ blocks: [{ kind: 'image' as const, path: 'C:/images/sample.png', name: '截图.png' }] }] };
     render(<PhraseRow phrase={media} index={0} selected={false} busy={false} settings={{ ...settings, showPreview: false }} onSelect={() => {}} onContext={() => {}} onDeliver={() => {}} />);
-    expect(screen.getByText('图片：截图.png')).toBeTruthy();
+    expect(screen.getByText('1 张图片')).toBeTruthy();
     expect(screen.getByRole('button', { name: '直接发送 图片：截图.png' })).toBeTruthy();
     expect(screen.getByTitle('含图片话术')).toBeTruthy();
   });
@@ -99,7 +114,7 @@ describe('话术行发送规则', () => {
     render(<PhraseRow phrase={{ ...phrase('B'), title: '' }} index={0} selected={false} busy={false} settings={{ ...settings, showPreview: false }} onSelect={() => {}} onContext={() => {}} onDeliver={() => {}} />);
     expect(screen.getByText('B正文', { selector: '.row-title' })).toBeTruthy();
     expect(document.querySelector('.row-preview')).toBeNull();
-    expect(screen.getByTitle('文字话术')).toBeTruthy();
+    expect(document.querySelector('.row-icon')).toBeNull();
   });
   it('文件多选的修饰键双击不会插入，普通双击仍只插入一次', () => {
     const action = vi.fn();

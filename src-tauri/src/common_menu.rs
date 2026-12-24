@@ -17,6 +17,8 @@ pub struct Payload {
     pub phrase_id: Option<String>,
     pub can_sort: bool,
     pub theme: String,
+    #[serde(default)]
+    pub appearance: crate::model::Appearance,
 }
 
 pub struct OpenMenu {
@@ -158,7 +160,11 @@ pub fn open_common_menu(
             return Err("该短语已不存在，请刷新后重试。".into());
         }
         payload.can_sort = phrases.len() > 1;
-        payload.theme = state.native.settings.read().unwrap().theme.clone();
+        {
+            let settings = state.native.settings.read().unwrap();
+            payload.theme = settings.effective_theme().to_owned();
+            payload.appearance = settings.appearance;
+        }
     }
     let old = state
         .native

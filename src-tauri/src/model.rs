@@ -55,8 +55,26 @@ pub struct Phrase {
     pub segments: Vec<Segment>,
 }
 impl Phrase {
+    pub(crate) fn preview_source<'a>(
+        &self,
+        name: &str,
+        categories: impl Iterator<Item = &'a Category> + Clone,
+    ) -> String {
+        let mut path = vec![name];
+        for id in [Some(&self.root_id), self.group_id.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(category) = categories.clone().find(|category| category.id == *id) {
+                path.push(&category.name);
+            }
+        }
+        path.join(" / ")
+    }
+
     /// 主列表仅展示单行摘要和素材类型、数量。编辑、预览、搜索和发送各自读取原文。
     pub(crate) fn retain_summary(&mut self) {
+        let segment_count = self.segments.len();
         let summary: String = self
             .text()
             .split_whitespace()
@@ -80,6 +98,9 @@ impl Phrase {
             }
         }
         self.segments.push(Segment { blocks });
+        // 摘要正文只保留一次，仍需向三个列表投影提供真实分段数。
+        self.segments
+            .resize_with(segment_count, || Segment { blocks: vec![] });
     }
 
     pub fn text(&self) -> String {
@@ -158,6 +179,34 @@ pub fn validate_common_text(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// 旧库和备份缺少此字段时延续原行为，新设备默认保护草稿。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DraftPolicy {
+    #[default]
+    Append,
+    Insert,
+    Stop,
+}
+
+/// 明暗属于本机显示偏好，旧设置仍默认浅色，主题色与外观分别保存。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+    System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MainTab {
+    Personal,
+    File,
+    Shared,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -165,6 +214,8 @@ pub struct Settings {
     pub tray: bool,
     /// 主动最小化后的恢复入口独立于托盘；旧库和旧备份缺字段时默认开启。
     pub show_floating_on_minimize: bool,
+    #[serde(default)]
+    pub draft_policy: DraftPolicy,
     pub enter: String,
     pub interval: u64,
     pub exit_search: bool,
@@ -205,13 +256,23 @@ pub struct Settings {
     pub free_resize: bool,
     pub remember_dock: bool,
     pub theme: String,
+    /// 系统配色以设备为单位，保留既有云同步主题字段的兼容值。
+    #[serde(default)]
+    pub windows_theme: bool,
+    #[serde(default)]
+    pub appearance: Appearance,
     /// 全局默认颜色与单条话术、单个分类的独立配色分开保存。
     pub title_color: String,
     pub phrase_category_color: String,
+    pub auto_group_color: bool,
+    pub auto_phrase_background: bool,
     pub file_category_color: String,
     pub files_first: bool,
-    /// 个人话术／共享话术入口顺序属于本机布局，暂不上传至现有个人设置协议。
+    /// 旧版的两组显示顺序用于首次读取新版导航布局。
     pub teams_first: bool,
+    /// 入口排序属于设备布局，沿用个人设置协议的现有字段。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_tab_order: Option<[MainTab; 3]>,
     pub file_category_height: u16,
     pub common_height: u16,
     /// 0 为自适应，1—3 为限制可见行数；超出内容仍可滚动访问。
@@ -223,6 +284,7 @@ impl Default for Settings {
             startup: false,
             tray: true,
             show_floating_on_minimize: true,
+            draft_policy: DraftPolicy::Insert,
             enter: "enter".into(),
             interval: 500,
             exit_search: true,
@@ -257,19 +319,44 @@ impl Default for Settings {
             free_resize: true,
             remember_dock: true,
             theme: "default".into(),
+            windows_theme: true,
+            appearance: Appearance::System,
             title_color: "#ff5100".into(),
             phrase_category_color: String::new(),
+            auto_group_color: false,
+            auto_phrase_background: false,
             file_category_color: String::new(),
             files_first: false,
             teams_first: false,
+            main_tab_order: None,
             file_category_height: 31,
             common_height: 144,
             dock_common_rows: 0,
         }
     }
 }
+#[test]
+fn draft_policy_distinguishes_new_devices_from_legacy_settings() {
+    assert_eq!(Settings::default().draft_policy, DraftPolicy::Insert);
+    let old: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.draft_policy, DraftPolicy::Append);
+    assert!(serde_json::from_str::<Settings>(r#"{"draftPolicy":"invalid"}"#).is_err());
+}
 impl Settings {
+    pub fn effective_theme(&self) -> &str {
+        if self.windows_theme {
+            "windows"
+        } else {
+            &self.theme
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
+        if let Some([first, second, third]) = self.main_tab_order {
+            if first == second || first == third || second == third {
+                return Err("主窗口的三个入口必须各出现一次。".into());
+            }
+        }
         if ![0, 500, 1000].contains(&self.edge_reveal_delay) {
             return Err("贴边展开等待时间应为不等待、0.5秒或1秒。".into());
         }

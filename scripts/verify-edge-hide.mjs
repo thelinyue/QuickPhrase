@@ -377,10 +377,10 @@ try {
     await save({ edgeAutoHide: false }); await expanded('left'); await delay(400); await expanded('left');
     await page.getByRole('button', { name: '设置', exact: true }).evaluate(el => el.click());
     const settingsPage = await poll(() => browser.contexts()[0].pages().find(p => p.url().includes('#settings')), '设置窗口');
-    await settingsPage.getByText('自动适配 Windows 缩放比例').waitFor();
-    assert.equal(await settingsPage.getByRole('radio', { name: '等0.5秒' }).isDisabled(), true);
+    await settingsPage.getByRole('heading', { name: '应用与窗口' }).waitFor();
+    assert.equal(await settingsPage.getByRole('radio', { name: '等0.5秒' }).count(), 0);
     await settingsPage.getByRole('checkbox', { name: '悬浮时贴边自动隐藏' }).evaluate(el => el.click());
-    await poll(async () => !(await settingsPage.getByRole('radio', { name: '等0.5秒' }).isDisabled()), '界面开启贴边隐藏');
+    await settingsPage.getByRole('radio', { name: '等0.5秒' }).waitFor();
     await settingsPage.getByRole('radio', { name: '等0.5秒' }).evaluate(el => el.click());
     await poll(async () => (await invoke('get_library')).settings.edgeRevealDelay === 500, '保存展开等待时间');
     for (const width of [594, 480]) {
@@ -435,7 +435,7 @@ try {
     await page.locator('.search-bar input').evaluate(el => el.blur());
   });
   await check('贴边收起后切换聊天吸附恢复完整侧栏，退出吸附恢复正常独立宽度', async () => {
-    await drag('right'); const h = await hidden('right'); await save({ dock: true });
+    await drag('right'); const h = await hidden('right'); await save({ dock: true, dockSide: 'right' });
     await control('focus'); await poll(async () => { const s = await inspect(), m = main(s); return m.visible && m.frame.left === s.windows[0].frame.right && m.frame.top === s.windows[0].frame.top; }, '吸附');
     const m = main(await inspect()); assert.equal(m.rect.right - m.rect.left, h.rect.right - h.rect.left);
     await save({ dock: false }); await delay(250); const restored = main(await inspect()); assert.ok(restored.frame.right <= restored.work.right + 1);

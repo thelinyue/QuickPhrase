@@ -1,17 +1,21 @@
-.minimized-float { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0; border: 0; border-radius: var(--theme-radius); background: #fff; color: var(--blue); font-size: var(--font-group); font-weight: 400; user-select: none; touch-action: none; }
+.minimized-float { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0; border: 0; border-radius: var(--theme-radius); background: var(--theme-surface); color: var(--theme-accent); font-size: var(--font-group); font-weight: 400; user-select: none; touch-action: none; }
 .minimized-float:hover { background: var(--theme-hover); }
-.minimized-float.pressed { background: var(--theme-selection); }
+.minimized-float.pressed { background: var(--selected-surface); color: var(--selected-ink); }
 .minimized-float img { flex: none; pointer-events: none; }
 /* 轻量提示复用主题，只保留标题与正文；窄幅细边框，超出高度时滚动正文。 */
-.phrase-preview-window { width: 100vw; height: 100vh; display: flex; flex-direction: column; background: var(--theme-surface); border: 1px solid var(--theme-accent); overflow: hidden; border-radius: var(--radius-popover); box-shadow: var(--shadow-popover); }
-.phrase-preview-window > header { display: flex; align-items: flex-start; gap: 6px; padding: 4px 5px 0; flex-shrink: 0; background: var(--theme-panel); }
-.phrase-preview-window > header strong { flex: 1; min-width: 0; font-size: var(--phrase-size); font-weight: 500; line-height: 1.75; color: var(--phrase-title-color); overflow-wrap: anywhere; }
+.phrase-preview-window { width: 100vw; height: 100vh; display: flex; flex-direction: column; background: var(--theme-surface); border: 1px solid var(--theme-line); overflow: hidden; border-radius: 8px; }
+.phrase-preview-window[data-measuring] { width: max-content; min-width: 160px; max-width: 360px; height: auto; }
+.phrase-preview-window[data-measuring] .phrase-preview-body { flex: none; overflow: visible; }
+.phrase-preview-window > header { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px 0; flex-shrink: 0; }
+.phrase-preview-window > header strong { min-width: 0; font-size: var(--phrase-size); font-weight: 500; line-height: 1.55; color: var(--phrase-title-color); overflow-wrap: anywhere; }
+.phrase-preview-window > header strong[data-colored] { padding: 0 5px; border-radius: 3px; }
 .phrase-preview-window > header .row-shortcut { margin: 0 0 0 auto; }
 .phrase-preview-body { min-height: 0; flex: 1; overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
-.phrase-preview-content { padding: 3px 5px 5px; font-size: var(--phrase-size); line-height: 1.75; overflow-wrap: anywhere; white-space: pre-wrap; }
+.phrase-preview-content { padding: 5px 12px 9px; font-size: var(--phrase-size); line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap; }
+.phrase-preview-body:first-child .phrase-preview-content { padding-top: 9px; }
 .phrase-preview-segment + .phrase-preview-segment { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
 .phrase-preview-segment small { display: block; color: var(--theme-muted); font-size: var(--font-caption); margin-bottom: 5px; }
-.phrase-preview-segment img { display: block; max-width: 100%; max-height: 160px; object-fit: contain; margin: 8px 0; }
+.phrase-preview-segment img { display: block; max-width: 100%; max-height: 160px; object-fit: contain; border-radius: var(--theme-radius); margin: 8px 0; }
 .phrase-preview-file { display: flex; align-items: center; gap: 5px; color: var(--theme-muted); padding: 5px 7px; margin: 6px 0; background: var(--theme-panel); }
 .common-menu-arrow { border: 4px solid transparent; border-bottom: 0; border-top-color: var(--theme-line); }
 .common-editor { display: flex; flex-direction: column; background: var(--theme-surface); }
@@ -23,7 +27,7 @@
 .common-sort { display: flex; flex-direction: column; background: var(--theme-surface); }
 .common-sort-list { flex: 1; min-height: 0; overflow: auto; padding: 5px 10px; }
 .common-sort-list button { display: block; width: 100%; height: 25px; border: 0; padding: 3px 5px; text-align: left; background: transparent; color: var(--theme-text); touch-action: none; user-select: none; }
-.common-sort-list button[aria-selected="true"] { background: var(--theme-selection); }
+.common-sort-list button[aria-selected="true"] { background: var(--selected-surface); color: var(--selected-ink); }
 .common-sort-list button.drop-before { box-shadow: inset 0 2px var(--blue); }
 .common-sort-list button.drop-after { box-shadow: inset 0 -2px var(--blue); }
 .common-sort-footer { display: flex; align-items: center; gap: 10px; flex-shrink: 0; min-height: 38px; padding: 6px 12px; background: var(--theme-panel); color: var(--theme-text); border-top: 1px solid var(--line); }
@@ -31,13 +35,15 @@
 .common-sort > .validation-error { margin: 4px 12px; }
 /* 跨屏重测前仍可能保留旧逻辑宽度，内容先收在当前视口内，确保数量和关闭按钮不被裁掉。 */
 .shortcut-candidates-window { max-width: 100%; height: 100vh; display: flex; flex-direction: column; border: 1px solid var(--line); background: var(--theme-surface); color: var(--theme-text); font-size: var(--phrase-size); overflow: hidden; border-radius: var(--radius-popover); box-shadow: var(--shadow-popover); }
-.shortcut-candidates-window > header { height: 32px; flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2); padding: 0 8px; border-bottom: 1px solid var(--line); font-size: var(--font-body); background: var(--blue); color: #fff; }
+.shortcut-candidates-window > header { height: 32px; flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2); padding: 0 8px; border-bottom: 1px solid var(--line); font-size: var(--font-body); background: var(--theme-brand); color: #fff; }
 .shortcut-candidates-window > header > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shortcut-candidates-window > header > span { flex-shrink: 0; color: inherit; margin-left: auto; font-size: var(--font-caption); }
 .shortcut-candidates-window > header > button { flex-shrink: 0; border: 0; background: transparent; color: inherit; padding: 0 3px; }
 .shortcut-candidates-list { min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; flex: 1; }
 .shortcut-candidates-list > button { width: 100%; min-height: 32px; height: max(32px, calc(var(--phrase-size) * 1.4 + 12px)); display: flex; align-items: center; gap: var(--space-2); padding: 0 8px; border: 0; background: var(--theme-surface); color: var(--theme-text); text-align: left; border-radius: var(--radius-popover); justify-content: flex-start; }
-.shortcut-candidates-list > button[aria-selected="true"] { background: var(--theme-selection); box-shadow: inset 2px 0 var(--blue); }
+.shortcut-candidates-list > button[aria-selected="true"] { background: var(--selected-surface); color: var(--selected-ink); }
+.shortcut-candidates-list > button[aria-selected="true"] :is(.candidate-number, .candidate-label) { color: var(--selected-ink); }
+.shortcut-candidates-list > button[aria-selected="true"] .candidate-preview { color: var(--selected-muted); }
 .candidate-number { flex: 0 0 15px; color: var(--theme-title); }
 .candidate-content { display: flex; align-items: center; gap: var(--space-2); flex: 1; min-width: 0; }
 .candidate-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; color: var(--phrase-title-color); }
@@ -63,9 +69,9 @@
 /* 回收站按参考图分为时间列表和只读详情，详情独立滚动，分页不改变回收记录。 */
 .recycle-window { display: flex; flex-direction: column; background: var(--theme-surface); }
 .recycle-source { padding: 10px 16px 0; }
-.recycle-source .scope-bar { height: 32px; gap: var(--space-2); background: color-mix(in srgb, var(--blue) 10%, white); }
+.recycle-source .scope-bar { height: 32px; gap: var(--space-2); background: var(--theme-panel); }
 .recycle-source .scope-name { height: 30px; line-height: 28px; padding: 0 12px; border: 1px solid var(--theme-line); color: var(--theme-muted); background: var(--theme-surface); border-radius: var(--theme-radius); }
-.recycle-source .scope-name.active { color: #fff; background: var(--blue); font-weight: 600; }
+.recycle-source .scope-name.active { color: var(--selected-ink); background: var(--selected-surface); font-weight: 600; }
 .recycle-source .scope-name:disabled { opacity: .55; }
 .recycle-source .team-selector { max-width: 320px; }
 .recycle-source .team-dropdown { top: 35px; }
@@ -80,8 +86,8 @@
 .recycle-search input::placeholder { color: var(--theme-muted); }
 .recycle-list { flex: 1; min-height: 0; overflow-y: auto; margin-top: 15px; scrollbar-width: thin; }
 .recycle-list button { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; width: 100%; min-height: 72px; margin-bottom: 2px; border: 0; padding: 0 9px; background: transparent; color: var(--theme-text); white-space: nowrap; height: auto; }
-.recycle-list button[aria-selected="true"] { background: var(--theme-selection); }
-.recycle-list button:hover:not(:disabled) { background: var(--theme-hover); }
+.recycle-list button[aria-selected="true"] { background: var(--selected-surface); color: var(--selected-ink); --theme-muted: var(--selected-muted); }
+.recycle-list button:not([aria-selected="true"]):hover:not(:disabled) { background: var(--theme-hover); }
 .recycle-list time { max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--theme-muted); font-size: var(--font-caption); }
 .recycle-list strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
 .recycle-list small { color: var(--theme-muted); }
@@ -113,7 +119,7 @@
 /* 还原与永久删除均使用页面内模态窗口，提交绑定开启弹窗时的记录主键。 */
 .recycle-action { border: 1px solid var(--blue); padding: 0; background: var(--theme-surface); width: min(510px, calc(100vw - 30px)); max-height: calc(100vh - 30px); border-radius: var(--radius-popover); box-shadow: var(--shadow-popover); }
 .recycle-action::backdrop { background: #000b; }
-.recycle-action > header { display: flex; align-items: center; height: 40px; padding-left: 10px; gap: 9px; color: #fff; background: var(--blue); border-bottom: 1px solid var(--line); }
+.recycle-action > header { display: flex; align-items: center; height: 40px; padding-left: 10px; gap: 9px; color: #fff; background: var(--theme-brand); border-bottom: 1px solid var(--line); }
 .recycle-action > header > button { margin-left: auto; margin-right: 5px; background: transparent; color: inherit; border: 0; display: grid; place-items: center; width: 30px; height: 28px; }
 .recycle-action form { padding: 16px; display: flex; flex-direction: column; min-height: 144px; gap: 10px; }
 .recycle-action form > div { flex: 1; }
@@ -132,7 +138,7 @@
 .common-menu-window button:disabled { color: var(--theme-muted); background: transparent; }
 .common-menu-error { position: absolute; inset: auto 0 0; background: var(--theme-panel); color: var(--theme-danger); font-size: var(--font-caption); padding: 3px; }
 .search-history-confirm { height: 100vh; display: flex; flex-direction: column; background: var(--theme-surface); }
-.search-history-confirm > header { display: flex; align-items: center; height: 40px; flex-shrink: 0; padding-left: 14px; background: var(--theme-accent, var(--blue)); color: white; }
+.search-history-confirm > header { display: flex; align-items: center; height: 40px; flex-shrink: 0; padding-left: 14px; background: var(--theme-brand); color: white; }
 .search-history-confirm > header > span { flex: 1; }
 .search-history-confirm > header button { width: 40px; height: 40px; border: 0; background: transparent; color: inherit; }
 .search-history-confirm > main { flex: 1; min-height: 0; overflow: auto; padding: 26px 28px 16px; text-align: center; }

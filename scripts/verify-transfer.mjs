@@ -66,6 +66,7 @@ async function hook(view) {
       const url = new URL(typeof input === 'string' ? input : input.url); if (url.hostname !== 'ipc.localhost') return original(input, init);
       const cmd = decodeURIComponent(url.pathname.slice(1)), reply = value => new Response(JSON.stringify(value), { headers: { 'Tauri-Response': 'ok', 'Content-Type': 'application/json' } });
       if (['plugin:window|show', 'plugin:window|set_focus'].includes(cmd)) return reply(null);
+      if (cmd === 'preview_import' && window.__transferQA.fixture) return reply(window.__transferQA.fixture);
       if (cmd === 'plugin:dialog|open') return reply(window.__transferQA.openPath);
       if (cmd === 'plugin:dialog|save') return reply(window.__transferQA.savePath);
       if (cmd === 'plugin:webview|create_webview_window') { const args = JSON.parse(init.body); args.options = { ...args.options, visible: false, focus: false, skipTaskbar: true }; return original(input, { ...init, body: JSON.stringify(args) }); }
@@ -130,9 +131,12 @@ try {
     const excel = path.join(evidence, 'text.xlsx'); await transfer('export_data', { path: excel, kind: 'excel', categoryId: privateRoot });
     const preview = await transfer('preview_import', { path: excel }); assert.equal(preview.phrases, 1); assert.equal(preview.images, 0); assert.equal(preview.attachments, 0); await transfer('discard_import', { previewId: preview.id });
   });
-  await check('固定预览跨重启保留，库更新拒绝旧确认，重新核对后只导入一份', async () => {
+  await check('重启后导入页清除普通预览，库更新拒绝旧确认，重新核对后只导入一份', async () => {
     const preview = await transfer('preview_import', { path: full }); previewId = preview.id;
-    const before = await invoke('get_library'); await startClient('local'); const recovered = await transfer('get_import_pending'); assert.equal(recovered.id, preview.id);
+    const before = await invoke('get_library'); await startClient('local');
+    assert.equal(await transfer('get_import_pending', { pendingOnly: true }), null);
+    await assert.rejects(transfer('confirm_import', { previewId }));
+    previewId = (await transfer('preview_import', { path: full })).id;
     await invoke('save_common_phrase', { phrase: { id: '', text: '期间新增', position: 0 } }); await assert.rejects(transfer('confirm_import', { previewId }), /已更新/);
     const refreshed = await transfer('refresh_import_preview', { previewId }); assert.equal(refreshed.id, previewId);
     const result = await transfer('confirm_import', { previewId }); assert.equal(result.state, 'completed');
@@ -158,6 +162,8 @@ try {
     // 只改隔离批次，模拟读取端已经冻结的完整、部分可用和全部不可用记录。
     // 原始企微数据库、映射和素材不参与故障注入。
     for (const mode of [false, true, 'empty']) {
+      const view = await settings('导入数据'); await view.setViewportSize({ width: 480, height: 480 });
+      await view.getByRole('button', { name: '选择文件' }).waitFor();
       const preview = await transfer('preview_import', { path: pack }), before = await invoke('get_library');
       const dir = path.join(evidence, device, 'transfer'), batchPath = path.join(dir, preview.id, 'batch.json');
       const batch = JSON.parse(await fs.readFile(batchPath, 'utf8')), pending = batch.pending;
@@ -171,8 +177,11 @@ try {
         { group: '导入验收', ordinal: 3, material: null, reason: '全部内容不可用。' },
       ] };
       await fs.writeFile(batchPath, JSON.stringify(batch)); await fs.writeFile(path.join(dir, batch.index_name), JSON.stringify(batch));
-      const view = await settings('导入数据'); await view.setViewportSize({ width: 480, height: 480 });
-      await view.getByRole('button', { name: '查看预览', exact: true }).click(); await view.getByRole('dialog').waitFor();
+      // 通过本次选择文件注入夹具，确认导入仍由真实后端读取该批次。
+      const fixture = await transfer('get_import_pending');
+      await view.evaluate(({ fixture, pack }) => Object.assign(window.__transferQA, { fixture, openPath: pack }), { fixture, pack });
+      await view.getByRole('button', { name: '选择文件' }).click();
+      await view.getByRole('button', { name: '预览导入', exact: true }).click(); await view.getByRole('dialog').waitFor();
       assert.equal(await view.locator('.import-issues details').getAttribute('open'), null);
       const confirm = view.getByRole('button', { name: '确认导入', exact: true });
       if (mode === 'empty') {
@@ -275,7 +284,7 @@ try {
     fault.losePublish = true; fault.blockSnapshots = true;
     const result = await transfer('confirm_import', { previewId: preview.id }, scope); assert.equal(result.state, 'pending'); assert.equal(publishCount, writes + 1);
     await startClient('account'); await until(() => invoke('get_team_status'), s => !!s.user); await invoke('team_refresh');
-    const pending = await transfer('get_import_pending', {}, await target(team)); assert.equal(pending.id, preview.id); assert.equal(pending.state, 'pending'); assert.equal(publishCount, writes + 1);
+    const pending = await transfer('get_import_pending', { pendingOnly: true }, await target(team)); assert.equal(pending.id, preview.id); assert.equal(pending.state, 'pending'); assert.equal(publishCount, writes + 1);
     fault.blockSnapshots = false;
     const checked = await transfer('check_import_result', { previewId: preview.id }, await target(team)); assert.equal(checked.state, 'completed'); assert.equal(publishCount, writes + 1); assert.equal((await api('GET', `teams/${team}/snapshot`)).phrases.length, 3);
   });

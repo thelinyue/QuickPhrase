@@ -26,12 +26,12 @@ export function UsageGuideWindow({ settings }: { settings?: Settings }) {
   const content = topic === '快速开始' ? <>
     <h2>从第一条话术开始</h2><p className="guide-intro">先准备常用内容，再把它添加到目标输入区。</p>
     <ol className="guide-steps"><li><h3>创建分类</h3><p>在“个人话术”点击“新增一级分类”。已有分类时，从右上角一级分类菜单选择“新增同级分类”。</p></li><li><h3>添加话术</h3><p>在列表空白处右键，选择“新增话术”，填写标题和正文后保存。工具栏也可添加图片、文件和分段。</p></li><li><h3>聚焦目标，再插入</h3><p>先点击聊天或其他软件的输入区，再返回闪语。选中话术后按 Enter 添加到输入区，检查内容后自行发送。</p></li></ol>
-    <div className="guide-note"><strong>插入与发送</strong><p>“添加到输入区”只粘贴内容；“直接发送”还会提交发送按键。当前话术双击设置为{settings?.phraseDoubleClick === 'send' ? '直接发送' : '添加到输入区'}，可在“常用设置”调整。</p><p>没有可用目标或操作被中断时会停止，不自动重复发送。系统操作完成不代表目标应用最终发送成功。</p></div>
+    <div className="guide-note"><strong>插入与发送</strong><p>话术列表单击添加到输入区，双击或点击折翼图标直接发送。主窗口搜索结果的双击行为可在“常用设置”调整。</p><p>没有可用目标或操作被中断时会停止，不自动重复发送。系统操作完成不代表目标应用最终发送成功。</p></div>
   </> : topic === '搜索与快捷键' ? <>
     <h2>更快找到常用内容</h2><p>按 <kbd>{hotkey('searchHotkey', 'Q')}</kbd> 打开并聚焦搜索，输入标题或正文关键词；上下键选择结果，Enter 添加到输入区，Esc 退出搜索。</p>
     <p><kbd>{hotkey('windowHotkey', 'W')}</kbd> 显示／隐藏侧栏，<kbd>{hotkey('commonHotkey', 'E')}</kbd> 定位到常用短语。快捷键可在“快捷键”设置页修改，保存后立即生效；设置保持打开时，切到目标窗口即可使用。</p>
     <p>在支持的输入区按 <kbd>{hotkey('quickSearchHotkey', 'Slash')}</kbd> 打开快捷搜索，上下选择话术，Enter 提交发送，Esc 取消。标点先进入草稿，发送时只移除本次触发字符；发送会包含原有草稿。</p>
-    <h3>常用短语</h3><p>点击“＋”添加不超过16字的单行短语，右键修改、删除或排序。单击添加到输入区，双击不重复插入；Enter 直接发送。</p>
+    <h3>常用短语</h3><p>点击“＋”添加不超过16字的单行短语，右键修改、删除或排序。单击添加到输入区，快速双击或按 Enter 直接发送。</p>
     <h3>话术快捷键</h3><p>可在话术右键菜单设置专用快捷键，也可在设置中开启序号快捷键。同键候选用上下键选择，空格插入，Enter 直接发送，Esc 取消。目标变化时取消候选。</p>
     <Button onClick={() => void openWindow('settings', '', '', '快捷键').catch(e => setMessage(String(e)))}>打开快捷键设置</Button>
   </> : topic === '窗口吸附' ? <>

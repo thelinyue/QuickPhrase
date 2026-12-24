@@ -16,8 +16,16 @@ pub enum Mode {
 #[serde(rename_all = "camelCase")]
 pub struct DeliveryReport {
     pub status: String,
+    pub mode: Mode,
+    pub draft_protected: bool,
+    pub total_segments: usize,
+    /// 包含结果不确定的当前段，恢复入口只能选择其后的完整段。
+    pub touched_segments: usize,
     pub completed_segments: usize,
     pub completed_blocks: usize,
+    pub inserted_breaks: usize,
+    pub interrupted_segment: Option<usize>,
+    pub last_step: &'static str,
     pub error: Option<String>,
     pub notice_stored: bool,
 }
@@ -74,6 +82,10 @@ impl DeliveryState {
 pub trait DeliveryDriver {
     fn segment(&self, _current: usize, _total: usize) {}
     fn prepare(&mut self) -> Result<()>;
+    fn effective_mode(&mut self, mode: Mode, _settings: &Settings) -> Result<Mode> {
+        Ok(mode)
+    }
+    fn interval(&self, _completed: usize, _total: usize) {}
     fn ensure_target(&mut self) -> Result<()>;
     fn paste(&mut self, block: &Block) -> Result<()>;
     fn send_key(&mut self, ctrl: bool) -> Result<()>;
@@ -129,22 +141,21 @@ pub fn execute(
     driver: &mut impl DeliveryDriver,
     cancel: &AtomicBool,
 ) -> DeliveryReport {
-    let started = std::time::Instant::now();
-    let mut stage = 1;
-    crate::diagnostics::record(crate::diagnostics::Event::Delivery {
-        stage: 0,
-        ok: true,
-        blocks: 0,
-        segments: 0,
-        elapsed_ms: 0,
-    });
     let mut report = DeliveryReport {
         status: "submitted".into(),
+        mode,
+        draft_protected: false,
+        total_segments: segments.len(),
+        touched_segments: 0,
         completed_segments: 0,
         completed_blocks: 0,
+        inserted_breaks: 0,
+        interrupted_segment: None,
+        last_step: "none",
         error: None,
         notice_stored: false,
     };
+    let mut send_key_pending = false;
     let work = (|| -> Result<()> {
         if segments.is_empty()
             || segments.iter().any(|s| {
@@ -156,20 +167,23 @@ pub fn execute(
             return Err("话术含空段，已停止投递。".into());
         }
         driver.prepare()?;
+        report.mode = driver.effective_mode(mode, settings)?;
+        report.draft_protected = mode != report.mode;
+        let mode = report.mode;
         for (si, segment) in segments.iter().enumerate() {
             driver.segment(si + 1, segments.len());
             if cancel.load(Ordering::Acquire) {
                 return Err("操作已停止，已执行的内容不会自动重发。".into());
             }
             if mode == Mode::Insert && si > 0 {
-                stage = 2;
                 driver.ensure_target()?;
-                stage = 3;
+                report.touched_segments = si + 1;
                 driver.paste(&Block::Text {
                     text: "\r\n".into(),
                 })?;
+                report.inserted_breaks += 1;
+                report.last_step = "lineBreak";
                 driver.confirm_paste()?;
-                stage = 4;
                 driver.pause(100, cancel)?;
             }
             let mut blocks = segment
@@ -181,12 +195,22 @@ pub fn execute(
                 if cancel.load(Ordering::Acquire) {
                     return Err("操作已停止。".into());
                 }
-                stage = 2;
                 driver.ensure_target()?;
-                stage = 3;
-                driver.paste(block)?;
-                report.completed_blocks += 1;
-                stage = 4;
+                report.touched_segments = si + 1;
+                // 仅在同段连续文字时分配合并载荷，回执仍计原始非空块数。
+                let mut count = 1;
+                let mut combined = None;
+                if let (Mode::Send, Block::Text { text }) = (mode, block) {
+                    while let Some(Block::Text { text: next }) = blocks.peek() {
+                        combined.get_or_insert_with(|| text.clone()).push_str(next);
+                        blocks.next();
+                        count += 1;
+                    }
+                }
+                let merged = combined.map(|text| Block::Text { text });
+                driver.paste(merged.as_ref().unwrap_or(block))?;
+                report.completed_blocks += count;
+                report.last_step = "paste";
                 driver.confirm_paste()?;
                 if mode == Mode::Send && matches!(block, Block::Text { .. }) {
                     driver.pause_after_text(cancel)?;
@@ -197,14 +221,15 @@ pub fn execute(
                 }
             }
             if mode == Mode::Send {
-                stage = 2;
                 driver.ensure_target()?;
-                stage = 5;
+                send_key_pending = true;
                 driver.send_key(settings.enter == "ctrl-enter")?;
+                send_key_pending = false;
+                report.last_step = "sendKey";
             }
             report.completed_segments += 1;
             if mode == Mode::Send && si + 1 < segments.len() {
-                stage = 4;
+                driver.interval(si + 1, segments.len());
                 driver.pause(settings.interval, cancel)?;
             }
         }
@@ -217,12 +242,15 @@ pub fn execute(
             "failed"
         }
         .into();
+        if report.completed_blocks == 0 && driver.input_change().is_some() {
+            report.last_step = "inputChangedOrUncertain";
+        }
         let error = match driver.input_change() {
             Some(step) => format!("{error}；{step}，不会自动重试或回填。"),
             None => error,
         };
         report.error = Some(if report.completed_blocks > 0 {
-            let target = if mode == Mode::Insert {
+            let target = if report.mode == Mode::Insert {
                 "目标输入区"
             } else {
                 "目标输入区和已发送内容"
@@ -236,7 +264,6 @@ pub fn execute(
         });
     }
     if let Err(error) = driver.finish() {
-        stage = 6;
         report.status = "interrupted".into();
         report.error = Some(match report.error {
             Some(previous) => format!("{previous}；{error}"),
@@ -248,13 +275,34 @@ pub fn execute(
             message.push_str(&format!(" 已完成 {} 段。", report.completed_segments));
         }
     }
-    crate::diagnostics::record(crate::diagnostics::Event::Delivery {
-        stage,
-        ok: report.error.is_none(),
-        blocks: report.completed_blocks,
-        segments: report.completed_segments,
-        elapsed_ms: started.elapsed().as_millis() as u64,
-    });
+    if report.status == "interrupted" {
+        if report.completed_segments < report.total_segments {
+            report.interrupted_segment = Some(report.completed_segments + 1);
+        }
+        let action = if report.mode == Mode::Send {
+            "已提交发送键"
+        } else {
+            "已提交插入"
+        };
+        let mut lines = Vec::new();
+        if report.completed_segments > 0 {
+            lines.push(format!("前 {} 段{}", report.completed_segments, action));
+        }
+        if report.touched_segments > report.completed_segments {
+            let state = match send_key_pending {
+                true => "发送键结果待核对",
+                _ if report.mode == Mode::Send => "粘贴待核对，未提交本段发送键",
+                _ => "输入区内容待核对",
+            };
+            lines.push(format!("第 {} 段{}", report.touched_segments, state));
+        }
+        if report.touched_segments < segments.len() {
+            lines.push(format!("第 {} 段起未执行", report.touched_segments + 1));
+        }
+        if let Some(error) = report.error.as_mut() {
+            error.push_str(&format!("\n{}", lines.join("\n")));
+        }
+    }
     report
 }
 
@@ -458,6 +506,29 @@ mod tests {
         assert_eq!(r.completed_segments, 2);
     }
     #[test]
+    fn adjacent_text_uses_one_paste_and_preserves_source_counts() {
+        let mut driver = Fake {
+            calls: vec![],
+            fail_after: usize::MAX,
+            cancel_after_paste: None,
+            reject_confirmation: false,
+        };
+        let parts = [" 甲", "\n乙 ", "🙂"].map(|s| Block::Text { text: s.into() });
+        let report = execute(
+            &[Segment {
+                blocks: parts.to_vec(),
+            }],
+            Mode::Send,
+            &Settings::default(),
+            &mut driver,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(driver.calls, [" 甲\n乙 🙂", "Enter"]);
+        assert_eq!(report.completed_blocks, 3);
+        assert_eq!(report.touched_segments, 1);
+    }
+
+    #[test]
     fn unconfirmed_paste_never_submits_return_or_rewrites_the_next_block() {
         let mut driver = Fake {
             calls: vec![],
@@ -476,6 +547,8 @@ mod tests {
         assert_eq!(report.status, "interrupted");
         assert_eq!(report.completed_blocks, 1);
         assert_eq!(report.completed_segments, 0);
+        assert_eq!(report.last_step, "paste");
+        assert_eq!(report.interrupted_segment, Some(1));
         assert!(report
             .error
             .unwrap()

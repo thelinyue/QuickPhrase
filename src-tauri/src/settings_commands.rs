@@ -19,6 +19,8 @@ pub struct SettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_floating_on_minimize: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_policy: Option<crate::model::DraftPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub enter: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interval: Option<u64>,
@@ -87,15 +89,25 @@ pub struct SettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows_theme: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<Appearance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phrase_category_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_group_color: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_phrase_background: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_category_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files_first: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub teams_first: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_tab_order: Option<[MainTab; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_category_height: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -221,6 +233,34 @@ pub fn patch_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn phrase_background_is_opt_in_and_independent_of_category_colors() {
+        let old: Settings = serde_json::from_str(r#"{"autoGroupColor":false}"#).unwrap();
+        assert!(!old.auto_phrase_background);
+        let patch: SettingsPatch =
+            serde_json::from_str(r#"{"autoPhraseBackground":true}"#).unwrap();
+        let next = patch.merge(&old).unwrap();
+        assert!(next.auto_phrase_background);
+        assert!(!next.auto_group_color);
+    }
+
+    #[test]
+    fn main_tab_order_applies_a_complete_permutation() {
+        let legacy: Settings = serde_json::from_str(r#"{"filesFirst":true}"#).unwrap();
+        assert!(legacy.main_tab_order.is_none());
+        let patch: SettingsPatch =
+            serde_json::from_str(r#"{"mainTabOrder":["shared","file","personal"]}"#).unwrap();
+        let next = patch.merge(&legacy).unwrap();
+        assert_eq!(
+            next.main_tab_order,
+            Some([MainTab::Shared, MainTab::File, MainTab::Personal])
+        );
+        assert!(next.files_first);
+        let duplicate: SettingsPatch =
+            serde_json::from_str(r#"{"mainTabOrder":["file","file","personal"]}"#).unwrap();
+        assert!(duplicate.merge(&next).is_err());
+    }
+
     #[test]
     fn patch_preserves_unrelated_latest_fields_and_validates_linked_fields() {
         let current = Settings {

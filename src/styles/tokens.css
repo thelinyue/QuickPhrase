@@ -28,16 +28,25 @@
   --modal-backdrop: #102b4430;
 
   /* 保留旧变量别名；业务只使用语义颜色，不把主色当作正文或危险色。 */
-  --blue: #4b6479;
+  --blue: #49657d;
+  --theme-brand: var(--blue);
+  --theme-send: var(--theme-accent);
+  --theme-match: #ffe6a0;
+  --theme-match-ink: #201800;
   --blue-light: var(--theme-selection);
   --orange: var(--theme-text);
-  --line: #e3e8eb;
+  --line: #e0e7ee;
   --theme-accent: var(--blue);
   --theme-accent-hover: color-mix(in srgb, var(--blue) 88%, black);
   --theme-on-accent: #fff;
   --theme-title: var(--theme-text);
-  --theme-text: #26313b;
-  --theme-muted: #606a73;
+  --theme-text: #000;
+  --theme-muted: #4b535d;
+  --selected-surface: #445160;
+  --selected-ink: #fff;
+  --selected-muted: #edf1f5;
+  --scope-selection: #36566e;
+  --row-selection: #64778a;
   --theme-line: var(--line);
   --theme-control-line: #b0bac2;
   --theme-surface: #fff;
@@ -53,23 +62,15 @@
   --theme-danger: #b84343;
   --theme-danger-hover: color-mix(in srgb, var(--theme-danger) 88%, black);
   --theme-danger-soft: #fff4f2;
-  /* 内容暖色与窗口主题色分离；只参与显示，不能改写用户自定义颜色。 */
-  --phrase-title-color: #a6421b;
-  --category-surface: #fff0dc;
-  --category-text: #75421d;
-  --category-active: #a64d20;
-  --group-arrow-color: color-mix(in srgb, var(--blue) 88%, black);
+  --phrase-title-color: var(--theme-text);
 }
 
-/* 默认主题单独覆盖；其余六种主题保持各自已有的选中、悬停和强调色。 */
 :root:not([data-theme]), :root[data-theme="default"] {
-  --group-arrow-color: #304d63;
-  --theme-muted: #5c6670;
-  --theme-group: #edf1f5;
-  --theme-selection: #dfe8f0;
-  --theme-hover: #f0f3f6;
-  --theme-shortcut: #526d83;
-  --theme-accent-hover: color-mix(in srgb, var(--blue) 90%, black);
+  --theme-panel: #f3f6f9;
+  --theme-group: var(--theme-panel);
+  --theme-selection: #e0edf8;
+  --theme-hover: #eef4f8;
+  --theme-send: #2475bf;
 }
 :root[data-theme="green"] { --blue: #3e7256; --theme-selection: #e9f2ec; }
 :root[data-theme="blue"] { --blue: #30697e; --theme-selection: #e8f0f4; }
@@ -77,3 +78,38 @@
 :root[data-theme="pink"] { --blue: #965672; --theme-selection: #f5edf1; }
 :root[data-theme="lavender"] { --blue: #686294; --theme-selection: #f0eef6; }
 :root[data-theme="orange"] { --blue: #9b5f30; --theme-selection: #f7f0ea; }
+
+/* 标题栏维持深色品牌底，交互文字单独提亮。系统模式由各 WebView 响应系统变化。 */
+:root:is([data-appearance="dark"], [data-appearance="system"][data-system-dark]) {
+  color-scheme: dark;
+  --theme-brand: color-mix(in srgb, var(--blue) 60%, #1c232c);
+  --theme-accent: color-mix(in srgb, var(--blue) 42%, white);
+  --theme-on-accent: #17202a;
+  --theme-accent-hover: color-mix(in srgb, var(--theme-accent) 80%, white);
+  --theme-surface: #1c232c;
+  --theme-panel: #252f3a;
+  --theme-group: var(--theme-panel);
+  --theme-hover: #293947;
+  --theme-selection: color-mix(in srgb, var(--blue) 58%, #1c232c);
+  --theme-text: #fff;
+  --theme-muted: #c1c8d0;
+  --line: #35424f;
+  --theme-control-line: #607184;
+  --theme-success: #56cc9d;
+  --theme-success-soft: #15382e;
+  --theme-danger: #ff9f98;
+  --theme-danger-soft: #492929;
+  --theme-danger-hover: #ffc1bc;
+  --theme-gold-text: #f6ce89;
+  --theme-gold-soft: #463621;
+  --theme-match: #674d1e;
+  --theme-match-ink: #fff;
+  --custom-ink-surface: #e6edf5;
+  --modal-backdrop: #050d1866;
+}
+:root[data-theme="default"]:is([data-appearance="dark"], [data-appearance="system"][data-system-dark]) {
+  --theme-brand: #344b60;
+  --theme-accent: #a7d1f7;
+  --theme-send: #86c4ff;
+  --theme-selection: #304b63;
+}

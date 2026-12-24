@@ -3,6 +3,8 @@ import { noticeAutoDismissMs, type NoticeKind } from './notices';
 import { Button } from './ui';
 
 interface Props {
+  persistent?: boolean;
+  children?: React.ReactNode;
   message: string;
   title?: string;
   kind: NoticeKind;
@@ -12,7 +14,7 @@ interface Props {
 
 /** 成功提示 3.5 秒、错误与警告提示 6 秒在窗口可见且未悬停、聚焦或展开时自动消失；
  * 进度提示不自动消失。收起详情只改变显示，仍可展开或手动关闭提前移除。 */
-export function FooterNotice({ message, title, kind, count, dismiss }: Props) {
+export function FooterNotice({ children, persistent, message, title, kind, count, dismiss }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -41,11 +43,11 @@ export function FooterNotice({ message, title, kind, count, dismiss }: Props) {
   }, []);
 
   useEffect(() => {
-    const duration = noticeAutoDismissMs(kind);
+    const duration = persistent ? 0 : noticeAutoDismissMs(kind);
     if (!duration || hidden || hovered || focused || expanded) return;
     const timer = window.setTimeout(() => dismissRef.current(), duration);
     return () => window.clearTimeout(timer);
-  }, [message, title, kind, hidden, hovered, focused, expanded]);
+  }, [persistent, message, title, kind, hidden, hovered, focused, expanded]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -79,6 +81,7 @@ export function FooterNotice({ message, title, kind, count, dismiss }: Props) {
     </div>
     {expanded && <section id={detailId} className="footer-notice-detail" aria-label="提示详情">
       <div className="footer-notice-message" tabIndex={0}>{message}</div>
+      {children}
       <div className="footer-notice-actions">
         {count > 1 && <small>还有 {count - 1} 条提示</small>}
         <Button variant="text" size="compact" onClick={() => { trigger.current?.focus(); setExpanded(false); dismiss(); }}>关闭提示</Button>

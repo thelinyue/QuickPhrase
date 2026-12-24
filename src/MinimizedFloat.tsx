@@ -21,7 +21,12 @@ export function MinimizedFloat() {
     let disposed = false, stop: (() => void) | undefined, request = 0;
     const refresh = async () => {
       const current = ++request;
-      try { const theme = await invoke<string>('get_minimized_float_theme'); if (!disposed && request === current) document.documentElement.dataset.theme = theme; }
+      try {
+        const [theme, appearance] = await invoke<[string, string]>('get_minimized_float_theme');
+        if (disposed || request !== current) return;
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.dataset.appearance = appearance;
+      }
       catch { if (!disposed) setError('外观暂时无法更新，仍可双击打开闪语。'); }
     };
     void listen('library-changed', () => void refresh()).then(fn => { if (disposed) fn(); else { stop = fn; void refresh(); } }).catch(() => void refresh());

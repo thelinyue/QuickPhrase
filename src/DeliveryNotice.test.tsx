@@ -18,7 +18,7 @@ it('剪贴板等待按操作与序号去重，结束后的旧事件不能重新�
   send(2, 1, true); expect(result.current.waiting?.operation).toBe(2);
   send(2, 2, false); send(2, 1, true); expect(result.current.waiting).toBeNull();
   send(1, 3, true); expect(result.current.waiting).toBeNull();
-  send(3, 1, true, 'common-dock'); expect(result.current.waiting).toBeNull();
+  send(3, 1, true, 'common-dock'); expect(result.current.waiting).toBeNull(); expect(result.current.operation).toBeNull();
   send(4, 1, true); expect(result.current.waiting?.operation).toBe(4);
 });
 
@@ -33,9 +33,11 @@ it('快速操作只保留停止凭据，慢操作展示最新进度，完成和�
     expect(result.current.summary).toBe(''); expect(result.current.operation).toBeNull();
     send(2,1,'authorization'); act(()=>vi.advanceTimersByTime(180));
     send(2,2,'image',2); expect(result.current.summary).toBe('');
-    act(()=>vi.advanceTimersByTime(50)); expect(result.current.summary).toBe('准备图片 2/4');
+    act(()=>vi.advanceTimersByTime(320)); expect(result.current.summary).toBe('准备图片 2/4');
     send(2,3,'segment',3); expect(result.current.summary).toBe('发送第 3/4 段');
-    send(2,4,'finished'); send(2,3,'segment',3);
+    send(2,4,'download'); act(() => vi.advanceTimersByTime(1500));
+    expect(result.current.summary).toContain('可停止');
+    send(2,5,'finished'); send(2,3,'segment',3);
     expect(result.current.summary).toBe(''); expect(result.current.operation).toBeNull();
   } finally { vi.useRealTimers(); }
 });

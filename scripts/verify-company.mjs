@@ -340,7 +340,7 @@ try {
   });
   await check('统一文件窗口关联云文件、公共改名与显示名分离、搜索和账号隔离', async () => {
     const category = await invoke('save_category', { category: { id: '', name: '关联资料', kind: 'file', parentId: null, position: 0, background: '' }, libraryId });
-    await page.locator('.content-tabs').getByRole('button', { name: '文件', exact: true }).click();
+    await page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true }).click();
     await page.getByRole('button', { name: '关联资料', exact: true }).click();
     await page.getByRole('button', { name: '新增关联文件', exact: true }).click();
     const files = await until(() => browser.contexts()[0].pages().find(p => !p.isClosed() && p.url().includes('#file-editor?')));
@@ -381,7 +381,7 @@ try {
     assert.equal((await invoke('get_library')).files.find(f => f.id === link.id).name, '个人显示名');
     await invoke('remove_linked_files', { ids: [link.id] });
     assert.equal((await api('GET', `company/files/${asset.assetId}`)).name, asset.name);
-    await page.locator('.content-tabs').getByRole('button', { name: '话术', exact: true }).click();
+    await page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true }).click();
     for (const teamId of teams) await until(() => invoke('get_team_view', { teamId }));
   });
   await check('混合关联移动排序与切换来源保留源文件，下载中改名复用同一份字节', async () => {

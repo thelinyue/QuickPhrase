@@ -22,6 +22,14 @@ const library: Library = { categories: [], phrases: ['P1', 'P2'].map(id => ({ id
 const deletions = () => vi.mocked(call).mock.calls.filter(([command]) => command === 'delete_local_content');
 const submit = () => fireEvent.submit(screen.getByRole('dialog').querySelector('form')!);
 
+it('可识别的旧配色自动跟随默认，并可直接还原原色', async () => {
+  const file = { id: 'file', name: '文件', kind: 'file' as const, parentId: null, position: 0, background: '#dbe9f7' };
+  render(<SettingsWindow library={{ ...library, categories: [file], categoryColorSources: { file: 'default' } }} initialTab="界面设置" />);
+  expect(screen.queryByText('整理分类配色')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '还原旧色' }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith('review_category_colors', { libraryId: library.libraryId, kind: 'file', items: [{ ...file, source: 'default', reset: false }] }));
+});
+
 describe('最小化悬浮窗设置', () => {
   it.each([false, true])('独立于托盘开关保存（tray=%s）', async tray => {
     const settings = { ...library.settings, tray, showFloatingOnMinimize: true };
@@ -44,13 +52,13 @@ describe('最小化悬浮窗设置', () => {
 describe('常用设置贴边隐藏与发送间隔', () => {
   const settings = { ...library.settings, edgeAutoHide: true, edgeRevealDelay: 500 as const, interval: 500 };
   it('切换栏目先提交有效输入，无效输入则留页并聚焦；原生关闭也不能绕过校验', async () => {
-    render(<SettingsWindow library={{ ...library, settings }} initialTab="常用设置" />);
-    const input = screen.getByRole('spinbutton', { name: '自定义分段间隔' });
+    render(<SettingsWindow library={{ ...library, settings }} initialTab="界面设置" />);
+    const input = screen.getByRole('spinbutton', { name: '一级分类区域高度' });
     fireEvent.change(input, { target: { value: '-1' } }); fireEvent.click(screen.getByRole('button', { name: '快捷键' }));
-    await screen.findByText('自定义分段间隔应为0—10000的整数。'); expect(document.activeElement).toBe(input);
+    await screen.findByText('一级分类区域高度应为31—200的整数。'); expect(document.activeElement).toBe(input);
     await act(async () => closingWindow.handler!({ preventDefault: vi.fn() })); expect(closingWindow.close).not.toHaveBeenCalled();
-    fireEvent.change(input, { target: { value: '321' } }); fireEvent.click(screen.getByRole('button', { name: '快捷键' }));
-    await screen.findByLabelText('主窗口搜索快捷键'); expect(savedSettings.interval).toBe(321);
+    fireEvent.change(input, { target: { value: '111' } }); fireEvent.click(screen.getByRole('button', { name: '快捷键' }));
+    await screen.findByLabelText('主窗口搜索快捷键'); expect(savedSettings.categoryHeight).toBe(111);
   });
   it('贴边说明紧邻标签，默认开启互斥等待选项，关闭后保留等待值', async () => {
     render(<SettingsWindow library={{ ...library, settings }} initialTab="常用设置" />);
@@ -72,11 +80,11 @@ describe('常用设置贴边隐藏与发送间隔', () => {
   it('发送按键说明按需查看，仅在直接发送时显示草稿风险', async () => {
     render(<SettingsWindow library={{ ...library, settings: { ...settings, phraseDoubleClick: 'insert' } }} initialTab="常用设置" />);
     expect(screen.queryByText('需与目标软件的发送按键一致。')).toBeNull();
-    expect(screen.queryByText('将发送输入区全部内容（含草稿）。')).toBeNull();
+    expect(screen.queryByText('将发送输入框内的全部内容（含草稿）。')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '发送按键说明' }));
     expect(screen.getByRole('region').textContent).toContain('需与目标软件的发送按键一致');
     fireEvent.click(screen.getByRole('radio', { name: '直接发送' }));
-    expect(await screen.findByText('将发送输入区全部内容（含草稿）。')).toBeTruthy();
+    expect(await screen.findByText('将发送输入框内的全部内容（含草稿）。')).toBeTruthy();
   });
   it('保存失败保留原开关与选项，后续仍能保存发送间隔', async () => {
     render(<SettingsWindow library={{ ...library, settings }} initialTab="常用设置" />);
@@ -86,20 +94,51 @@ describe('常用设置贴边隐藏与发送间隔', () => {
     expect((screen.getByRole('checkbox', { name: '悬浮时贴边自动隐藏' }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole('radio', { name: '100 毫秒' }));
     await waitFor(() => expect(call).toHaveBeenLastCalledWith('patch_settings', { patch: { interval: 100 }, libraryId: undefined }));
-    const custom = screen.getByRole('spinbutton', { name: '自定义分段间隔' });
-    fireEvent.change(custom, { target: { value: '750' } }); fireEvent.blur(custom);
-    await waitFor(() => expect(call).toHaveBeenLastCalledWith('patch_settings', { patch: { interval: 750 }, libraryId: undefined }));
+    expect(screen.queryByRole('spinbutton', { name: '自定义分段间隔' })).toBeNull();
+  });
+  it('旧间隔沿用原值，切换预设后才覆盖', async () => {
+    render(<SettingsWindow library={{ ...library, settings: { ...settings, interval: 650 } }} initialTab="常用设置" />);
+    expect(screen.getByText('当前间隔 650 毫秒')).toBeTruthy();
+    expect(savedSettings.interval).toBe(650);
+    fireEvent.click(screen.getByRole('radio', { name: '1000 毫秒' }));
+    await waitFor(() => expect(savedSettings.interval).toBe(1000));
+    expect(screen.queryByText('当前间隔 650 毫秒')).toBeNull();
   });
 });
 
+it('旧配色由用户勾选，自动色默认勾选，手选色不参与整理', async () => {
+  const categories = ['旧分类', '自动分组', '手选分类'].map((name, i) => ({ name, id: String(i), kind: 'phrase' as const, parentId: i === 1 ? '0' : null, position: i, background: '#dbe9f7' }));
+  render(<SettingsWindow library={{ ...library, libraryId: 'local', categories, categoryColorSources: { '0': 'legacy', '1': 'auto' } }} initialTab="界面设置" />);
+  fireEvent.click(screen.getByRole('button', { name: '个人话术' }));
+  const old = screen.getByRole('checkbox', { name: /^旧分类\s*旧版$/ });
+  expect(old).toHaveProperty('checked', false);
+  expect(screen.getByRole('checkbox', { name: /自动分组/ })).toHaveProperty('checked', true);
+  expect(screen.queryByRole('checkbox', { name: '手选分类' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '全不选' }));
+  expect(screen.getByRole('button', { name: '保留全部' })).toBeTruthy();
+  fireEvent.click(old);
+  expect(screen.getByRole('button', { name: '恢复所选默认色' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '全选' })); submit();
+  await waitFor(() => expect(call).toHaveBeenCalledWith('review_category_colors', { libraryId: 'local', kind: 'phrase', items: [
+    { ...categories[0], source: 'legacy', reset: true }, { ...categories[1], source: 'auto', reset: true },
+  ] }));
+});
+
 describe('雾蓝灰默认主题', () => {
+  it('旧设置默认浅色，单独更改外观不改写主题色', async () => {
+    render(<SettingsWindow library={{ ...library, settings: { ...library.settings, theme: 'green' } }} initialTab="界面设置" />);
+    expect((screen.getByRole('radio', { name: '浅色' }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole('radio', { name: '深色' }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('patch_settings', { libraryId: undefined, patch: { appearance: 'dark' } }));
+  });
   const settings = { ...library.settings, theme: 'default' as const, fontSize: 14, titleColor: '#ff5100', phraseCategoryColor: '', fileCategoryColor: '' };
   const title = () => screen.getByRole('button', { name: '设置 话术标题 字体颜色' }).querySelector('span') as HTMLElement;
   it('默认色板展示主题标题，切换主题不改写颜色设置', async () => {
     render(<SettingsWindow library={{ ...library, settings }} initialTab="界面设置" />);
     const theme = screen.getByRole('combobox', { name: '主题风格' }) as HTMLSelectElement;
-    expect(theme.options.length).toBe(7);
-    expect(theme.selectedOptions[0].textContent).toBe('雾蓝灰（默认）');
+    expect(theme.options.length).toBe(8);
+    expect(theme.options[0].textContent).toBe('Windows 系统（默认）');
+    expect(theme.selectedOptions[0].textContent).toBe('雾蓝灰');
     expect(title().style.color).toBe('var(--phrase-title-color)');
     fireEvent.change(theme, { target: { value: 'green' } });
     await waitFor(() => expect(call).toHaveBeenCalled());
@@ -126,12 +165,12 @@ describe('更换本地数据目录', () => {
     vi.mocked(open).mockResolvedValue(null);
     vi.mocked(call).mockImplementation(async command => command === 'get_data_directory' ? { path: 'D:\\闪语数据', message: '' } : 0);
   });
-  async function about() {
-    render(<SettingsWindow library={{ ...library, dataDir: 'D:\\闪语数据\\private\\account' }} initialTab="关于" />);
+  async function dataManagement() {
+    render(<SettingsWindow library={{ ...library, dataDir: 'D:\\闪语数据\\private\\account' }} initialTab="数据管理" />);
     await screen.findByText('D:\\闪语数据');
   }
   it('显示数据根目录并打开根文件夹，选择取消不提交迁移', async () => {
-    await about();
+    await dataManagement();
     expect(screen.queryByText('D:\\闪语数据\\private\\account')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '打开数据文件夹' }));
     expect(call).toHaveBeenCalledWith('open_directory', { kind: 'data' });
@@ -143,7 +182,7 @@ describe('更换本地数据目录', () => {
   });
   it('确认前展示新旧目录和清理说明，取消保留原目录', async () => {
     vi.mocked(open).mockResolvedValue('E:\\新目录');
-    await about();
+    await dataManagement();
     fireEvent.click(screen.getByRole('button', { name: '更换目录' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('D:\\闪语数据');
@@ -158,7 +197,7 @@ describe('更换本地数据目录', () => {
     let selected!: (value: string) => void; let complete!: (value: number) => void;
     vi.mocked(open).mockImplementation(async () => new Promise<string>(resolve => { selected = resolve; }));
     vi.mocked(call).mockImplementation(async command => command === 'get_data_directory' ? { path: 'D:\\闪语数据', message: '' } : command === 'change_data_directory' ? new Promise<number>(resolve => { complete = resolve; }) : 0);
-    await about();
+    await dataManagement();
     const choose = screen.getByRole('button', { name: '更换目录' });
     fireEvent.click(choose); fireEvent.click(choose);
     expect(open).toHaveBeenCalledTimes(1);
@@ -174,7 +213,7 @@ describe('更换本地数据目录', () => {
       if (command === 'change_data_directory') throw new Error('请选择空文件夹');
       return command === 'get_data_directory' ? { path: 'D:\\闪语数据', message: '' } : 0;
     });
-    await about();
+    await dataManagement();
     fireEvent.click(screen.getByRole('button', { name: '更换目录' }));
     await screen.findByRole('dialog'); submit();
     expect((await screen.findByRole('alert')).textContent).toContain('请选择空文件夹');
@@ -183,45 +222,39 @@ describe('更换本地数据目录', () => {
   });
   it('显示启动阶段的迁移或清理结果，目录查询失败时禁止更换', async () => {
     vi.mocked(call).mockResolvedValue({ path: 'E:\\新目录', message: '原目录仍有应用数据未清理' });
-    const view = render(<SettingsWindow library={library} initialTab="关于" />);
+    const view = render(<SettingsWindow library={library} initialTab="数据管理" />);
     expect((await screen.findByRole('status')).textContent).toContain('未清理');
     expect(screen.getByText('E:\\新目录')).toBeTruthy();
     view.unmount();
     vi.mocked(call).mockImplementation(async command => { if (command === 'get_data_directory') throw new Error('定位配置无法读取'); return 0; });
-    render(<SettingsWindow library={library} initialTab="关于" />);
+    render(<SettingsWindow library={library} initialTab="数据管理" />);
     await screen.findByText('Error: 定位配置无法读取');
     expect((screen.getByRole('button', { name: '更换目录' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 
-it('类目点击不保存，选择另一项才交换，两组排序独立', async () => {
+it('入口点击不保存，选择另一项才移动该入口', async () => {
   render(<SettingsWindow library={{ ...library, settings: { ...library.settings, filesFirst: false, fontSize: 12 } }} initialTab="界面设置" />);
-  const first = screen.getByRole('combobox', { name: '类目第1位' }) as HTMLSelectElement;
-  const second = screen.getByRole('combobox', { name: '类目第2位' }) as HTMLSelectElement;
-  const privateFirst = screen.getByRole('combobox', { name: '话术库第1位' }) as HTMLSelectElement;
-  fireEvent.click(first); fireEvent.change(first, { target: { value: '话术' } });
+  const entries = [1, 2, 3].map(index => screen.getByRole('combobox', { name: `内容入口第${index}位` }) as HTMLSelectElement);
+  const [first, , last] = entries;
+  fireEvent.click(first); fireEvent.change(first, { target: { value: 'personal' } });
   expect(call).not.toHaveBeenCalledWith('patch_settings', expect.anything());
-  expect(Array.from(first.options).map(o => o.textContent)).toEqual(['话术', '文件']);
-  fireEvent.change(first, { target: { value: '文件' } });
-  await waitFor(() => expect([first.value, second.value]).toEqual(['文件', '话术']));
-  expect(call).toHaveBeenCalledWith('patch_settings', expect.objectContaining({ patch: expect.objectContaining({ filesFirst: true }) }));
-  fireEvent.change(privateFirst, { target: { value: '共享话术' } });
-  await waitFor(() => expect(privateFirst.value).toBe('共享话术'));
-  expect([first.value, second.value]).toEqual(['文件', '话术']);
-  expect(call).toHaveBeenCalledWith('patch_settings', expect.objectContaining({ patch: expect.objectContaining({ teamsFirst: true }) }));
-  fireEvent.change(second, { target: { value: '文件' } });
-  await waitFor(() => expect([first.value, second.value]).toEqual(['话术', '文件']));
-  expect(privateFirst.value).toBe('共享话术');
+  expect(Array.from(first.options).map(o => o.textContent)).toEqual(['个人话术', '文件', '共享话术']);
+  fireEvent.change(first, { target: { value: 'shared' } });
+  await waitFor(() => expect(entries.map(s => s.value)).toEqual(['shared', 'personal', 'file']));
+  expect(call).toHaveBeenCalledWith('patch_settings', expect.objectContaining({ patch: { mainTabOrder: ['shared', 'personal', 'file'] } }));
+  fireEvent.change(last, { target: { value: 'shared' } });
+  await waitFor(() => expect(entries.map(s => s.value)).toEqual(['personal', 'file', 'shared']));
 });
 
 it('排序保存失败保留原顺序和焦点', async () => {
   render(<SettingsWindow library={{ ...library, settings: { ...library.settings, filesFirst: false, fontSize: 12 } }} initialTab="界面设置" />);
-  const first = screen.getByRole('combobox', { name: '类目第1位' }) as HTMLSelectElement;
+  const first = screen.getByRole('combobox', { name: '内容入口第1位' }) as HTMLSelectElement;
   first.focus();
   vi.mocked(call).mockRejectedValueOnce(new Error('保存失败'));
-  fireEvent.change(first, { target: { value: '文件' } });
+  fireEvent.change(first, { target: { value: 'file' } });
   await screen.findByText(/保存失败/);
-  expect(first.value).toBe('话术');
+  expect(first.value).toBe('personal');
   expect(document.activeElement).toBe(first);
 });
 
@@ -312,14 +345,14 @@ describe('十项序号与快捷键设置', () => {
   });
 });
 
-describe('本地缓存管理', () => {
+describe('本地数据管理', () => {
   it('只有分类时仍能清理，确认包含空分组并固定分类与个人库', async () => {
     const categories: Library['categories'] = [
       { id: 'R', name: '空分类', kind: 'phrase', parentId: null, position: 0, background: '' },
       { id: 'G', name: '空分组', kind: 'phrase', parentId: 'R', position: 0, background: '' },
       { id: 'F', name: '文件', kind: 'file', parentId: null, position: 0, background: '' },
     ];
-    render(<SettingsWindow library={{ ...library, libraryId: 'personal-a', phrases: [], categories }} initialTab="缓存管理" />);
+    render(<SettingsWindow library={{ ...library, libraryId: 'personal-a', phrases: [], categories }} initialTab="数据管理" />);
     fireEvent.click(screen.getByRole('button', { name: '删除个人话术' }));
     expect(screen.getByText('同时删除 1 个一级分类、1 个二级分类。')).toBeTruthy();
     expect(screen.getByRole('checkbox', { name: '话术和分类移入回收站（可以还原）' })).toBeTruthy();
@@ -328,15 +361,15 @@ describe('本地缓存管理', () => {
     expect(screen.getByRole('status').textContent).toContain('已删除 0 条个人话术、1 个一级分类、1 个二级分类');
   });
   it('确认后切换个人库时拒绝旧删除请求', async () => {
-    const view = render(<SettingsWindow library={{ ...library, libraryId: 'a' }} initialTab="缓存管理" />);
+    const view = render(<SettingsWindow library={{ ...library, libraryId: 'a' }} initialTab="数据管理" />);
     fireEvent.click(screen.getByRole('button', { name: '删除个人话术' }));
-    view.rerender(<SettingsWindow library={{ ...library, libraryId: 'b' }} initialTab="缓存管理" />);
+    view.rerender(<SettingsWindow library={{ ...library, libraryId: 'b' }} initialTab="数据管理" />);
     submit();
     expect(await screen.findByText(/个人库已切换，请关闭确认窗口后重新操作/)).toBeTruthy();
     expect(deletions()).toHaveLength(0);
   });
   it('缓存操作只影响个人库；个人话术默认回收，取消不删除', async () => {
-    render(<SettingsWindow library={library} initialTab="缓存管理" />);
+    render(<SettingsWindow library={library} initialTab="数据管理" />);
     expect(screen.queryByText(/云端|公司话术/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '删除个人话术' }));
     expect(screen.getByText(/全部 2 条个人话术/)).toBeTruthy();
@@ -348,7 +381,7 @@ describe('本地缓存管理', () => {
     expect(deletions()).toEqual([['delete_local_content', { kind: 'phrase', ids: ['P1', 'P2'], categoryIds: [], libraryId: undefined, recycle: true }]]);
   });
   it('明确取消回收选项才能永久删除话术', async () => {
-    render(<SettingsWindow library={library} initialTab="缓存管理" />);
+    render(<SettingsWindow library={library} initialTab="数据管理" />);
     fireEvent.click(screen.getByRole('button', { name: '删除个人话术' }));
     fireEvent.click(screen.getByRole('checkbox')); submit();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -357,7 +390,7 @@ describe('本地缓存管理', () => {
   it('常用短语告知不可恢复，重复提交与执行中的Escape只提交一次', async () => {
     let complete!: (value: number) => void;
     vi.mocked(call).mockImplementation(async command => command === 'delete_local_content' ? await new Promise<number>(resolve => { complete = resolve; }) : 0);
-    render(<SettingsWindow library={library} initialTab="缓存管理" />);
+    render(<SettingsWindow library={library} initialTab="数据管理" />);
     fireEvent.click(screen.getByRole('button', { name: '删除常用短语' }));
     expect(screen.getByText(/不进入回收站，删除后无法恢复/)).toBeTruthy();
     submit(); submit();
@@ -369,9 +402,9 @@ describe('本地缓存管理', () => {
   });
   it('其他窗口改变列表时保留确认范围，错误留在窗口内，不报告成功', async () => {
     vi.mocked(call).mockImplementation(async command => { if (command === 'delete_local_content') throw new Error('内容列表已变化，请关闭确认窗口后重新操作。'); return 0; });
-    const { rerender } = render(<SettingsWindow library={library} initialTab="缓存管理" />);
+    const { rerender } = render(<SettingsWindow library={library} initialTab="数据管理" />);
     fireEvent.click(screen.getByRole('button', { name: '删除个人话术' }));
-    rerender(<SettingsWindow library={{ ...library, phrases: [...library.phrases, { ...library.phrases[0], id: 'P3' }] }} initialTab="缓存管理" />); submit();
+    rerender(<SettingsWindow library={{ ...library, phrases: [...library.phrases, { ...library.phrases[0], id: 'P3' }] }} initialTab="数据管理" />); submit();
     await screen.findByRole('alert'); expect(screen.queryByRole('status')).toBeNull();
     expect(deletions()[0][1]?.ids).toEqual(['P1', 'P2']);
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
@@ -380,7 +413,7 @@ describe('本地缓存管理', () => {
   });
   it('空库禁用内容删除，缓存清理只调用对应缓存类型并更新统计', async () => {
     vi.mocked(call).mockImplementation(async command => command === 'cache_info' ? 1048576 : 0);
-    render(<SettingsWindow library={{ ...library, phrases: [], commonPhrases: [] }} initialTab="缓存管理" />);
+    render(<SettingsWindow library={{ ...library, phrases: [], commonPhrases: [] }} initialTab="数据管理" />);
     for (const name of ['删除个人话术', '删除常用短语']) expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
     await screen.findByText('1.00 MB');
     for (const [name, kind] of [['清理缩略图', 'thumbnails'], ['清理临时文件', 'temp']]) {

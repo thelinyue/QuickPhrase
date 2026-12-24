@@ -5,7 +5,7 @@ import { confirm } from '@tauri-apps/plugin-dialog';
 import { call, openWindow } from './api';
 import type { CommonPhrase, Library } from './types';
 
-interface MenuPayload { requestId: string; libraryId: string; phraseId: string | null; canSort: boolean; theme: string }
+interface MenuPayload { requestId: string; libraryId: string; phraseId: string | null; canSort: boolean; theme: string; appearance?: import('./types').Appearance }
 interface MenuAction { requestId: string; action: 'add' | 'edit' | 'delete' | 'sort' | null; restore: boolean }
 // 只比较有序短语及其修订；无关话术刷新或修订映射的键顺序变化不应关闭管理菜单。
 const menuContents = (library: Library) => JSON.stringify([library.libraryId, library.commonPhrases.map(p => [p, library.privateRevisions?.[`common:${p.id}`]])]);
@@ -57,7 +57,7 @@ export function useCommonMenu(library: Library, onError: (message: string) => vo
   }, [contents]);
   return async (trigger: HTMLElement, x: number, y: number, phrase?: CommonPhrase) => {
     await ready.current;
-    const payload: MenuPayload = { requestId: crypto.randomUUID(), libraryId: current.current.libraryId!, phraseId: phrase?.id || null, canSort: current.current.commonPhrases.length > 1, theme: current.current.settings.theme };
+    const payload: MenuPayload = { requestId: crypto.randomUUID(), libraryId: current.current.libraryId!, phraseId: phrase?.id || null, canSort: current.current.commonPhrases.length > 1, theme: current.current.settings.windowsTheme ? 'windows' : current.current.settings.theme };
     opened.current = { payload, trigger, contents };
     try { await call('open_common_menu', { payload, x, y }); }
     catch (e) { if (opened.current?.payload.requestId === payload.requestId) opened.current = null; throw e; }
@@ -79,6 +79,7 @@ export function CommonMenuWindow() {
   }, []);
   useLayoutEffect(() => {
     if (!payload) return;
+    document.documentElement.dataset.appearance = payload.appearance || 'light';
     document.documentElement.dataset.theme = payload.theme || 'default';
     root.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
   }, [payload]);

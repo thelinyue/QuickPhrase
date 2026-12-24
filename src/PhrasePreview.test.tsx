@@ -69,7 +69,7 @@ describe('预览窗口标题与测高', () => {
     });
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(() => Math.floor(contentHeight));
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
-      return { height: this.tagName === 'HEADER' ? 30.5 : contentHeight } as DOMRect;
+      return { width: 195.5, height: this.tagName === 'HEADER' ? 30.5 : contentHeight } as DOMRect;
     });
   });
 
@@ -92,7 +92,7 @@ describe('预览窗口标题与测高', () => {
     expect(resize.observe.mock.calls.map(([target]) => target)).toEqual([
       region.querySelector('.phrase-preview-content'), ...(hasHeader ? [header] : []),
     ]);
-    expect(call).toHaveBeenCalledWith('resize_phrase_preview', { id: 'A', height: hasHeader ? 113 : 83 });
+    expect(call).toHaveBeenCalledWith('resize_phrase_preview', { id: 'A', width: 196, height: hasHeader ? 113 : 83 });
     expect(item.title).toBe(title);
   });
 
@@ -116,13 +116,13 @@ describe('预览窗口标题与测高', () => {
     await act(async () => previewEvent.callback({ payload: { ...preview, phrase: { ...phrase, id: 'B' }, maxHeight: 100 } }));
     expect(body.scrollTop).toBe(0);
     expect(region.querySelector('strong')?.textContent).toBe(phrase.title);
-    expect(call).toHaveBeenCalledWith('resize_phrase_preview', { id: 'B', height: 100 });
+    expect(call).toHaveBeenCalledWith('resize_phrase_preview', { id: 'B', width: 196, height: 100 });
     expect(resize.disconnect).toHaveBeenCalledTimes(1);
     body.scrollTop = 50;
     await act(async () => previewEvent.callback({ payload: { ...initial, phrase: { ...initial.phrase, id: 'C' } } }));
     expect(body.scrollTop).toBe(0);
     expect(region.querySelector('header')).toBeNull();
-    expect(call).toHaveBeenCalledWith('resize_phrase_preview', { id: 'C', height: 83 });
+    expect(call).toHaveBeenCalledWith('resize_phrase_preview', { id: 'C', width: 196, height: 83 });
     expect(resize.disconnect).toHaveBeenCalledTimes(2);
   });
 
@@ -138,6 +138,6 @@ describe('预览窗口标题与测高', () => {
     expect(region.querySelectorAll('.phrase-preview-segment')[1].textContent).toBe('第 2 段第二段\n保留换行');
     contentHeight = 180.75;
     act(() => resize.measure());
-    expect(call).toHaveBeenLastCalledWith('resize_phrase_preview', { id: 'A', height: 120 });
+    expect(call).toHaveBeenLastCalledWith('resize_phrase_preview', { id: 'A', width: 196, height: 120 });
   });
 });

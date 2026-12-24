@@ -16,11 +16,21 @@ const hits = ['A', 'B'].map(id => ({ id, kind: 'phrase', phrase: phrase(id), pri
 beforeEach(() => {
   vi.mocked(useTeams).mockReturnValue({ version: 0, loaded: true, status: { server: '', username: '', user: null, teams: [], offline: false } });
   vi.mocked(useMembers).mockReturnValue(null);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    let height = 0;
+    if (!this.closest('[hidden]')) {
+      if (this.matches('.quick-search-bar')) height = 45;
+      if (this.matches('.quick-search-history')) height = 32;
+      if (this.matches('.quick-search-footer')) height = 24;
+      if (this.matches('.quick-search-content')) height = this.querySelector('.quick-search-empty') ? 37 : this.querySelectorAll('[role="option"]').length * 27;
+    }
+    return { height } as DOMRect;
+  });
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   vi.mocked(listen).mockImplementation(async () => () => {});
   vi.mocked(call).mockImplementation(async name => name === 'get_quick_search_session' ? { sessionId: 'session', libraryId: 'local', epoch: 1, punctuation: true } : name === 'get_search_history' ? ['历史词'] : name === 'search_scoped_content' ? hits : name === 'deliver_quick_search' ? { status: 'submitted' } : null);
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 async function search() {
   render(<QuickSearch library={library} sessionId="session" />);
   const input = screen.getByRole('textbox', { name: '搜索话术' });
@@ -32,7 +42,7 @@ async function search() {
 const deliveries = () => vi.mocked(call).mock.calls.filter(([name]) => name === 'deliver_quick_search');
 const searches = () => vi.mocked(call).mock.calls.filter(([name]) => name === 'search_scoped_content');
 
-it('连续改词、等待、无结果及选择不改变展开高度，清空才收起', async () => {
+it('快捷搜索按结果数量伸缩，改词等待时高度稳定，清空后恢复历史行', async () => {
   vi.useFakeTimers();
   const base = vi.mocked(call).getMockImplementation()!;
   vi.mocked(call).mockImplementation((name, args) => name === 'search_scoped_content' && (args as { query: string }).query === '无结果' ? Promise.resolve([]) : base(name, args));
@@ -41,19 +51,27 @@ it('连续改词、等待、无结果及选择不改变展开高度，清空才�
   const input = screen.getByRole('textbox', { name: '搜索话术' });
   fireEvent.change(input, { target: { value: '正' } });
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(150); });
   const resizes = () => vi.mocked(call).mock.calls.filter(([name]) => name === 'resize_quick_search');
-  expect(resizes().at(-1)).toEqual(['resize_quick_search', { sessionId: 'session', height: 420 }]);
-  const count = resizes().length;
+  expect(resizes().at(-1)).toEqual(['resize_quick_search', { sessionId: 'session', height: 125 }]);
+  expect(input.parentElement?.querySelectorAll('svg')).toHaveLength(1);
   for (const query of ['正文', '正文A', '无结果', '再次搜索']) {
+    const count = resizes().length;
     fireEvent.change(input, { target: { value: query } });
-    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-    if (query === '无结果') expect(screen.getByText('没有匹配的话术')).toBeTruthy();
-    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
     expect(resizes()).toHaveLength(count);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    if (query === '无结果') {
+      expect(screen.getByText('没有匹配的话术')).toBeTruthy();
+      expect(document.querySelector('footer')?.hidden).toBe(true);
+    }
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(resizes().at(-1)?.[1]).toEqual({ sessionId: 'session', height: query === '无结果' ? 84 : 125 });
   }
   fireEvent.change(input, { target: { value: '' } });
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-  expect(resizes().at(-1)).toEqual(['resize_quick_search', { sessionId: 'session', height: 48 }]);
+  expect(resizes().at(-1)).toEqual(['resize_quick_search', { sessionId: 'session', height: 79 }]);
 });
 
 it('结果悬停复用全文预览，改词和键盘选择撤销迟到请求，发送前隐藏预览', async () => {
@@ -86,7 +104,7 @@ it('主窗口设置为左侧吸附时，快捷搜索仍保持默认左向发送�
   fireEvent.change(input, { target: { value: '正文' } });
   const row = await screen.findByRole('option', { name: /正文A/ });
   expect(row.closest('.main-window')).toBeNull();
-  expect(row.querySelector('.send-arrow path')?.getAttribute('d')).toBe('M14 1 2 8l12 7v-4L7 8l7-3z');
+  expect(row.querySelector('.send-arrow')?.getAttribute('data-direction')).toBe('left');
 });
 
 it('展开尺寸仍在提交时清空，等待旧请求完成后收起且不并发提交尺寸', async () => {

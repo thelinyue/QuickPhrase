@@ -9,7 +9,8 @@ using System.Windows.Forms;
 // 这是通用剪贴板验收宿主，不含产品窗口选择器或任何聊天软件的发送适配。
 public static class ShanyuTestHost {
     [STAThread] public static void Main(string[] args) { var mode=args.Length>3?args[3]:"";customInput=mode.Contains("keyboard");weType=mode.Contains("wetype");Run(args[0],args[1],args.Length>2?args[2]:"WeWorkWindow",mode.Contains("ime")); }
-    [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr window);
+    [DllImport("user32.dll")] static extern void NotifyWinEvent(uint eventId,IntPtr hwnd,int objectId,int childId);
+    [DllImport("user32.dll",SetLastError=true)] static extern bool OpenClipboard(IntPtr window);
     [DllImport("user32.dll")] static extern bool CloseClipboard();
     [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
@@ -176,7 +177,17 @@ public static class ShanyuTestHost {
                     if(command.ContainsKey("hold")) {
                         var up=new Timer{Interval=Convert.ToInt32(command["hold"])};
                         up.Tick+=(s,e)=>{up.Stop();up.Dispose();mouse_event(4,0,0,0,UIntPtr.Zero);Record("client-release",true);};up.Start();
-                    } else mouse_event(4,0,0,0,UIntPtr.Zero);
+                    } else {
+                        mouse_event(4,0,0,0,UIntPtr.Zero);
+                        if(command.ContainsKey("doubleClick")) {
+                            System.Threading.Thread.Sleep(65);
+                            mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0,UIntPtr.Zero);
+                        }
+                        if(command.ContainsKey("blurAfter")) {
+                            var blur=new Timer{Interval=70};
+                            blur.Tick+=(s,e)=>{blur.Stop();blur.Dispose();alternate.Focus();Record("focus-changed",true);};blur.Start();
+                        }
+                    }
                 }
                 if(action=="confirm-shortcut" && GetForegroundWindow()==form.Handle && input.Focused) {
                     var marker=new UIntPtr(0x53595141);Record("confirm",true);
@@ -204,6 +215,11 @@ public static class ShanyuTestHost {
                 if(action=="no-caret") {DestroyCaret();Record("caret-removed",true);}
                 if(action=="full-input") {label.Visible=false;alternate.Visible=false;DestroyCaret();Record("full-input",true);}
                 if(action=="restore-input") {label.Visible=true;alternate.Visible=true;alternate.Focus();input.Focus();input.SelectionStart=input.TextLength;Record("input-restored",true);}
+                if(action=="switch-session") {
+                    NotifyWinEvent(0x8006, form.Handle, -4, 1);
+                    NotifyWinEvent(0x8006, form.Handle, -4, 2);
+                    Record("session-changed",true);
+                }
                 if(action=="copy") {Clipboard.SetText((string)command["text"]);ownClipboard=GetClipboardSequenceNumber();Record("new-copy",true);}
                 if(action=="copy-image") {using(var image=Image.FromFile((string)command["path"])){Clipboard.SetImage(image);}ownClipboard=GetClipboardSequenceNumber();Record("test-copy-image",true);}
                 if(action=="copy-files") {var files=new System.Collections.Specialized.StringCollection();files.Add((string)command["path"]);Clipboard.SetFileDropList(files);ownClipboard=GetClipboardSequenceNumber();Record("test-copy-files",true);}
@@ -360,11 +376,17 @@ public static class ShanyuTestHost {
                 if(nativeTextPaste) {
                     // 同一次打开剪贴板内读取 CF_UNICODETEXT。实际收到的内容进入宿主编辑框，空读不重试。
                     string pasted=null;
-                    if(OpenClipboard(Handle))try {
+                    bool acquired=OpenClipboard(Handle);
+                    int openError=acquired ? 0 : Marshal.GetLastWin32Error();
+                    if(acquired)try {
                         var memory=GetClipboardData(13);
                         if(memory!=IntPtr.Zero) {var pointer=GlobalLock(memory);if(pointer!=IntPtr.Zero)try {pasted=Marshal.PtrToStringUni(pointer);} finally {GlobalUnlock(memory);}}
                     } finally {CloseClipboard();}
-                    if(pasted==null) {Record("paste-unavailable",true);return true;}
+                    if(pasted==null) {
+                        uint holder;
+                        GetWindowThreadProcessId(GetOpenClipboardWindow(),out holder);
+                        Record("paste-unavailable",new {holder,acquired,openError});return true;
+                    }
                     SelectedText=pasted;Record("paste-text",pasted);return true;
                 }
                 if(pasteCaretMode!=null)GetCaretPos(out pasteCaret);

@@ -1,6 +1,7 @@
 //! WebView2 子窗口可能直接激活宿主，不经过父窗口的 WM_MOUSEACTIVATE。
 //! 只接管已识别聊天前台上的明确按钮手势；钩子里不等待 IPC、授权或进程识别。
 use super::{platform, NativeState, TargetContext};
+use crate::delivery::Mode;
 use serde::Serialize;
 use std::{
     cell::RefCell,
@@ -38,17 +39,28 @@ struct Button {
     panel: usize,
     version: u64,
     index: usize,
+    common: bool,
 }
 struct Press {
     button: Button,
     target: TargetContext,
     ticket: u64,
     clipboard: u32,
+    mode: Option<Mode>,
 }
 // 凭据只驻留在 Rust，界面只回传流水号。避免 IPC 延迟、窗口重载、账号切换后
 // 迟到的点击重新选择目标或排在另一条话术后面。鼠标线程仅尝试一次短锁。
-static PENDING: Mutex<Option<(Instant, Press)>> = Mutex::new(None);
+struct Pending {
+    at: Instant,
+    press: Press,
+    waiting: bool,
+}
+static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 const CLICK_TTL: Duration = Duration::from_millis(500);
+const COMMON_INTERVAL_MS: u32 = 250;
+fn common_interval() -> Duration {
+    Duration::from_millis(unsafe { GetDoubleClickTime() }.min(COMMON_INTERVAL_MS) as u64)
+}
 #[derive(Default)]
 struct Gesture {
     down: Option<Press>,
@@ -76,6 +88,7 @@ unsafe fn hit(state: &NativeState, point: &mut POINT) -> Option<Button> {
         panel,
         version: map.version,
         index,
+        common: map.common_indices.contains(&index),
     })
 }
 
@@ -108,19 +121,33 @@ pub(super) unsafe fn press(state: &NativeState, mut point: POINT) -> bool {
         if busy {
             return true;
         }
-        let Ok(pending) = PENDING.try_lock() else {
+        let Ok(mut pending) = PENDING.try_lock() else {
             return true;
         };
-        if pending.as_ref().is_some_and(|(at, p)| {
-            at.elapsed() < CLICK_TTL && p.ticket == GENERATION.load(Ordering::Acquire)
-        }) {
+        let live = pending.as_ref().filter(|p| {
+            p.at.elapsed() < CLICK_TTL && p.press.ticket == GENERATION.load(Ordering::Acquire)
+        });
+        if let Some(first) = live {
+            if first.waiting
+                && first.press.button == button
+                && first.at.elapsed() < common_interval()
+            {
+                let mut first = pending.take().unwrap().press;
+                drop(pending);
+                // 第二次按下接管第一下的凭据。目标和剪贴板沿用第一下的校验，只允许松手后提交一次。
+                first.mode = Some(Mode::Send);
+                gesture.origin = origin;
+                gesture.down = Some(first);
+            }
             return true;
         }
         drop(pending);
         if gesture.last.is_some_and(|(last, at)| {
             last == button && at.elapsed().as_millis() < GetDoubleClickTime() as u128
         }) {
-            gesture.last = None;
+            if !button.common {
+                gesture.last = None;
+            }
             return true;
         }
         let chat = platform::hwnd(chat);
@@ -141,6 +168,7 @@ pub(super) unsafe fn press(state: &NativeState, mut point: POINT) -> bool {
             target,
             ticket,
             clipboard: GetClipboardSequenceNumber(),
+            mode: button.common.then_some(Mode::Insert),
         });
         true
     })
@@ -165,6 +193,7 @@ struct Click {
     y: i32,
     target: TargetContext,
     ticket: u64,
+    mode: Option<Mode>,
 }
 
 pub(super) unsafe fn release(state: &NativeState, mut point: POINT) -> bool {
@@ -178,6 +207,7 @@ pub(super) unsafe fn release(state: &NativeState, mut point: POINT) -> bool {
             target,
             ticket,
             clipboard,
+            mode,
         }) = gesture.down.take()
         else {
             return true;
@@ -200,15 +230,19 @@ pub(super) unsafe fn release(state: &NativeState, mut point: POINT) -> bool {
         let Ok(mut pending) = PENDING.try_lock() else {
             return true;
         };
-        *pending = Some((
-            Instant::now(),
-            Press {
+        let at = Instant::now();
+        let waiting = mode == Some(Mode::Insert);
+        *pending = Some(Pending {
+            at,
+            press: Press {
                 button,
                 target: target.clone(),
                 ticket,
                 clipboard,
+                mode,
             },
-        ));
+            waiting,
+        });
         drop(pending);
         let click = Click {
             version: button.version,
@@ -217,8 +251,24 @@ pub(super) unsafe fn release(state: &NativeState, mut point: POINT) -> bool {
             y: point.y,
             target,
             ticket,
+            mode,
         };
         tauri::async_runtime::spawn(async move {
+            if waiting {
+                tokio::time::sleep(common_interval().saturating_sub(at.elapsed())).await;
+                let mut pending = PENDING.lock().unwrap();
+                let Some(first) = pending
+                    .as_mut()
+                    .filter(|p| p.waiting && p.press.ticket == ticket)
+                else {
+                    return;
+                };
+                if GENERATION.load(Ordering::Acquire) != ticket {
+                    return;
+                }
+                first.waiting = false;
+                first.at = Instant::now();
+            }
             let _ = app.emit_to(label, "delivery-click", click);
         });
         true
@@ -232,28 +282,36 @@ pub(crate) fn consume(
     state: &NativeState,
     target: &TargetContext,
     docked: bool,
+    mode: Mode,
 ) -> crate::model::Result<u32> {
     let mut pending = PENDING.lock().unwrap();
-    let (at, press) = pending
-        .take_if(|(_, p)| p.ticket == ticket)
+    let Pending { at, press, .. } = pending
+        .take_if(|p| !p.waiting && p.press.ticket == ticket)
         .ok_or("点击已失效，请重新选择话术。")?;
     drop(pending);
     if at.elapsed() >= CLICK_TTL
         || PANELS[press.button.panel] != label
         || &press.target != target
-        || state.delivery_buttons[press.button.panel]
-            .read()
-            .unwrap()
-            .version
-            != press.button.version
-        || GENERATION
-            .compare_exchange(
-                ticket,
-                ticket.wrapping_add(1),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_err()
+        || press.mode.is_some_and(|expected| expected != mode)
+    {
+        return Err("点击已过期或目标已变化，请重新选择话术。".into());
+    }
+    if state.delivery_buttons[press.button.panel]
+        .read()
+        .unwrap()
+        .version
+        != press.button.version
+    {
+        return Err("点击后按钮位置或内容已变化，请重新选择话术。".into());
+    }
+    if GENERATION
+        .compare_exchange(
+            ticket,
+            ticket.wrapping_add(1),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
         || unsafe { GetClipboardSequenceNumber() } != press.clipboard
         || (!docked && state.delivery_target().as_ref() != Some(target))
     {

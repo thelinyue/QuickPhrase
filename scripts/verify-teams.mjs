@@ -168,7 +168,7 @@ try {
     const original = await invoke('get_library'); const currentRow = page.locator('.content-row').filter({ hasText: 'QA图文附件' }); await click(currentRow);
     const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     await invoke('save_settings', { settings: { ...original.settings, teamsFirst: true }, libraryId: original.libraryId });
-    await page.waitForFunction(() => document.querySelector('.scope-bar').firstElementChild.classList.contains('team-selector'));
+    await page.waitForFunction(() => document.querySelector('.main-scope-tabs').firstElementChild.dataset.mainTab === 'shared');
     assert.equal(await page.locator('.content-row.selected').filter({ hasText: 'QA图文附件' }).count(), 1);
     assert.ok(await page.getByRole('button', { name: '共享话术', exact: true }).getByText('共享话术：售前小组', { exact: true }).count());
     await page.setViewportSize({ width: 300, height: 400 });
@@ -176,7 +176,7 @@ try {
     await click(page.getByRole('button', { name: '共享话术', exact: true })); const dropdown = await page.getByRole('menu', { name: '选择共享话术', exact: true }).boundingBox();
     assert.ok(dropdown.x >= 0 && dropdown.x + dropdown.width <= 300); assert.ok(dropdown.width < 200, '短库名的下拉应随内容收紧'); await page.screenshot({ path: path.join(evidence, 'team-entry-reordered.png') });
     await page.keyboard.press('Escape'); await page.setViewportSize(viewport); await invoke('save_settings', { settings: original.settings, libraryId: original.libraryId });
-    await page.waitForFunction(() => document.querySelector('.scope-bar').firstElementChild.textContent === '个人话术');
+    await page.waitForFunction(() => document.querySelector('.main-scope-tabs').firstElementChild.dataset.mainTab === 'personal');
   });
   await check('完整下载、素材协议显示和复制个人库后独立保留真实附件', async () => {
     await invoke('prepare_team_phrase', { id: shared.phrases[0].id }); shared = await invoke('get_team_view', { teamId: teamA }); assert.equal(shared.phrases[0].ready, true);

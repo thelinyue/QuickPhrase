@@ -75,9 +75,40 @@ try {
     };
   });
   await observe(page); await observe(dock);
+  await check('主窗短语两行内直接可点，超出后可键盘滚动，悬浮区上方能显示最后一条话术', async () => {
+    const bar = page.locator('.short-wrap .common-phrases');
+    await bar.waitFor();
+    assert.equal(await page.locator('.short-wrap .wrap-toggle').count(), 0);
+    const rows = await bar.evaluate(el => {
+      const viewport = el.getBoundingClientRect();
+      const buttons = [...el.querySelectorAll('[data-common]')];
+      const visible = buttons.filter(button => button.getBoundingClientRect().bottom <= viewport.bottom);
+      const first = visible[0], secondRow = visible.find(button => button.offsetTop > first.offsetTop);
+      return { fullyVisible: visible.length, scrollable: el.scrollHeight > el.clientHeight, secondRow: secondRow?.dataset.common };
+    });
+    assert.ok(rows.fullyVisible >= 3 && rows.scrollable && rows.secondRow);
+    const secondRow = page.locator(`[data-common="${rows.secondRow}"]`);
+    const deliveries = await page.evaluate(() => window.__commonQA.deliveries.length);
+    await secondRow.click();
+    await poll(async () => await page.evaluate(count => window.__commonQA.deliveries.length === count + 1, deliveries), '第二行短语单击插入');
+    assert.equal(await page.evaluate(() => window.__commonQA.deliveries.at(-1).mode), 'insert');
+    await page.screenshot({ path: path.join(evidence, 'main-common-two-rows.png') });
+    // 本轮新增的插入回执在底栏短暂显示，清理后再验证搜索框的原生命中。
+    await page.locator('.footer-notice').waitFor({ state: 'detached', timeout: 8000 });
+    await page.evaluate(() => { window.__commonQA.deliveries = []; });
+    const list = page.locator('.content-list');
+    assert.ok(await list.evaluate(el => el.getBoundingClientRect().bottom === el.parentElement.getBoundingClientRect().bottom));
+    await list.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    assert.ok(await list.evaluate(element => element.querySelector('.content-row:last-child').getBoundingClientRect().bottom <= element.parentElement.querySelector('.main-floating-tools').getBoundingClientRect().top - 8));
+    await list.evaluate(element => { element.scrollTop = 0; });
+    await page.locator('[data-common]').first().focus();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await poll(async () => await bar.evaluate(el => el.scrollTop > 0 && el.contains(document.activeElement)), '键盘进入第三行并滚动');
+    await bar.evaluate(el => { el.scrollTop = 0; });
+    await control('focus');
+  });
   await check('主窗口历史默认隐藏，点击搜索才显示，内部选择可用且离开或窗口失焦收起', async () => {
-    // 安装版可能占用默认快捷键，先关闭隔离实例的冲突提示，避免挡住搜索点击点。
-    if (await page.getByRole('status').count()) await clickNative(page, 'main', page.getByRole('status'));
     assert.equal(await page.locator('.search-history').count(), 0);
     await page.screenshot({ path: path.join(evidence, 'main-history-idle.png') });
     const input = page.locator('#search-bar input'), before = await input.boundingBox();
@@ -199,7 +230,7 @@ try {
       }
     }
   });
-  await check('两处旧单击配置均只插入一次，双击不重复，真实右键菜单只有四个管理操作', async () => {
+  await check('两处旧配置下均单击插入、双击发送，真实右键菜单有四个管理操作', async () => {
     await control('move', { x: 30, y: 40, width: 988, height: 620 });
     for (const mode of ['select', 'send']) {
       await save({ commonSingleClick: mode });
@@ -207,13 +238,18 @@ try {
         await control('focus'); await delay(120);
         await view.evaluate(() => { window.__commonQA.deliveries = []; });
         const phrase = view.locator('[data-common]').first();
-        await clickNative(view, name, phrase, 'double-click');
+        await clickNative(view, name, phrase);
         await poll(async () => (await view.evaluate(() => window.__commonQA.deliveries.length)) === 1, '插入回执');
         assert.equal(await view.evaluate(() => window.__commonQA.deliveries[0].mode), 'insert');
+        // 模拟的投递回执不核销原生凭据，等待上次点击的凭据过期后再验证下一次手势。
+        await delay(500);
+        await clickNative(view, name, phrase, 'double-click');
+        await poll(async () => (await view.evaluate(() => window.__commonQA.deliveries.length)) === 2, '发送回执');
+        assert.equal(await view.evaluate(() => window.__commonQA.deliveries[1].mode), 'send');
         const targetBefore = await invoke('get_target', {}, pages.pages().find(p => p.url().includes('#phrase-preview')));
         await clickNative(view, name, phrase, 'right-click'); await menuShown();
         assert.deepEqual(await invoke('get_target', {}, pages.pages().find(p => p.url().includes('#phrase-preview'))), targetBefore, '菜单不能改写原聊天目标');
-        assert.equal(await view.evaluate(() => window.__commonQA.deliveries.length), 1);
+        assert.equal(await view.evaluate(() => window.__commonQA.deliveries.length), 2);
         await native(['-Handle',String(handles.menu),'-Screenshot',path.join(evidence, 'menu-' + name + '.png')]);
         const w = windowOf(await inspect(), 'menu'); assert.equal(w.appWindow, false);
         assert.ok(w.frame.left >= w.work.left && w.frame.right <= w.work.right && w.frame.bottom <= w.work.bottom);

@@ -28,6 +28,7 @@ export function usePhraseDrag(options: {
   library: Library; root: string; scope: string; enabled: boolean; collapsed: Set<string>;
   container: RefObject<HTMLElement | null>; list: RefObject<HTMLDivElement | null>;
   refresh: () => Promise<void>; success: (message: string) => void; error: (message: string) => void;
+  onStart: () => void;
 }) {
   const [view, setView] = useState(emptyView);
   const [saving, setSaving] = useState(false);
@@ -48,7 +49,7 @@ export function usePhraseDrag(options: {
     if (view.previewRoot || sortingGroups) {
       previewScroll.current = view.scrollTop;
       list.scrollTop = 0;
-      if (sortingGroups) recalculateDrop.current?.();
+      recalculateDrop.current?.();
     } else if (previewScroll.current !== null) {
       list.scrollTop = previewScroll.current;
       previewScroll.current = null;
@@ -57,7 +58,7 @@ export function usePhraseDrag(options: {
 
   function select(next: typeof selection) { selectionRef.current = next; setSelection(next); }
   function clearSelection() { if (selectionRef.current.ids.length) select(emptySelection); }
-  function makeSource(kind: Kind, id: string, modifier?: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) {
+  function makeSource(kind: Kind, id: string, modifier?: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }, selectNow = true) {
     const { root, library, collapsed, scope } = latest.current;
     const { categories, phrases } = library;
     const origin = { kind, id, root, ids: [id], groupId: null, items: [] };
@@ -88,7 +89,7 @@ export function usePhraseDrag(options: {
     }
     const picked = new Set(ids);
     const items = visible.filter(p => picked.has(p.id));
-    select({ scope, ids: items.map(item => item.id), anchor });
+    if (selectNow) select({ scope, ids: items.map(item => item.id), anchor });
     return items.some(item => item.id === id) ? { ...origin, ids: items.map(item => item.id), original, groupId, items } : null;
   }
 
@@ -128,7 +129,7 @@ export function usePhraseDrag(options: {
     if ((event.target as Element).closest('.row-send')) {
       event.preventDefault();
     }
-    const source = makeSource(kind, id, event);
+    const source = makeSource(kind, id, event, event.ctrlKey || event.metaKey || event.shiftKey);
     if (!source) return;
     const point = { x: event.clientX, y: event.clientY };
     gesture.current = { pointerId: event.pointerId, origin: point, point, source, dragging: false };
@@ -188,7 +189,7 @@ export function usePhraseDrag(options: {
             if (gesture.current !== active) return;
             previewRoot = nextHover === active.source.root ? '' : nextHover;
             showDrop(active, drop);
-          }, 420);
+          }, 280);
         }
       }
       showDrop(active, drop);
@@ -198,38 +199,44 @@ export function usePhraseDrag(options: {
       const active = gesture.current;
       if (active?.dragging) update(active);
     };
-    const autoScroll = () => {
+    const renderDrag = () => {
       frame = 0;
       const active = gesture.current;
+      if (!active?.dragging) return;
+      update(active);
       const { list, container } = latest.current;
       const element = list.current;
-      if (!active?.dragging || active.source.kind === 'root' || !element) return;
+      if (active.source.kind === 'root' || !element) return;
       const { left, top, right, bottom } = element.getBoundingClientRect();
       const visibleBottom = Math.min(bottom, container.current?.querySelector('.main-floating-tools')?.getBoundingClientRect().top ?? bottom);
       const { x, y } = active.point;
       if (x < left || x >= right || y < top || y >= visibleBottom) return;
-      const delta = y < top + 28 ? -9 : y > visibleBottom - 28 ? 9 : 0;
-      if (!delta) return;
+      const edge = Math.min(34, (visibleBottom - top) / 2);
+      const depth = Math.max(0, edge - Math.min(y - top, visibleBottom - y));
+      if (!depth) return;
+      const delta = Math.max(1, Math.round(12 * (depth / edge) ** 2)) * (y - top < visibleBottom - y ? -1 : 1);
       const before = element.scrollTop;
       element.scrollTop += delta;
       if (before === element.scrollTop) return;
-      update(active);
-      frame = requestAnimationFrame(autoScroll);
+      frame = requestAnimationFrame(renderDrag);
     };
     const move = (event: globalThis.PointerEvent) => {
       const active = gesture.current;
       if (!active || active.pointerId !== event.pointerId) return;
       active.point = { x: event.clientX, y: event.clientY };
       if (!active.dragging) {
-        if (Math.hypot(active.point.x - active.origin.x, active.point.y - active.origin.y) < 5) return;
+        if (Math.hypot(active.point.x - active.origin.x, active.point.y - active.origin.y) < 4) return;
         active.dragging = true;
+        latest.current.onStart();
+        if (active.source.kind === 'phrase' && !selectionRef.current.ids.includes(active.source.id)) {
+          select({ scope: latest.current.scope, ids: active.source.ids, anchor: active.source.id });
+        }
         scrollTop = latest.current.list.current?.scrollTop || 0;
         // 分类预览与虚拟滚动会卸载原行，由稳定的主窗容器持有鼠标捕获。
         latest.current.container.current?.setPointerCapture?.(event.pointerId);
       }
       event.preventDefault();
-      update(active);
-      if (!frame) frame = requestAnimationFrame(autoScroll);
+      if (!frame) frame = requestAnimationFrame(renderDrag);
     };
     const up = (event: globalThis.PointerEvent) => {
       const active = gesture.current;
@@ -284,7 +291,7 @@ export function usePhraseDrag(options: {
   }
   return {
     press, key, mark, selected, clearSelection, saving, dragging: !!view.source, sortingGroups, previewRoot: view.previewRoot,
-    hint: view.drop?.place === 'move' ? `移到 ${destination(options.library, view.drop)}` : '',
+    draggingPhrases: view.source?.kind === 'phrase',
   };
 }
 
@@ -311,15 +318,19 @@ function findDrop(source: Source, hit: Element | null, point: Point, library: Li
   const group = hit.closest<HTMLElement>('[data-drag-group]');
   if (source.kind === 'root') return orderTarget(root, root?.dataset.dragRoot, true);
   if (source.kind === 'group') return orderTarget(group, group?.dataset.dragGroup);
-  const rootId = root?.dataset.dragRoot, groupId = group?.dataset.dragGroup;
+  const row = hit.closest<HTMLElement>('[data-drag-phrase]');
+  const ungrouped = hit.closest<HTMLElement>('[data-drop-ungrouped]')?.dataset.dropUngrouped;
+  // 跨组可落在标题或组内话术。同组的话术仍由行的前后半区决定排序。
+  const rootId = root?.dataset.dragRoot || ungrouped;
+  const groupId = hit.closest<HTMLElement>('[data-drop-group]')?.dataset.dropGroup || group?.dataset.dragGroup;
   if (rootId || groupId) {
     const category = library.categories.find(c => c.id === (groupId || rootId) && c.kind === 'phrase' && !c.readOnly);
     if (!category) return null;
     const targetRoot = category.parentId || category.id;
-    if (source.root === targetRoot && source.items.every(item => item.groupId === (groupId || null))) return null;
-    return { place: 'move', root: targetRoot, groupId: groupId || null };
+    if (source.root !== targetRoot || source.items.some(item => item.groupId !== (groupId || null))) {
+      return { place: 'move', root: targetRoot, groupId: groupId || null };
+    }
   }
   if (source.items.some(item => item.groupId !== source.groupId)) return null;
-  const row = hit.closest<HTMLElement>('[data-drag-phrase]');
   return orderTarget(row, row?.dataset.dragPhrase);
 }

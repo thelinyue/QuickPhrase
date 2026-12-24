@@ -1311,6 +1311,7 @@ impl TeamClient {
                 let Some(chunk) = chunk else { break };
                 let chunk = chunk.map_err(|_| "云文件下载中断。")?;
                 done += chunk.len() as u64;
+                crate::delivery_feedback::downloaded(done, file.size);
                 if done > file.size || done > LIMIT {
                     return Err("云文件大小不符。".into());
                 }

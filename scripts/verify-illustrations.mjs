@@ -227,7 +227,7 @@ try {
     assert.equal((await invoke('get_library')).phrases.length, 0);
   });
   await check('文件空态加载96像素插画，新增关联入口保持可用', async () => {
-    await click(page.locator('.content-tabs').getByRole('button', { name: '文件', exact: true })); await screenshot(page, 'files-empty');
+    await click(page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true })); await screenshot(page, 'files-empty');
     assert.ok((await page.locator('.empty-illustration').getAttribute('src')).endsWith('files-empty.png'));
     await click(page.getByRole('button', { name: '新增关联文件', exact: true })); const fileEditor = await view('file-editor', '.file-association-window');
     await click(fileEditor.getByRole('button', { name: '取消', exact: true })); assert.equal((await invoke('get_library')).files.length, 0);
@@ -261,12 +261,13 @@ try {
     }
     await patchSettings({ dockCommon: true }); await settings.locator('.dock-preview-common').waitFor(); await screenshot(settings, 'dock-bottom');
   });
-  await check('关于页保留72像素品牌图标，版本与数据目录入口保留', async () => {
+  await check('关于页保留品牌与版本，数据目录移入数据管理', async () => {
     await click(settings.getByRole('button', { name: '关于', exact: true })); await screenshot(settings, 'about');
-    assert.equal(await settings.locator('.about-brand img').evaluate(el => el.clientWidth), 72); await within(settings.getByRole('button', { name: '打开数据文件夹', exact: true }));
+    assert.equal(await settings.locator('.about-brand img').evaluate(el => el.clientWidth), 40);
+    await click(settings.getByRole('button', { name: '数据管理', exact: true })); await within(settings.getByRole('button', { name: '打开数据文件夹', exact: true }));
   });
-  await check('设置全部11栏目在七种主题与默认及最小尺寸可达，长路径与长账号不溢出', async () => {
-    const tabs = ['常用设置', '界面设置', '吸附设置', '账号', 'AI 连接', '导入数据', '导出数据', '快捷键', '缓存管理', '问题诊断', '关于'];
+  await check('设置全部10栏目在七种主题与默认及最小尺寸可达，长路径与长账号不溢出', async () => {
+    const tabs = ['常用设置', '界面设置', '吸附设置', '账号与团队', 'AI 连接', '导入数据', '导出数据', '快捷键', '数据管理', '关于'];
     await settings.evaluate(() => window.__illustrationQA.settingsFixture = true);
     for (const size of [{ width: 594, height: 620 }, { width: 480, height: 480 }]) {
       await settings.setViewportSize(size);
@@ -310,25 +311,7 @@ try {
               }));
             }), '面板选项应按两列对齐，保留15px复选框、6px文字间距和16px选项间距');
           }
-          if (tab === '问题诊断') {
-            assert.ok(await settings.locator('.diagnostics-settings').evaluate(el => {
-              const heading = el.querySelector('h2').getBoundingClientRect(), intro = el.querySelector('.settings-hint').getBoundingClientRect();
-              const legend = el.querySelector('legend').getBoundingClientRect(), labels = [...el.querySelectorAll('.diagnostics-options label')].map(label => label.getBoundingClientRect());
-              const available = el.querySelector('.diagnostics-option-grid').getBoundingClientRect();
-              const header = el.querySelector('.diagnostics-heading').getBoundingClientRect();
-              const introFits = heading.width + 12 + intro.width <= header.width + .5;
-              const introPlaced = introFits ? Math.abs((heading.top + heading.bottom - intro.top - intro.bottom) / 2) < 1 && intro.left - heading.right >= 11.5 : intro.top - heading.bottom >= 7.5;
-              return introPlaced && legend.top - header.bottom >= 11.5 && labels[0].top - legend.bottom >= 7.5
-                && labels.every(b => b.top >= legend.bottom + 7.5)
-                && labels.every((b, index) => !index || b.top === labels[index - 1].top || labels[index - 1].right + 16 + b.width > available.right);
-            }), '诊断提示和标题空间足够时同行，提示与选项均只在宽度不足时换行');
-            if (theme === 'default') {
-              const option = settings.getByRole('checkbox', { name: '窗口与显示' }), before = await option.isChecked();
-              await option.focus(); await option.press('Space'); assert.equal(await option.isChecked(), !before);
-              await option.press('Space'); assert.equal(await option.isChecked(), before);
-            }
-          }
-          if (tab === '导入数据' || tab === '账号') {
+          if (tab === '导入数据' || tab === '账号与团队') {
             const toggle = settings.getByRole('button', { name: tab === '导入数据' ? '导入选项' : '同步详情', exact: true });
             assert.ok(await toggle.evaluate(el => {
               const bounds = el.getBoundingClientRect();
@@ -339,7 +322,7 @@ try {
               assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
               const after = await toggle.boundingBox(); assert.ok(Math.abs(before.y - after.y) < 2, '展开正文不应把入口挤到下一行');
               assert.ok(await settings.locator('.settings-content').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-              if (tab === '账号') {
+              if (tab === '账号与团队') {
                 const panel = settings.getByRole('region', { name: '同步详情' });
                 assert.ok(await panel.evaluate(el => { const b = el.getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight; }));
                 await toggle.press('Escape'); assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
@@ -383,13 +366,13 @@ try {
     await screenshot(recycle, 'recycle-read-error'); await recycle.evaluate(() => window.__illustrationQA.readMode = ''); await patchSettings({}); await recycle.locator('.recycle-empty-illustrated').waitFor(); await dismiss(recycle);
   });
   await check('七种主题下六处界面没有横向溢出，较小窗口内新增按钮可达', async () => {
-    await click(page.locator('.content-tabs').getByRole('button', { name: '话术', exact: true })); await click(page.getByRole('button', { name: '新增话术', exact: true }));
+    await click(page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true })); await click(page.getByRole('button', { name: '新增话术', exact: true }));
     const themedEditor = await view('editor', '.editor-window'); await click(themedEditor.getByRole('button', { name: '自定义快捷键', exact: true })); await click(themedEditor.getByRole('button', { name: '自定义快捷键使用说明', exact: true }));
     for (const theme of ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange']) {
       await patchSettings({ theme }); await settings.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
       for (const target of [page, recycle, themedEditor]) await target.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
-      await click(page.locator('.content-tabs').getByRole('button', { name: '话术', exact: true })); await screenshot(page, 'theme-' + theme + '-phrase');
-      await click(page.locator('.content-tabs').getByRole('button', { name: '文件', exact: true })); await screenshot(page, 'theme-' + theme + '-files');
+      await click(page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true })); await screenshot(page, 'theme-' + theme + '-phrase');
+      await click(page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true })); await screenshot(page, 'theme-' + theme + '-files');
       await click(settings.getByRole('button', { name: '吸附设置', exact: true })); await screenshot(settings, 'theme-' + theme + '-dock');
       await click(settings.getByRole('button', { name: '关于', exact: true })); await screenshot(settings, 'theme-' + theme + '-about');
       await screenshot(recycle, 'theme-' + theme + '-recycle'); await screenshot(themedEditor, 'theme-' + theme + '-shortcut');
@@ -398,9 +381,9 @@ try {
     }
     await click(themedEditor.locator('dialog').getByRole('button', { name: '取消', exact: true })); await click(themedEditor.getByRole('button', { name: '取消', exact: true }));
     await patchSettings({ theme: 'default' }); await page.setViewportSize({ width: 300, height: 400 }); await within(page.getByRole('button', { name: '新增关联文件', exact: true })); await screenshot(page, 'files-small');
-    await click(page.locator('.content-tabs').getByRole('button', { name: '话术', exact: true })); await within(page.getByRole('button', { name: '新增话术', exact: true })); await screenshot(page, 'phrase-small');
+    await click(page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true })); await within(page.getByRole('button', { name: '新增话术', exact: true })); await screenshot(page, 'phrase-small');
     await click(settings.getByRole('button', { name: '吸附设置', exact: true })); await settings.setViewportSize({ width: 480, height: 480 }); await within(settings.getByLabel('聊天窗口左侧', { exact: true })); await settings.locator('.dock-preview').scrollIntoViewIfNeeded(); await within(settings.locator('.dock-preview')); await screenshot(settings, 'dock-small');
-    await click(settings.getByRole('button', { name: '关于', exact: true })); await within(settings.getByRole('button', { name: '打开数据文件夹', exact: true })); await screenshot(settings, 'about-small');
+    await click(settings.getByRole('button', { name: '数据管理', exact: true })); await within(settings.getByRole('button', { name: '打开数据文件夹', exact: true })); await screenshot(settings, 'data-management-small');
     await recycle.setViewportSize({ width: 640, height: 400 }); await within(recycle.locator('.empty-illustration')); await screenshot(recycle, 'recycle-small');
   });
   await check('话术、文件与回收站有内容时隐藏插画；普通搜索无结果保持文字提示', async () => {
@@ -410,12 +393,12 @@ try {
     await page.getByRole('textbox', { name: '搜索话术、文件', exact: true }).fill('不存在的话术'); await page.getByText('没有找到匹配的内容', { exact: true }).waitFor(); assert.equal(await page.locator('.search-panel img').count(), 0); await click(page.getByRole('button', { name: '清空搜索', exact: true }));
     // 清空文字仍会显示搜索历史；明确退出搜索后再检查列表悬停，不能穿透遮罩。
     await page.getByRole('textbox', { name: '搜索话术、文件', exact: true }).press('Escape'); await page.locator('.search-backdrop').waitFor({ state: 'detached' });
-    const source = path.join(evidence, '文件关联验证.txt'); await fs.writeFile(source, '隔离验收文件'); await invoke('add_files', { paths: [source], categoryId: fileRoot }); await click(page.locator('.content-tabs').getByRole('button', { name: '文件', exact: true })); await page.locator('.file-row').waitFor(); assert.equal(await page.locator('.content-list .empty-illustration').count(), 0);
+    const source = path.join(evidence, '文件关联验证.txt'); await fs.writeFile(source, '隔离验收文件'); await invoke('add_files', { paths: [source], categoryId: fileRoot }); await click(page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true })); await page.locator('.file-row').waitFor(); assert.equal(await page.locator('.content-list .empty-illustration').count(), 0);
     await invoke('delete_item', { id, kind: 'phrase', recycle: true }); await recycle.locator('.recycle-list [role="option"]').waitFor(); assert.equal(await recycle.locator('.empty-illustration').count(), 0);
     for (const target of views) if (!target.isClosed()) assert.equal(await invoke('plugin:window|is_visible', {}, target), false);
   });
   const styles = (target, selector) => target.locator(selector).first().evaluate(el => { const s = getComputedStyle(el); return { color: s.color, background: s.backgroundColor, shadow: s.boxShadow, radius: s.borderRadius }; });
-  await page.setViewportSize({ width: 330, height: 720 }); await click(page.locator('.content-tabs').getByRole('button', { name: '话术', exact: true }));
+  await page.setViewportSize({ width: 330, height: 720 }); await click(page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true }));
   const title = '雾蓝灰主题验证';
   const id = await invoke('save_phrase', { phrase: { id: '', rootId: phraseRoot, groupId: null, title, color: '#ff5100', background: '', shortcut: 'Ctrl+1', position: 0, segments: [{ blocks: [{ kind: 'text', text: '默认与自定义颜色保持独立' }] }] }, afterId: null });
   await page.getByText(title, { exact: true }).waitFor();
@@ -426,35 +409,36 @@ try {
   const showPreview = (theme, titleColor, fontSize = 14) => invoke('plugin:event|emit', { event: 'phrase-preview', payload: { phrase: item, fontSize, titleColor, theme, maxHeight: 180 } });
   await invoke('plugin:event|emit', { event: 'shortcut-candidates', payload: { sessionId: 'illustration-display-only', layoutKey: 'style-layout', maxWidth: 370, maxHeight: 800, shortcut: 'Ctrl+1', phrases: [item], selectedIndex: 0, target: { hwnd: 0, focus: 0, pid: 0 } } });
   await candidates.locator('[data-candidate]').waitFor();
-  await check('七种主题的实色上下栏、深色话术标题与快捷键跨窗同步', async () => {
-    const colors = { default: ['rgb(75, 100, 121)', 'rgb(223, 232, 240)'], green: ['rgb(62, 114, 86)', 'rgb(233, 242, 236)'], blue: ['rgb(48, 105, 126)', 'rgb(232, 240, 244)'], black: ['rgb(69, 81, 91)', 'rgb(237, 240, 242)'], pink: ['rgb(150, 86, 114)', 'rgb(245, 237, 241)'], lavender: ['rgb(104, 98, 148)', 'rgb(240, 238, 246)'], orange: ['rgb(155, 95, 48)', 'rgb(247, 240, 234)'] };
+  await check('七种主题的主题标题栏和浅色底栏、深色话术标题与快捷键跨窗同步', async () => {
+    const colors = { default: ['rgb(73, 101, 125)', 'rgb(224, 237, 248)'], green: ['rgb(62, 114, 86)', 'rgb(233, 242, 236)'], blue: ['rgb(48, 105, 126)', 'rgb(232, 240, 244)'], black: ['rgb(69, 81, 91)', 'rgb(237, 240, 242)'], pink: ['rgb(150, 86, 114)', 'rgb(245, 237, 241)'], lavender: ['rgb(104, 98, 148)', 'rgb(240, 238, 246)'], orange: ['rgb(155, 95, 48)', 'rgb(247, 240, 234)'] };
     for (const [theme, [accent, selected]] of Object.entries(colors)) {
       await patchSettings({ theme, titleColor: '#ff5100' });
       for (const target of [page, settings, recycle, candidates]) await target.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
       await showPreview(theme, '#ff5100'); await preview.locator('.phrase-preview-content').waitFor();
       await preview.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
       assert.equal((await styles(page, '.main-titlebar')).background, accent);
-      assert.equal((await styles(page, '.main-footer')).background, accent);
-      assert.equal((await styles(page, '.main-footer button')).color, 'rgb(255, 255, 255)');
-      assert.equal((await styles(page, '.category-tabs .active')).background, 'rgb(166, 77, 32)');
-      assert.equal((await styles(page, '.content-tabs .active')).color, accent);
+      const panel = (await styles(page, '.group-heading')).background;
+      assert.equal((await styles(page, '.main-footer')).background, panel);
+      assert.equal((await styles(page, '.main-footer button')).color, 'rgb(83, 103, 121)');
+      assert.equal((await styles(page, '.category-tabs .active')).background, selected);
+      assert.equal((await styles(page, '.main-scope-tabs .active')).color, 'rgb(255, 255, 255)');
       assert.equal(await row.evaluate(el => el.getBoundingClientRect().height), 32);
       const text = await page.evaluate(() => { const probe = document.createElement('span'); probe.style.color = 'var(--phrase-title-color)'; document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; });
       assert.equal((await styles(page, `[data-row="${id}"] .row-title`)).color, text);
       assert.equal((await styles(preview, 'header strong')).color, text);
       assert.equal((await styles(candidates, '.candidate-label')).color, text);
-      assert.equal((await styles(page, '.row-shortcut')).background, theme === 'default' ? 'rgb(82, 109, 131)' : accent);
-      assert.equal((await styles(page, '.row-shortcut')).color, 'rgb(255, 255, 255)');
-      assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--theme-hover').trim()), theme === 'default' ? '#f0f3f6' : '#f0f3f2');
-      assert.equal(text, 'rgb(166, 66, 27)');
+      assert.equal((await styles(page, '.row-copy > .row-shortcut')).background, panel);
+      assert.equal((await styles(page, '.row-copy > .row-shortcut')).color, 'rgb(83, 103, 121)');
+      assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--theme-hover').trim()), theme === 'default' ? '#eef4f8' : '#f0f3f2');
+      assert.equal(text, 'rgb(33, 55, 74)');
       await screenshot(page, 'theme-chrome-' + theme);
       assert.equal((await styles(candidates, '[aria-selected="true"]')).background, selected);
     }
     await patchSettings({ theme: 'default' }); await page.waitForFunction(() => document.documentElement.dataset.theme === 'default');
     await showPreview('default', '#ff5100');
-    assert.equal((await styles(page, `[data-row="${id}"]`)).background, 'rgb(223, 232, 240)');
-    assert.ok((await styles(page, `[data-row="${id}"]`)).shadow.includes('2px'));
-    assert.equal((await styles(page, '.category-tabs .active')).radius, '8px');
+    assert.equal((await styles(page, `[data-row="${id}"]`)).background, 'rgb(224, 237, 248)');
+    assert.equal((await styles(page, `[data-row="${id}"]`)).shadow, 'none');
+    assert.equal((await styles(page, '.category-tabs .active')).radius, '6px');
     assert.equal((await invoke('get_library')).phrases.find(p => p.id === id).color, '#ff5100');
   });
   await check('全局自定义色覆盖默认标记，单条话术颜色优先，恢复默认不改记录', async () => {
@@ -481,14 +465,14 @@ try {
     }
     await patchSettings({ fontSize: 14 });
   });
-  await check('本地文件悬停覆盖选中色，移出恢复且标题与发送列不跳动', async () => {
-    await click(page.locator('.content-tabs').getByRole('button', { name: '文件', exact: true }));
+  await check('本地文件悬停保持选中色，移出恢复且标题与发送列不跳动', async () => {
+    await click(page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true }));
     const file = page.locator('.file-row').first(); await click(file); await page.mouse.move(315, 12);
-    assert.equal((await styles(page, '.file-row')).background, 'rgb(223, 232, 240)');
+    assert.equal((await styles(page, '.file-row')).background, 'rgb(224, 237, 248)');
     const before = await file.locator('.row-title').boundingBox(); await file.hover();
-    assert.equal((await styles(page, '.file-row')).background, 'rgb(240, 243, 246)'); assert.deepEqual(await file.locator('.row-title').boundingBox(), before);
-    await page.mouse.move(315, 12); assert.equal((await styles(page, '.file-row')).background, 'rgb(223, 232, 240)');
-    await click(page.locator('.content-tabs').getByRole('button', { name: '话术', exact: true }));
+    assert.equal((await styles(page, '.file-row')).background, 'rgb(224, 237, 248)'); assert.deepEqual(await file.locator('.row-title').boundingBox(), before);
+    await page.mouse.move(315, 12); assert.equal((await styles(page, '.file-row')).background, 'rgb(224, 237, 248)');
+    await click(page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true }));
   });
   await check('满列表、长标题与多分类在标准及最小视口保持单行，滚动后操作可达', async () => {
     for (const name of ['售前咨询', '订单服务', '名称较长的售后支持分类']) await invoke('save_category', { category: { id: '', name, kind: 'phrase', parentId: null, position: 0, background: '' } });
@@ -516,13 +500,13 @@ try {
       const geometry = await page.evaluate(() => {
         const list = document.querySelector('.content-list'), group = list.querySelector('.group-heading'), row = list.querySelector('[data-row]');
         const rect = el => el.getBoundingClientRect(), toggle = group.querySelector('.group-toggle');
-        const range = document.createRange(); range.selectNodeContents(toggle.lastChild);
-        return { listX: rect(list).x, groupX: rect(group).x, groupWidth: rect(group).width, listWidth: list.clientWidth, iconX: rect(row.querySelector('.row-icon')).x - rect(row).x, nameX: range.getBoundingClientRect().x - rect(group).x, sendWidth: rect(row.querySelector('.row-send')).width, groupColor: getComputedStyle(group).backgroundColor, selection: getComputedStyle(document.documentElement).getPropertyValue('--theme-selection').trim() };
+        const range = document.createRange(); range.selectNodeContents(toggle.querySelector('.group-name'));
+        return { listX: rect(list).x, groupX: rect(group).x, groupWidth: rect(group).width, listWidth: list.clientWidth, copyX: rect(row.querySelector('.row-copy')).x - rect(row).x, nameX: range.getBoundingClientRect().x - rect(group).x, sendWidth: rect(row.querySelector('.row-send')).width, groupColor: getComputedStyle(group).backgroundColor, selection: getComputedStyle(document.documentElement).getPropertyValue('--theme-selection').trim() };
       });
       assert.equal(geometry.listX, geometry.groupX); assert.equal(geometry.groupWidth, geometry.listWidth);
-      assert.equal(geometry.iconX, 26); assert.equal(geometry.nameX, 26); assert.equal(geometry.sendWidth, 24);
+      assert.equal(geometry.copyX, 28); assert.equal(geometry.nameX, 30); assert.equal(geometry.sendWidth, 24);
       assert.notEqual(geometry.groupColor, 'rgba(0, 0, 0, 0)');
-      const expectedGroup = theme === 'default' ? 'rgb(237, 241, 245)' : (await styles(page, '[data-row][aria-selected="true"]')).background;
+      const expectedGroup = (await styles(page, '.main-footer')).background;
       assert.equal(geometry.groupColor, expectedGroup);
       const ratios = await page.evaluate(() => {
         const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
@@ -603,22 +587,22 @@ try {
     await screenshot(dock, 'dock-aligned-single-row');
     await patchSettings({ dockCommonRows: 0, dockSearch: false });
   });
-  await check('一至三位序号跟随10、14、18号文字，标准与最小视口保持基线及图标居中', async () => {
+  await check('一至三位序号在10、14、18号文字和最小视口保持居中', async () => {
     const total = await page.locator('.content-list [data-row]').count();
     for (let i = total; i < 100; i++) await invoke('save_phrase', { phrase: { ...item, id: '', title: '序号与长标题显示验证' + (i + 1), segments: [{ blocks: [{ kind: 'text', text: '用于验证大字号和三位序号的单行布局。' }] }] }, afterId: null });
     await page.waitForFunction(() => document.querySelectorAll('.content-list [data-row]').length === 100);
     for (const [width, height] of [[330, 720], [300, 400]]) for (const fontSize of [10, 14, 18]) {
       await page.setViewportSize({ width, height }); await patchSettings({ fontSize, showNumbers: true });
-      await page.waitForFunction(size => getComputedStyle(document.querySelector('.row-index')).fontSize === size + 'px', fontSize);
+      await page.waitForFunction(size => getComputedStyle(document.querySelector('.content-list')).fontSize === size + 'px', fontSize);
       for (const index of [0, 9, 99]) {
         const target = page.locator('.content-list [data-row]').nth(index); await within(target);
         const dimensions = await target.evaluate(el => {
-          const number = el.querySelector('.row-index'), title = el.querySelector('.row-title'), icon = el.querySelector('.row-icon');
+          const number = el.querySelector('.row-index'), slot = el.querySelector('.row-slot');
           const rect = node => node.getBoundingClientRect(), center = node => rect(node).y + rect(node).height / 2;
-          return { text: number.textContent.trim(), font: getComputedStyle(number).fontSize, titleFont: getComputedStyle(title).fontSize, numberY: rect(number).y, titleY: rect(title).y, centerOffset: Math.abs(center(number) - center(icon)), iconHeight: rect(icon).height, rowHeight: rect(el).height, clipped: number.scrollWidth > number.clientWidth, sendWidth: rect(el.querySelector('.row-send')).width };
+          return { text: number.textContent.trim(), font: getComputedStyle(number).fontSize, centerOffset: Math.abs(center(number) - center(slot)), slotHeight: rect(slot).height, rowHeight: rect(el).height, clipped: number.scrollWidth > number.clientWidth, sendWidth: rect(el.querySelector('.row-send')).width };
         });
-        assert.equal(dimensions.text, (index + 1) + '.'); assert.equal(dimensions.font, dimensions.titleFont); assert.equal(dimensions.numberY, dimensions.titleY);
-        assert.equal(dimensions.centerOffset, 0); assert.equal(dimensions.iconHeight, 18); assert.equal(dimensions.rowHeight, 32); assert.equal(dimensions.sendWidth, 24); assert.equal(dimensions.clipped, false);
+        assert.equal(dimensions.text, String(index + 1)); assert.equal(dimensions.font, index === 99 ? '11px' : '12px');
+        assert.equal(dimensions.centerOffset, 0); assert.equal(dimensions.slotHeight, 32); assert.equal(dimensions.rowHeight, 32); assert.equal(dimensions.sendWidth, 24); assert.equal(dimensions.clipped, false);
       }
       assert.ok(await page.locator('.content-list').evaluate(el => el.scrollWidth <= el.clientWidth));
       await screenshot(page, 'number-100-' + width + '-' + fontSize);
@@ -635,7 +619,7 @@ try {
       await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
       for (const [width, height] of [[330, 720], [300, 400]]) for (const showCommon of [true, false]) {
         await page.setViewportSize({ width, height }); await patchSettings({ showCommon, showSearch: true }); await search.waitFor();
-        await page.waitForFunction(value => !!document.querySelector('.main-floating-tools > .common-phrases') === value, showCommon);
+        await page.waitForFunction(value => !!document.querySelector('.main-floating-tools .common-phrases') === value, showCommon);
         await page.waitForFunction(() => Number.parseFloat(document.querySelector('.list-area').style.getPropertyValue('--floating-tools-height')) === document.querySelector('.main-floating-tools').offsetHeight);
         const geometry = await page.evaluate(() => {
           const list = document.querySelector('.list-area'), bar = document.querySelector('#search-bar'), tools = document.querySelector('.main-floating-tools');
@@ -645,7 +629,7 @@ try {
         assert.equal(geometry.position, 'absolute'); assert.equal(geometry.left, 8); assert.equal(geometry.right, 8); assert.equal(geometry.bottom, 8); assert.equal(geometry.barHeight, 36);
         assert.equal(geometry.blur, 'blur(8px)'); assert.equal(geometry.inputBackground, 'rgba(0, 0, 0, 0)');
         if (showCommon) {
-          assert.ok(await page.locator('.main-floating-tools > .common-phrases').evaluate(el => {
+          assert.ok(await page.locator('.main-floating-tools .common-phrases').evaluate(el => {
             const bar = document.querySelector('#search-bar'), a = el.getBoundingClientRect(), b = bar.getBoundingClientRect();
             return b.top - a.bottom === 6 && a.left === b.left && a.right === b.right && getComputedStyle(el).backgroundColor === getComputedStyle(bar).backgroundColor && getComputedStyle(el).backdropFilter === 'blur(8px)';
           }));
@@ -664,7 +648,7 @@ try {
         await search.focus(); await page.locator('.main-search-history').waitFor();
         await page.locator('.main-search-history').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
         assert.ok(await page.locator('.main-search-history').evaluate(el => {
-          const history = el.getBoundingClientRect(), search = document.querySelector('#search-bar').getBoundingClientRect(), common = document.querySelector('.main-floating-tools > .common-phrases')?.getBoundingClientRect();
+          const history = el.getBoundingClientRect(), search = document.querySelector('#search-bar').getBoundingClientRect(), common = document.querySelector('.main-floating-tools .common-phrases')?.getBoundingClientRect();
           return search.top - history.bottom === 6 && (!common || history.top - common.bottom === 6);
         }));
         assert.ok(await page.locator('.main-search-history .search-history-items').evaluate(el => el.scrollWidth <= el.clientWidth));
@@ -689,11 +673,11 @@ try {
     assert.equal(await page.locator('.main-search-history').evaluate(el => getComputedStyle(el).animationName), 'none');
     await search.press('Escape'); await page.emulateMedia({ reducedMotion: 'no-preference' });
     await patchSettings({ theme: 'default', showCommon: true });
-    await click(page.locator('.content-tabs').getByRole('button', { name: '文件', exact: true }));
+    await click(page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true }));
     await page.getByRole('listbox', { name: '文件列表', exact: true }).waitFor();
     assert.ok(await search.evaluate(el => el.closest('.list-area') !== null));
     await screenshot(page, 'floating-search-files-minimum');
-    await click(page.locator('.content-tabs').getByRole('button', { name: '话术', exact: true }));
+    await click(page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true }));
     await page.setViewportSize({ width: 330, height: 720 });
   });
   await check('候选1、10和12条快照的32像素行、表头与底栏不裁切，超出10条独立滚动', async () => {
@@ -723,23 +707,24 @@ try {
     await invoke('plugin:event|emit', { event: 'shortcut-candidates', payload: { sessionId: 'illustration-display-only', layoutKey: 'style-layout', maxWidth: 370, maxHeight: 800, shortcut: 'Ctrl+1', phrases: [item], selectedIndex: 0, target: { hwnd: 0, focus: 0, pid: 0 } } });
     await candidates.waitForFunction(() => document.querySelectorAll('[data-candidate]').length === 1);
   });
-  await check('类目排序四个控件文字居中，窄窗口保持完整可达', async () => {
+  await check('三个入口排序控件文字居中，窄窗口保持完整可达', async () => {
     await click(settings.getByRole('button', { name: '界面设置', exact: true }));
     for (const width of [594, 480]) {
       await settings.setViewportSize({ width, height: 520 });
-      const controls = settings.locator('.setting-tab-order select'); assert.equal(await controls.count(), 4);
+      const controls = settings.locator('.setting-tab-order select'); assert.equal(await controls.count(), 3);
       for (const control of await controls.all()) {
         await within(control);
         assert.deepEqual(await control.evaluate(el => ({ align: getComputedStyle(el).textAlign, last: getComputedStyle(el).textAlignLast, height: el.getBoundingClientRect().height })), { align: 'center', last: 'center', height: 32 });
       }
       await screenshot(settings, 'category-order-centered-' + width);
     }
-    const before = (await invoke('get_library')).settings.filesFirst;
-    const first = settings.getByRole('combobox', { name: '类目第1位', exact: true });
-    await first.selectOption(before ? '话术' : '文件');
-    await settings.waitForFunction(value => document.querySelector('[aria-label="类目第1位"]').value === value, before ? '话术' : '文件');
-    assert.equal((await invoke('get_library')).settings.filesFirst, !before);
-    await patchSettings({ filesFirst: before });
+    const { settings: before } = await invoke('get_library');
+    const first = settings.getByRole('combobox', { name: '内容入口第1位', exact: true });
+    const value = await first.inputValue() === 'file' ? 'personal' : 'file';
+    await first.selectOption(value);
+    await page.waitForFunction(tab => document.querySelector('.main-scope-tabs').firstElementChild.dataset.mainTab === tab, value);
+    assert.equal((await invoke('get_library')).settings.mainTabOrder[0], value);
+    await invoke('save_settings', { settings: before });
   });
   await check('永久删除确认与候选读取错误使用红色，悬停仍保持危险操作配色', async () => {
     await click(recycle.locator('.recycle-list [role="option"]').first()); await recycle.getByRole('button', { name: '永久删除该记录', exact: true }).waitFor();
@@ -757,7 +742,7 @@ try {
   await check('主题默认正文、标题、提示与七种主题实心按钮白字对比度达到4.5比1', async () => {
     const palette = await page.evaluate(() => { const probe = document.createElement('span'); document.body.append(probe); const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1; const ctx = canvas.getContext('2d'); const palette = Object.fromEntries(['surface', 'panel', 'text', 'muted', 'title', 'accent', 'selection', 'hover'].map(key => { probe.style.color = 'var(--theme-' + key + ')'; ctx.fillStyle = getComputedStyle(probe).color; ctx.fillRect(0, 0, 1, 1); return [key, '#' + [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3).map(v => v.toString(16).padStart(2, '0')).join('')]; })); probe.remove(); return palette; });
     const luminance = hex => { const digits = hex.slice(1); const normalized = digits.length === 3 ? [...digits].map(c => c + c).join('') : digits; const values = [0, 2, 4].map(i => parseInt(normalized.slice(i, i + 2), 16) / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return values[0] * .2126 + values[1] * .7152 + values[2] * .0722; };
-    for (const [foreground, background] of [[palette.text, palette.surface], [palette.muted, palette.panel], [palette.muted, palette.selection], [palette.title, palette.hover], [palette.title, palette.selection], ...['#4b6479', '#3e7256', '#30697e', '#45515b', '#965672', '#686294', '#9b5f30'].map(color => ['#ffffff', color])]) {
+    for (const [foreground, background] of [[palette.text, palette.surface], [palette.muted, palette.panel], [palette.muted, palette.selection], [palette.title, palette.hover], [palette.title, palette.selection], ...['#49657d', '#3e7256', '#30697e', '#45515b', '#965672', '#686294', '#9b5f30'].map(color => ['#ffffff', color])]) {
       const [light, dark] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
       assert.ok((light + .05) / (dark + .05) >= 4.5, `${foreground} / ${background} 对比度不足`);
     }
@@ -863,10 +848,10 @@ try {
     for (const theme of ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange']) {
       await patchSettings({ theme }); await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
       const accent = (await styles(page, '.main-titlebar')).background;
-      await click(page.locator('.content-tabs').getByRole('button', { name: '话术', exact: true }));
-      assert.notEqual((await styles(page, '.scope-bar')).background, 'rgb(255, 255, 255)');
-      assert.equal((await styles(page, '.scope-name.active')).background, accent);
-      assert.equal((await styles(page, '.scope-name.active')).color, 'rgb(255, 255, 255)');
+      await click(page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true }));
+      assert.equal((await styles(page, '.scope-bar')).background, 'rgb(255, 255, 255)');
+      assert.equal((await styles(page, '.scope-name.active')).background, (await styles(page, '.category-tabs .active')).background);
+      assert.equal((await styles(page, '.scope-name.active')).color, accent);
       for (const [route, target] of windows) {
         await target.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
         assert.equal((await styles(target, '.standard-titlebar')).background, accent, route);
@@ -906,7 +891,7 @@ try {
   await check('整库删除核对分类范围，按一级分类回收，空分类可恢复且永久删除后界面归空', async () => {
     const root = await invoke('save_category', { category: { id: '', name: '空一级分类验证', kind: 'phrase', parentId: null, position: 0, background: '' } });
     await invoke('save_category', { category: { id: '', name: '空二级分组验证', kind: 'phrase', parentId: root, position: 0, background: '' } });
-    await click(settings.getByRole('button', { name: '缓存管理', exact: true }));
+    await click(settings.getByRole('button', { name: '数据管理', exact: true }));
     const remove = settings.getByRole('button', { name: '删除个人话术', exact: true });
     const submit = async () => { await settings.locator('dialog form').evaluate(el => el.requestSubmit()); };
     await click(remove); await click(settings.getByRole('button', { name: '取消', exact: true }));

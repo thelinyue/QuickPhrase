@@ -41,7 +41,7 @@ const chord = () => native(['-Action','key','-Keys','81,87']);
 const focusHost = async () => { for(let i=0;i<3;i++){await native(['-Action','focus','-Handle',String(hostInfo.hwnd)]);await control('focus');await delay(300);if((await native(['-Handle',String(hostInfo.hwnd)])).foreground===hostInfo.hwnd)return;}throw Error('隔离宿主未取得稳定输入焦点。'); };
 // 点击活动页签取得前台权限，避免固定坐标误打开共享话术菜单或命中拖动区域。
 const focusMain = async () => {
-  const tab=await page.locator('.content-tabs button.active').boundingBox();
+  const tab=await page.locator('.main-scope-tabs button.active').boundingBox();
   await native(['-Action','focus','-Handle',String(main),'-X',String(Math.round(tab.x+tab.width/2)),'-Y',String(Math.round(tab.y+tab.height/2))]);
 };
 const prepare = async (draft='已有草稿：') => {
@@ -89,7 +89,7 @@ try {
   if(!browser)throw Error('无法连接隔离客户端。');context=browser.contexts()[0];context.setDefaultTimeout(6000);page=context.pages().find(p=>!new URL(p.url()).hash);
   await page.locator('.main-window').waitFor();assert.equal((await invoke('get_library')).dataDir,path.join(root,'data'));
   const clientVersion=await invoke('plugin:app|version');assert.equal(clientVersion,JSON.parse(await fs.readFile(path.join(repo,'package.json'),'utf8')).version);
-  await poll(async()=>{try{await settings({dock:false,searchHotkey:'8',quickSearchHotkey:'',windowHotkey:'9',commonHotkey:'0',sequenceHotkeys:false,globalPhraseHotkeys:true,showCommon:true});return true;}catch(error){if(String(error).includes('服务尚未启动'))return false;throw error;}},'Windows监听服务');await showMain();
+  await poll(async()=>{try{await settings({draftPolicy:'append',dock:false,searchHotkey:'8',quickSearchHotkey:'',windowHotkey:'9',commonHotkey:'0',sequenceHotkeys:false,globalPhraseHotkeys:true,showCommon:true});return true;}catch(error){if(String(error).includes('服务尚未启动'))return false;throw error;}},'Windows监听服务');await showMain();
   main=(await native(['-ProcessId',String(app.pid),'-Title','闪语'])).handle;
   assert.ok(!context.pages().some(p=>p.url().includes('#shortcut-candidates')));
   const observeKeys = window => window.evaluate(()=>{
@@ -234,19 +234,24 @@ try {
       await poll(async()=>await quick.getByRole('option').count()===14,'真实内容更新刷新');
       await delay(150);
       const refreshed=await quick.evaluate(()=>({height:innerHeight,selected:document.querySelector('[data-quick-search-results] [aria-selected="true"]').getAttribute('data-row'),scroll:document.querySelector('.quick-search-results').scrollTop,searches:window.__stability.searches,resizes:window.__stability.resizes,loading:window.__stability.loading}));
-      assert.equal(refreshed.selected,before.selected);assert.equal(refreshed.height,before.height);assert.equal(refreshed.scroll,before.scroll);
-      assert.equal(refreshed.searches,1);assert.equal(refreshed.resizes,0);assert.equal(refreshed.loading,0);
+      assert.equal(refreshed.selected,before.selected);assert.equal(refreshed.scroll,before.scroll);
+      // 后台新增一行会改变自然高度，达到 420 DIP 或输入区上方空间上限后停止增高。
+      const rowHeight = await quick.getByRole('option').first().evaluate(el => el.getBoundingClientRect().height);
+      assert.ok(refreshed.height >= before.height && refreshed.height <= Math.min(420, before.height + Math.ceil(rowHeight)));
+      assert.equal(refreshed.searches,1);assert.equal(refreshed.loading,0);
       receipts.push({name:'后台30次状态通知及真实话术更新',before,repeated,refreshed});
       await quick.screenshot({path:path.join(evidence,'quick-search-stable-refresh.png')});
       await quick.evaluate(()=>{window.__sizeChanges=[];window.addEventListener('resize',()=>window.__sizeChanges.push({width:innerWidth,height:innerHeight}));});
       for(const query of ['正','正文','正文单候选','不存在的关键词','正文1','正文']) {
         await input.fill(query);
         await poll(async()=>await quick.getByRole('listbox',{name:'搜索结果'}).getAttribute('aria-busy')==='false','改词完成');
-        assert.equal(await quick.evaluate(()=>innerHeight),before.height,'改词、等待和无结果保持展开高度');
+        if (query === '不存在的关键词') {
+          await poll(() => quick.evaluate(() => innerHeight >= 80 && innerHeight <= 88 && document.querySelector('.quick-search-footer').hidden), '无结果只保留输入框和提示');
+        }
       }
       const sizes=await quick.evaluate(()=>({resizes:window.__stability.resizes,changes:window.__sizeChanges,height:innerHeight}));
-      assert.equal(sizes.resizes,0);assert.deepEqual(sizes.changes,[]);
-      receipts.push({name:'连续改词和无结果不调整窗口',...sizes});
+      assert.ok(sizes.resizes > 0 && sizes.changes.length > 0);
+      receipts.push({name:'连续改词和无结果按内容调整窗口',...sizes});
     } finally {
       await quick.evaluate(()=>{const s=window.__stability;s?.observer.disconnect();if(s)window.fetch=s.original;}).catch(()=>{});
       await key(27);await poll(async()=>!quick.url().includes('#quick-search'),'稳定性会话关闭');
@@ -336,10 +341,11 @@ try {
       await poll(async()=>(await native(['-Handle',String(popup.handle)])).rect.bottom===popup.rect.bottom+20,'浮窗跟随目标移动');
       await key(191);await poll(async()=>(await quick.getByRole('textbox',{name:'搜索话术',exact:true}).inputValue())==='/','浮窗内正常输入斜杠');
       for(const theme of ['default','green','blue','black','pink','lavender','orange']) {
-        await settings({theme});await poll(async()=>await quick.evaluate(()=>document.documentElement.dataset.theme)===theme,'浮窗主题');
+        await settings({theme,windowsTheme:false});await poll(async()=>await quick.evaluate(()=>document.documentElement.dataset.theme)===theme,'浮窗主题');
         assert.equal(await quick.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
         await quick.screenshot({path:path.join(evidence,`quick-search-${theme}.png`)});
       }
+      await settings({windowsTheme:true});
       const sizingIds=[];
       try {
         await move(original.workArea.top+450);
@@ -351,7 +357,12 @@ try {
         await quick.screenshot({path:path.join(evidence,'quick-search-maximum.png')});
       } finally {for(const id of sizingIds)await invoke('delete_item',{id,kind:'phrase',recycle:false});}
       await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('单候选');await quick.getByRole('option').waitFor();
-      await poll(async()=>quick.evaluate(()=>innerHeight===420),'单条结果保持展开高度，不随改词伸缩');
+      await poll(() => quick.evaluate(() => innerHeight >= 90 && innerHeight <= 110), '单条结果按内容收紧');
+      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('不存在的关键词');
+      await quick.getByText('没有匹配的话术').waitFor();
+      await poll(() => quick.evaluate(() => innerHeight >= 80 && innerHeight <= 88 && document.querySelector('.quick-search-footer').hidden), '无结果按内容收紧');
+      assert.equal(await quick.locator('.quick-search-bar > svg').count(), 0);
+      await quick.screenshot({path:path.join(evidence,'quick-search-empty.png')});
       await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('');
       await poll(async()=>quick.evaluate(()=>innerHeight===48),'清空收回输入框');
       await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('自适应');
@@ -438,16 +449,16 @@ try {
       await settings({searchHotkey:'8',quickSearchHotkey:'F2'});await showMain();await page.getByRole('button',{name:'设置',exact:true}).click();
       await poll(async()=>context.pages().some(p=>p.url().includes('#settings')),'快捷键设置页');
       settingsPage=context.pages().find(p=>p.url().includes('#settings'));
-      await settingsPage.getByRole('button',{name:'常用设置',exact:true}).click();
-      const interval=settingsPage.getByRole('spinbutton',{name:'自定义分段间隔',exact:true});await interval.fill('321');
-      await poll(async()=>(await invoke('get_library')).settings.interval===321,'停输后自动保存且无需失焦');
-      assert.equal(await interval.evaluate(el=>el===document.activeElement),true,'自动保存不抢走输入焦点');
-      await interval.fill('-1');await settingsPage.getByRole('button',{name:'快捷键',exact:true}).click();
-      await settingsPage.getByText('自定义分段间隔应为0—10000的整数。',{exact:true}).waitFor();
-      assert.equal(await interval.isVisible(),true,'无效输入阻止栏目切换');
-      assert.equal((await invoke('get_library')).settings.interval,321,'无效值不写入');
-      await interval.fill('100');await settingsPage.getByRole('button',{name:'快捷键',exact:true}).click();
-      await poll(async()=>(await invoke('get_library')).settings.interval===100,'切换前立即提交有效草稿');
+      await settingsPage.getByRole('button',{name:'界面设置',exact:true}).click();
+      const categoryHeight=settingsPage.getByRole('spinbutton',{name:'一级分类区域高度',exact:true});await categoryHeight.fill('111');
+      await poll(async()=>(await invoke('get_library')).settings.categoryHeight===111,'停输后自动保存且无需失焦');
+      assert.equal(await categoryHeight.evaluate(el=>el===document.activeElement),true,'自动保存不抢走输入焦点');
+      await categoryHeight.fill('-1');await settingsPage.getByRole('button',{name:'快捷键',exact:true}).click();
+      await settingsPage.getByText('一级分类区域高度应为31—200的整数。',{exact:true}).waitFor();
+      assert.equal(await categoryHeight.isVisible(),true,'无效输入阻止栏目切换');
+      assert.equal((await invoke('get_library')).settings.categoryHeight,111,'无效值不写入');
+      await categoryHeight.fill('100');await settingsPage.getByRole('button',{name:'快捷键',exact:true}).click();
+      await poll(async()=>(await invoke('get_library')).settings.categoryHeight===100,'切换前立即提交有效草稿');
       const input=settingsPage.getByRole('textbox',{name:'快捷搜索快捷键',exact:true});await input.focus();await delay(200);
       await key(113);await poll(async()=>(await input.inputValue())==='F2','已注册F2仍能录入');
       for(const [vk,mods,value] of [[191,[],'Slash'],[191,['-Shift'],'Shift+Slash'],[187,['-Shift'],'Shift+Equal']]) {
@@ -770,7 +781,7 @@ try {
   await test('序号按实际绘制列表、折叠连续编号、搜索文件占位、隐藏后沿用最后列表',async()=>{
     await settings({sequenceHotkeys:true,sequenceDirectSend:false,exitSearch:false});await prepare();await key(49,['-Ctrl']);await submitted('已有草稿：正文1');await record('Ctrl+1插入当前第一项');
     await showMain();await page.getByRole('button',{name:'二级分组',exact:true}).click();await poll(async()=>await page.locator('.content-list [data-row]').count()===3,'折叠后的列表');
-    assert.deepEqual(await page.locator('.content-list .row-index').allTextContents(),['1.','2.','3.']);
+    assert.deepEqual(await page.locator('.content-list .row-index').allTextContents(),['1', '2', '3']);
     await prepare();await key(51,['-Ctrl']);await submitted('已有草稿：正文单候选');await record('折叠后第三项');
     await invoke('window_action',{action:'hide'});await control('reset',{draft:'隐藏：'});await focusHost();await key(50,['-Ctrl']);await submitted('隐藏：正文2');await record('隐藏沿用最后列表');
     await prepare('搜索输入：');await showMain();await page.getByRole('textbox',{name:'搜索话术、文件',exact:true}).fill('单候选');await page.locator('#search-results [data-row]').waitFor();
@@ -924,75 +935,6 @@ try {
     await key(27);await noCandidate();
     for(const id of ids)await invoke('delete_item',{id,kind:'phrase',recycle:false});
     await settings({fontSize:14});
-  });
-  await test('统一诊断按类启用、透传与导出隐私、重启保留', async()=>{
-    await settings({customHotkeys:true,globalPhraseHotkeys:true,sequenceHotkeys:false});
-    await prepare('诊断草稿：');
-    assert.equal((await invoke('diagnostics_status')).running,false);
-    await showMain();await page.getByRole('button',{name:'设置',exact:true}).click();
-    await poll(async()=>context.pages().some(p=>p.url().includes('#settings')),'诊断设置窗口');
-    settingsPage=context.pages().find(p=>p.url().includes('#settings'));
-    await settingsPage.getByRole('button',{name:'问题诊断',exact:true}).click();
-    await settingsPage.getByRole('button',{name:'开始记录'}).waitFor();
-    for(const name of ['账号与同步','窗口与显示','卡顿与响应'])await settingsPage.getByRole('checkbox',{name:new RegExp(name)}).check();
-    await settingsPage.screenshot({path:path.join(evidence,'diagnostics-settings.png')});
-    await captureScales(settingsPage,'diagnostics-small',480,480);
-    await settingsPage.getByRole('button',{name:'开始记录'}).click();
-    await poll(async()=>sessionClosed(settingsPage),'开始记录后正常关闭设置');
-    assert.equal((await invoke('diagnostics_status')).running,true);
-    await focusHost();await opened();
-    assert.equal((await receipt()).draft,'诊断草稿：qw','开启诊断仍透传触发字母');
-    assert.equal((await native(['-Handle',String(candidateHandle)])).foreground,hostInfo.hwnd);
-    await key(49);await submitted('诊断草稿：正文1');
-    // 本组同时核验 Q+W 原样透传，不能混入按设计会拦截的组合键。
-    await opened();await key(13);await submitted('',1);
-    await control('reset',{draft:'诊断草稿：'});await control('ignore-next-paste');
-    await opened();await key(13);
-    await poll(async()=>(await invoke('pending_delivery_notices')).some(n=>n.status==='interrupted'),'拒绝粘贴的中断回执');
-    assert.equal((await receipt()).draft,'诊断草稿：');
-    assert.equal((await receipt()).events.filter(e=>e.kind==='send').length,0);
-    // 本机临时HTTP宿主返回带隐私哨兵的错误，证明导出不会复制原始错误或账号字段。
-    const server=http.createServer((_req,res)=>{res.writeHead(401,{'content-type':'application/json'});res.end(JSON.stringify({message:'DIAG_SECRET_SERVER_ERROR'}));});
-    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-    try {await assert.rejects(invoke('team_login',{server:`http://127.0.0.1:${server.address().port}`,username:'DIAG_SECRET_USER',password:'DIAG_SECRET_PASSWORD'}));}
-    finally {await new Promise(resolve=>server.close(resolve));}
-    await delay(2200);await invoke('diagnostics_stop');
-    const zipPath=path.join(evidence,'diagnostics.zip');await invoke('diagnostics_export',{path:zipPath});
-    const unzip=async filename=>JSON.parse((await run('python',['-c','import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); print(json.dumps({n:z.read(n).decode("utf-8") for n in z.namelist()},ensure_ascii=True))',filename],{encoding:'utf8'})).stdout);
-    const entries=await unzip(zipPath),raw=JSON.stringify(entries);
-    assert.deepEqual(Object.keys(entries).sort(),['events.jsonl','manifest.json','说明.txt'].sort());
-    for(const secret of ['DIAG_SECRET_','正文1','诊断草稿：',hostInfo.hwnd.toString(),'Q+W'])assert.equal(raw.includes(secret),false,`诊断不得包含${secret}`);
-    const records=entries['events.jsonl'].trim().split('\n').map(JSON.parse),events=records.map(r=>r.event);
-    const steps=events.filter(e=>e.event==='delivery_step' && e.entry==='shortcut');
-    const submittedKey=steps.find(e=>e.phase==='send_key' && e.ok);
-    assert.ok(submittedKey);
-    for(const phase of ['target','assets','focus','clipboard','paste','finished']) {
-      assert.ok(steps.some(e=>e.operation===submittedKey.operation && e.phase===phase && e.ok && e.elapsed_ms>=0),`缺少 ${phase} 计时`);
-    }
-    const refused=steps.find(e=>e.phase==='paste' && e.failure==='unconfirmed');
-    assert.ok(refused);assert.ok(!steps.some(e=>e.operation===refused.operation && e.phase==='send_key'));
-    const trigger=events.filter(e=>e.event==='key'&&[1,2].includes(e.role));
-    assert.ok(trigger.length>=4);assert.ok(trigger.every(e=>!e.local_blocked&&!e.chain_blocked));
-    assert.ok(trigger.some(e=>e.down)&&trigger.some(e=>!e.down));
-    for(const name of ['startup','bindings','hook','context','candidate','delivery','layout','network','ipc','heartbeat'])assert.ok(events.some(e=>e.event===name),`缺少${name}记录`);
-    assert.ok(events.some(e=>e.event==='network'&&e.status===401));
-    const manifest=JSON.parse(entries['manifest.json']);assert.equal(manifest.imeComposition,'unknown');assert.ok(manifest.windowsBuild>0);
-    await focusHost();await key(81);await key(87);await key(27);
-    await invoke('diagnostics_export',{path:zipPath});
-    const stopped=await unzip(zipPath);assert.equal(stopped['events.jsonl'].trim().split('\n').map(JSON.parse).filter(r=>r.event.event==='key').length,events.filter(e=>e.event==='key').length);
-    // 只重启本套验收进程，不操作安装版；持久记录可导出且详细采集不会自启。
-    await invoke('window_action',{action:'exit'});await poll(async()=>app.exitCode!==null,'诊断隔离进程退出');await browser.close().catch(()=>{});
-    app=spawn(path.join(repo,'src-tauri','target','debug','QuickPhrase.exe'),['--autostart'],{cwd:repo,windowsHide:true,stdio:'ignore',env:{...process.env,SHANYU_TEST_DATA_DIR:path.join(root,'data'),WEBVIEW2_USER_DATA_FOLDER:path.join(root,'webview'),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:`--remote-debugging-port=${debuggerPort}`}});
-    browser=null;for(let i=0;i<80;i++){try{browser=await chromium.connectOverCDP(`http://127.0.0.1:${debuggerPort}`);break;}catch{await delay(200);}}
-    assert.ok(browser);context=browser.contexts()[0];page=context.pages().find(p=>!new URL(p.url()).hash);await page.locator('.main-window').waitFor();
-    assert.equal((await invoke('diagnostics_status')).running,false);
-    await invoke('diagnostics_export',{path:path.join(evidence,'diagnostics-restarted.zip')});
-    const restarted=await unzip(path.join(evidence,'diagnostics-restarted.zip'));
-    const restored=restarted['events.jsonl'].trim().split('\n').map(JSON.parse);
-    assert.ok(new Set(restored.map(r=>r.process)).size>=2);
-    assert.equal(restored.filter(r=>r.event.event==='key').length,events.filter(e=>e.event==='key').length);
-    await invoke('diagnostics_clear');assert.equal((await invoke('diagnostics_status')).records,0);
-    receipts.push({name:'统一诊断包',path:zipPath,records:records.length,manifest});
   });
   await fs.writeFile(path.join(evidence,'native-report.json'),JSON.stringify({root,results,receipts,keyboard,clientVersion,scope:'Windows 11 独立输入桌面、固定测试输入宿主及 Debug 客户端；真实聊天软件单独验收',scales:'WebView2 deviceScaleFactor 1/1.5/2；系统物理 DPI 与真实输入法未验收'},null,2));
 } catch(error) {

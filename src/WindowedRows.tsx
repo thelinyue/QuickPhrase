@@ -25,6 +25,7 @@ export function WindowedRows({ offset, count, total, renderRow }: {
     measure();
     const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
     resize?.observe(list);
+    resize?.observe(element);
     list.addEventListener('scroll', measure);
     return () => { resize?.disconnect(); list.removeEventListener('scroll', measure); };
   }, [windowed, count, offset, total]);

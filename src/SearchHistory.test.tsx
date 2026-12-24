@@ -96,7 +96,7 @@ describe('主窗口混合搜索结果', () => {
     await waitFor(() => expect(within(results(dock)).getAllByRole('option')).toHaveLength(3));
     expect(within(results(dock)).getAllByRole('group').map(group => group.getAttribute('aria-label'))).toEqual(['话术', '文件']);
     expect([...results(dock).querySelectorAll('[data-row]')].map(row => row.getAttribute('data-row'))).toEqual(['结果一', '结果二', 'file1']);
-    expect([...results(dock).querySelectorAll('.row-index')].map(el => el.textContent)).toEqual(['1.', '2.', '3.']);
+    expect([...results(dock).querySelectorAll('.row-index')].map(el => el.textContent)).toEqual(['1', '2', '3']);
     expect(screen.queryByRole('tablist')).toBeNull(); expect(screen.queryByRole('button', { name: '全部' })).toBeNull();
     if (!dock) await waitFor(() => expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'sync_sequence_map').at(-1)?.[1]?.ids).toEqual([...hits.map(hit => hit.privateKey), null]));
     fireEvent.keyDown(input(dock), { key: 'ArrowDown' }); fireEvent.keyDown(input(dock), { key: 'ArrowDown' });
@@ -200,6 +200,32 @@ describe.each([false])('主窗口搜索记录入口', dock => {
   });
 });
 
+it('延迟写入历史时可再次投递，清空确认按写入顺序打开', async () => {
+  const base = vi.mocked(call).getMockImplementation()!;
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  vi.mocked(call).mockImplementation(async (name, args) => {
+    if (name === 'record_search_history' && args?.query === '第一条') await pending;
+    return base(name, args);
+  });
+  view();
+  for (const query of ['第一条', '第二条']) {
+    await search(false, query);
+    await waitFor(() => expect(searches().at(-1)?.[1]?.query).toBe(query));
+    await waitFor(() => expect(document.querySelector('#search-results')?.getAttribute('aria-busy')).toBe('false'));
+    fireEvent.keyDown(input(false), { key: 'Enter' });
+    fireEvent.keyUp(input(false), { key: 'Enter' });
+    await waitFor(() => expect(deliveries()).toHaveLength(query === '第一条' ? 1 : 2));
+  }
+  expect(recorded()).toHaveLength(1);
+  fireEvent.change(input(false), { target: { value: '' } });
+  fireEvent.click(await screen.findByRole('button', { name: '清空搜索记录' }));
+  expect(call).not.toHaveBeenCalledWith('open_search_history_confirm', { libraryId: 'A' });
+  await act(async () => finish());
+  await waitFor(() => expect(call).toHaveBeenCalledWith('open_search_history_confirm', { libraryId: 'A' }));
+  expect(recorded().map(([, args]) => args?.query)).toEqual(['第一条', '第二条']);
+});
+
 it('主窗口切换到本地文件后，历史仍搜索全部来源', async () => {
   view(); fireEvent.click(screen.getByRole('button', { name: '文件' }));
   fireEvent.pointerDown(input(false));
@@ -208,16 +234,18 @@ it('主窗口切换到本地文件后，历史仍搜索全部来源', async () =
   expect(recorded()).toHaveLength(0);
 });
 
-it('主窗口结果浮层按类型分组，搜索时保留常用短语布局，关闭后恢复记录', async () => {
+it('主窗口结果浮层按类型分组，搜索时让出短语空间，退出历史恢复短语', async () => {
   view(false, { ...library, commonPhrases: [{ id: 'common', text: '谢谢', position: 0 }], settings: { ...library.settings, showCommon: true } });
-  expect(screen.getByRole('region', { name: '常用短语' })).toBeTruthy();
+  expect(screen.queryByRole('region', { name: '常用短语' })).toBeNull();
   fireEvent.click(await screen.findByRole('button', { name: 'UPS' }));
   await waitFor(() => expect(within(results(false)).getByRole('group', { name: '话术' })).toBeTruthy());
-  expect(screen.getByRole('region', { name: '常用短语' })).toBeTruthy();
+  expect(screen.queryByRole('region', { name: '常用短语' })).toBeNull();
   expect(screen.queryByRole('region', { name: '搜索记录' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '关闭搜索' }));
-  expect(screen.getByRole('region', { name: '常用短语' })).toBeTruthy();
+  expect(screen.queryByRole('region', { name: '常用短语' })).toBeNull();
   expect(screen.getByRole('region', { name: '搜索记录' })).toBeTruthy();
+  fireEvent.keyDown(input(false), { key: 'Escape' });
+  expect(screen.getByRole('region', { name: '常用短语' })).toBeTruthy();
 });
 
 it.each(['phrase', 'file'] as const)('主窗口搜索结果的%s右键菜单保留列表、滚动及关键词，Esc恢复焦点，外部点击仍收起', async kind => {
@@ -259,7 +287,7 @@ it.each(['phrase', 'file'] as const)('主窗口搜索结果的%s右键菜单保�
 });
 
 it('普通列表操作、搜索结果复制和序号投递回执不记录', async () => {
-  view(); fireEvent.doubleClick(screen.getByRole('option'));
+  view(); fireEvent.click(screen.getByRole('option'));
   await waitFor(() => expect(deliveries()).toHaveLength(1)); expect(recorded()).toHaveLength(0);
   await search(false); fireEvent.contextMenu(within(results(false)).getAllByRole('option')[0]);
   fireEvent.click(screen.getByRole('menuitem', { name: '复制话术' }));
@@ -299,7 +327,7 @@ it('主窗口空历史保留提示，点击列表直接选中并关闭历史，�
   stored.set('A', []); view(false, { ...library, settings: { ...library.settings, showCommon: true } });
   const history = await screen.findByRole('region', { name: '搜索记录' });
   expect(within(history).getByText('输入关键词、拼音或首字母搜索')).toBeTruthy();
-  expect(history.previousElementSibling?.classList.contains('common-phrases')).toBe(true);
+  expect(screen.queryByRole('region', { name: '常用短语' })).toBeNull();
   expect(history.nextElementSibling?.id).toBe('search-bar');
   expect(within(history).getByRole('button', { name: '清空搜索记录' })).toHaveProperty('disabled', true);
   const row = screen.getByRole('option');

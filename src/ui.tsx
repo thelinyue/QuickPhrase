@@ -2,10 +2,11 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProp
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { call, closeWindow } from './api';
-import { categoryLabel, type Category } from './types';
+import { categoryLabel, type Category, type PhraseColor } from './types';
 import type { NoticeKind } from './notices';
 import { useModalClose } from './close';
 import { createPortal } from 'react-dom';
+import { categoryColors } from './categoryColors';
 
 type ButtonProps = ComponentPropsWithRef<'button'> & {
   variant?: 'primary' | 'secondary' | 'ghost' | 'text';
@@ -78,6 +79,12 @@ const paths: Record<string, string> = {
   'expand-all': 'm5 5 5 4 5-4M5 11l5 4 5-4',
   help: 'M10 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16ZM7.5 7a2.5 2.5 0 1 1 4 2c-1 .6-1.5 1-1.5 2M10 14h.01',
   check: 'm4 10 4 4 8-8',
+  warning: 'M10 2 1.5 17h17L10 2ZM10 7v4m0 3h.01',
+  down: 'm5 8 5 5 5-5',
+  plus: 'M4 10h12M10 4v12',
+  users: 'M12 17v-2a5 4 0 0 0-10 0v2M10 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M14 4q5 3 0 5M15 12q3 0 3 5',
+  spark: 'M10 2Q10 10 18 10Q10 10 10 18Q10 10 2 10Q10 10 10 2Z',
+  info: 'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0M10 10v4M10 6v1',
   // 话术类型使用独立轮廓，避免调整列表图标时影响编辑器和预览的通用图标。
   'phrase-text': 'M5 2h10a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM7 6h6M7 10h6M7 14h4',
   'phrase-image': 'M3 3h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM2 14l5-5 4 4 3-3 4 4M14.5 6.5a1 1 0 1 1-2 0 1 1 0 0 1 2 0',
@@ -112,16 +119,8 @@ const paths: Record<string, string> = {
   grip: 'M7 4h.1M13 4h.1M7 10h.1M13 10h.1M7 16h.1M13 16h.1',
   play: 'M6 3l11 7-11 7z',
 };
-/** 关闭斜线与磁铁交叉处留出透明间隙，避免小尺寸下堆成黑块；遮罩随按钮背景自然变化。 */
-function DockOffIcon({ dockName = 'dock' }: { dockName?: 'dock' | 'dock-left' }) {
-  const maskId = useId();
-  const slash = 'M2.5 17.5l15-15';
-  return <svg viewBox="0 0 20 20" aria-hidden="true"><defs><mask id={maskId}><rect width="20" height="20" fill="white" stroke="none" /><path d={slash} stroke="black" strokeWidth="4" /></mask></defs><path d={paths[dockName]} mask={`url(#${maskId})`} /><path d={slash} /></svg>;
-}
 export function iconPath(name: string) { return paths[name] || paths.document; }
 export function Icon({ name }: { name: string }) {
-  if (name === 'dock-off') return <DockOffIcon dockName="dock" />;
-  if (name === 'dock-left-off') return <DockOffIcon dockName="dock-left" />;
   return <svg viewBox="0 0 20 20" aria-hidden="true"><path d={iconPath(name)} /></svg>;
 }
 /** 空值和历史橙色均表示默认标题色，由当前主题的 CSS 接管。
@@ -134,7 +133,58 @@ export function categoryTextColor(background: string) {
   const [r, g, b] = [1, 3, 5].map(i => parseInt(background.slice(i, i + 2), 16));
   return (r * 299 + g * 587 + b * 114) / 1000 > 160 ? '#171717' : '#ffffff';
 }
-const categoryColors = ['#84c394', '#88b3fa', '#ff9800', '#d8bda6', '#8bc5e8', '#f3829e', '#aea0e6', '#83d0c9', '#dca4c9', '#929eaa', '#f4a1b5', '#ffaa95'];
+const phraseBackgroundColors = [
+  { name: '朱红', color: '#ce3540', ink: '#fff' }, { name: '亮橙', color: '#f18138', ink: '#101010' },
+  { name: '金黄', color: '#f7c843', ink: '#101010' }, { name: '翠绿', color: '#00805f', ink: '#fff' },
+  { name: '湖蓝', color: '#22acb7', ink: '#101010' }, { name: '宝蓝', color: '#296bd1', ink: '#fff' },
+  { name: '亮紫', color: '#7549c5', ink: '#fff' }, { name: '玫红', color: '#b9347e', ink: '#fff' },
+];
+
+export function nextPhraseBackground(
+  phrases: readonly PhraseColor[], rootId: string, groupId: string | null, afterId: string,
+) {
+  const palette = phraseBackgroundColors.filter(({ name }) => name !== '朱红' && name !== '玫红');
+  const siblings = phrases.filter(p => p.rootId === rootId && p.groupId === groupId)
+    .sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
+  const after = siblings.findIndex(p => p.id === afterId);
+  const index = after < 0 ? siblings.length : after + 1;
+  const neighbors = [siblings[index - 1], siblings[index]].map(p => p?.background.toLowerCase());
+  const counts = new Map<string, number>();
+  for (const sibling of siblings) {
+    const color = sibling.background.toLowerCase();
+    counts.set(color, (counts.get(color) || 0) + 1);
+  }
+  // 先用未出现的颜色，再避开插入位置两侧的色块，最后按使用次数选择。
+  return palette.filter(p => !neighbors.includes(p.color))
+    .reduce((best, item) => (counts.get(item.color) || 0) < (counts.get(best.color) || 0) ? item : best).color;
+}
+/** 预设背景自带可读字色；旧的自定义组合继续使用原配色。 */
+export function phraseTitleStyle(color?: string, defaultColor?: string, background?: string) {
+  const ink = phraseTitleColor(color, defaultColor);
+  return {
+    color: phraseBackgroundColors.find(preset => preset.color === background?.toLowerCase())?.ink || ink || (background ? categoryTextColor(background) : undefined),
+    background: background || (ink && categoryTextColor(ink) === '#ffffff' ? 'var(--custom-ink-surface)' : undefined),
+  };
+}
+
+export function PhraseBackgroundPalette({ value, title, ink, defaultInk, onChange, disabled, clearLabel = '恢复默认', canClear = !!value }: {
+  value: string; title: string; ink?: string; defaultInk?: string; onChange: (color: string) => void; disabled?: boolean; clearLabel?: string; canClear?: boolean;
+}) {
+  return <div className="phrase-background-palette">
+    <div className="phrase-background-colors" role="group" aria-label="标题背景色">
+      {phraseBackgroundColors.map(color => <Button variant="ghost" key={color.color} disabled={disabled} aria-pressed={value.toLowerCase() === color.color} onClick={() => onChange(color.color)}>
+        <span style={{ background: color.color, color: color.ink }}>{value.toLowerCase() === color.color && <Icon name="check" />}</span>{color.name}
+      </Button>)}
+    </div>
+    <div className="phrase-background-preview"><strong style={phraseTitleStyle(ink, defaultInk, value)}>{title.trim() || '话术标题'}</strong></div>
+    <Button variant="text" size="compact" disabled={disabled || !canClear} onClick={() => onChange('')}>{clearLabel}</Button>
+  </div>;
+}
+
+export function PhraseBackgroundField({ initial, title, ink, defaultInk }: { initial: string; title: string; ink?: string; defaultInk?: string }) {
+  const [value, setValue] = useState(initial);
+  return <><input type="hidden" name="background" value={value} /><PhraseBackgroundPalette value={value} title={title} ink={ink} defaultInk={defaultInk} onChange={setValue} /></>;
+}
 /** 分类色板使用固定色块与原位弹层，避免系统颜色对话框遮住当前分类。
  * 恢复默认提交空字符串，由标签的默认配色接管，不改其他分类；选中色用勾号表示，不增加外框。 */
 export function CategoryColorPicker({ label, value, defaultColor = '#ffac00', disabled = false, fontColor = false, onChange }: { label: string; value: string; defaultColor?: string; disabled?: boolean; fontColor?: boolean; onChange: (color: string) => void }) {
@@ -147,7 +197,7 @@ export function CategoryColorPicker({ label, value, defaultColor = '#ffac00', di
     return () => { document.removeEventListener('pointerdown', close); ref.current?.removeEventListener('keydown', escape); };
   }, [open]);
   return <div className="category-color-picker" ref={ref}><Button className="category-color-trigger" aria-label={`设置 ${label} ${fontColor ? '字体颜色' : '背景色'}`} aria-expanded={open} disabled={disabled} onClick={() => setOpen(v => !v)}><span style={fontColor ? { color: value || defaultColor } : undefined}>{fontColor ? '颜色效果' : label}</span>{!fontColor && <i style={{ background: value || defaultColor }} />}</Button>
-    {open && <div className="category-color-popover"><div className="category-color-grid" role="group" aria-label={fontColor ? '标题字体色色板' : '分类背景色色板'}>{(fontColor ? ['#ff6600', '#0000ff', '#ff00ff', '#32ad21', '#ff0000', '#ca9663', '#00caca', '#000000'] : categoryColors).map(color => <Button variant="ghost" key={color} type="button" style={{ background: color, color: categoryTextColor(color) }} aria-label={`颜色 ${color}`} aria-pressed={value === color} disabled={disabled} onClick={() => { onChange(color); setOpen(false); ref.current?.querySelector<HTMLButtonElement>('.category-color-trigger')?.focus(); }}>{value === color && <Icon name="check" />}</Button>)}</div><Button variant="text" size="compact" className="restore-category-color" disabled={disabled} onClick={() => { onChange(''); setOpen(false); ref.current?.querySelector<HTMLButtonElement>('.category-color-trigger')?.focus(); }}>恢复默认颜色</Button></div>}
+    {open && <div className="category-color-popover"><div className="category-color-grid" role="group" aria-label={fontColor ? '标题字体色色板' : '分类背景色色板'}>{(fontColor ? ['#ff6600', '#0000ff', '#ff00ff', '#32ad21', '#ff0000', '#ca9663', '#00caca', '#000000'].map(light => ({ light, name: `颜色 ${light}` })) : categoryColors).map(({ light, name }) => <Button variant="ghost" key={light} type="button" style={{ background: light, color: fontColor ? categoryTextColor(light) : '#000' }} aria-label={name} title={name} aria-pressed={value === light} disabled={disabled} onClick={() => { onChange(light); setOpen(false); ref.current?.querySelector<HTMLButtonElement>('.category-color-trigger')?.focus(); }}>{value === light && <Icon name="check" />}</Button>)}</div><Button variant="text" size="compact" className="restore-category-color" disabled={disabled} onClick={() => { onChange(''); setOpen(false); ref.current?.querySelector<HTMLButtonElement>('.category-color-trigger')?.focus(); }}>恢复默认颜色</Button></div>}
   </div>;
 }
 export function Titlebar({ title, minimize = false, maximize = false }: { title: string; minimize?: boolean; maximize?: boolean }) { return <header className="standard-titlebar"><img className="app-symbol" src="/shanyu.png" alt="" draggable={false} /><span data-tauri-drag-region>{title}</span><span className="titlebar-spacer" data-tauri-drag-region />{minimize && <IconButton aria-label="最小化窗口" onClick={() => void getCurrentWindow().minimize()}><Icon name="minus" /></IconButton>}{maximize && <IconButton aria-label="最大化或还原窗口" onClick={() => void getCurrentWindow().toggleMaximize()}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5h10v10H5z" /></svg></IconButton>}<IconButton aria-label="关闭窗口" onClick={() => void closeWindow()}><Icon name="close" /></IconButton></header>; }
@@ -184,11 +234,21 @@ export function Feedback({ message, clear, kind = 'error', title, count = 1, sto
     </div>
   </div> : null;
 }
-export function Highlight({ text, query = '' }: { text: string; query?: string }) {
+export function Highlight({ text, query = '', suffixStart }: { text: string; query?: string; suffixStart?: number }) {
   const terms = query.trim().split(/\s+/).filter(Boolean).map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  if (!terms.length) return <>{text}</>;
-  const pattern = new RegExp(`(${terms.join('|')})`, 'ig');
-  return <>{text.split(pattern).map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part)}</>;
+  const parts = terms.length ? text.split(new RegExp(`(${terms.join('|')})`, 'ig')) : [text];
+  const render = (part: string, i: number) => i % 2 ? <mark key={i}>{part}</mark> : part;
+  if (suffixStart === undefined) return <>{parts.map(render)}</>;
+  const head: ReactNode[] = [], suffix: ReactNode[] = [];
+  let offset = 0;
+  // 用完整文件名匹配，再拆分渲染，跨扩展名的关键词仍能完整高亮。
+  for (const [i, part] of parts.entries()) {
+    const boundary = Math.max(0, suffixStart - offset);
+    if (boundary > 0) head.push(render(part.slice(0, boundary), i));
+    if (boundary < part.length) suffix.push(render(part.slice(boundary), i));
+    offset += part.length;
+  }
+  return <><span className="file-name-stem">{head}</span><span className="file-name-extension">{suffix}</span></>;
 }
 export function FileIcon({ path }: { path: string }) {
   const [url, setUrl] = useState('');

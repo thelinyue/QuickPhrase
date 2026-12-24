@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { call, closeWindow, useTeams } from './api';
-import { IconButton, Button, Icon, Titlebar } from './ui';
+import { IconButton, Button, Icon, nextPhraseBackground, PhraseBackgroundPalette, Titlebar } from './ui';
 import { ShortcutDialog } from './ShortcutDialog';
 import { useCloseGuard, useEditorEscape } from './close';
 import { categoryLabel, localDate, type Block, type Library, type Phrase, type TeamInfo, type TeamView } from './types';
@@ -23,6 +23,13 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
   const editorCategories = reviewedCategories || library.categories;
   const roots = editorCategories.filter(c => c.kind === 'phrase' && !c.parentId);
   const [draft, setDraft] = useState<Phrase>(() => original ? structuredClone(original) : { id, rootId: after?.rootId || categoryId || roots[0]?.id || '', groupId: after?.groupId || groupId || null, title: '', color: '', background: '', shortcut: '', position: 0, segments: [{ blocks: [{ kind: 'text', text: '' }] }] });
+  const [automaticBackground, setAutomaticBackground] = useState(() => !id && !!library.settings.autoPhraseBackground);
+  const backgroundPicker = useRef<HTMLDetailsElement>(null);
+  const suggestedBackground = useMemo(() => automaticBackground && draft.rootId
+    ? nextPhraseBackground(library.phraseColors ?? library.phrases.filter(p => p.title.trim()), draft.rootId, draft.groupId, team ? '' : afterId)
+    : '', [automaticBackground, library.phraseColors, library.phrases, draft.rootId, draft.groupId, team, afterId]);
+  const title = draft.title.trim();
+  const background = automaticBackground && title ? suggestedBackground : draft.background;
   const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const busyRef = useRef(false);
   // 云文件入口必须先解析附件；加载失败也不能保存成一条不含文件的话术。
   const [cloudLoading, setCloudLoading] = useState(() => !id && (new URLSearchParams(location.hash.split('?')[1]).get('tab') || '').startsWith('cloud:'));
@@ -39,6 +46,14 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
   const [privateRevision, setPrivateRevision] = useState(original?.contentRef?.source === 'private' ? original.contentRef.revision : undefined);
   const update = (fn: (draft: Phrase) => void) => { setDraft(previous => { const next = structuredClone(previous); fn(next); return next; }); setError(''); };
   const count = (kind: 'image' | 'file') => draft.segments.reduce((n, s) => n + s.blocks.filter(b => b.kind === kind).length, 0);
+  useEffect(() => {
+    const closePicker = (e: PointerEvent) => {
+      const picker = backgroundPicker.current;
+      if (picker?.open && !picker.contains(e.target as Node)) picker.open = false;
+    };
+    document.addEventListener('pointerdown', closePicker);
+    return () => document.removeEventListener('pointerdown', closePicker);
+  }, []);
   useEffect(() => {
     const tab = new URLSearchParams(location.hash.split('?')[1]).get('tab') || ''; if (id || !tab.startsWith('cloud:')) return;
     const [, epoch, assetId] = tab.split(':'); let live = true;
@@ -81,14 +96,28 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
   function addSegment() { const index = active.current + 1; update(draft => draft.segments.splice(index, 0, { blocks: [{ kind: 'text', text: '' }] })); active.current = index; requestAnimationFrame(() => inputs.current.get(index)?.focus()); }
   async function save(e: FormEvent) { e.preventDefault(); if (busyRef.current || mediaBusy.current || cloudLoading) return; busyRef.current = true; setBusy(true);
     const companyFiles = draft.segments.flatMap((s, segment) => s.blocks.flatMap((b, block) => b.kind === 'file' && b.companyAssetId ? [{ segment, block, assetId: b.companyAssetId, sessionEpoch: b.companySessionEpoch }] : []));
-    try { if (team) await call('save_team_phrase', { draft: { teamId: team.teamId, expectedVersion: baseVersion, expectedLifecycleVersion: baseLifecycle, phrase: { ...draft, title: draft.title.trim() }, companyFiles } }); else await call(companyFiles.length ? 'save_company_private_phrase' : 'save_phrase', { phrase: { ...draft, title: draft.title.trim() }, afterId: afterId || null, libraryId, expectedRevision: privateRevision ?? null, ...(companyFiles.length ? { companyFiles } : {}) }); saved.current = JSON.stringify(draft); busyRef.current = false; await closeWindow(); }
+    const phrase = { ...draft, title, background: id || title ? background : '' };
+    try { if (team) await call('save_team_phrase', { draft: { teamId: team.teamId, expectedVersion: baseVersion, expectedLifecycleVersion: baseLifecycle, phrase, companyFiles } }); else await call(companyFiles.length ? 'save_company_private_phrase' : 'save_phrase', { phrase, afterId: afterId || null, libraryId, expectedRevision: privateRevision ?? null, ...(companyFiles.length ? { companyFiles } : {}) }); saved.current = JSON.stringify(draft); busyRef.current = false; await closeWindow(); }
     catch (e) { setError(String(e)); } finally { busyRef.current = false; setBusy(false); }
   }
   return <section className="client-window editor-window"><Titlebar title={id ? '编辑话术' : '新增话术'} /><form className="editor-form" onSubmit={save}>
     {!team && original && library.libraryId === libraryId && original.contentRef?.source === 'private' && privateRevision !== original.contentRef.revision && <div className="validation-error"><p>话术已更新，草稿已保留。</p><Button variant="secondary" type="button" disabled={busy} onClick={() => { setDraft(structuredClone(original)); setPrivateRevision(original.contentRef!.revision); }}>使用新版</Button><Button variant="secondary" type="button" disabled={busy} onClick={() => setPrivateRevision(original.contentRef!.revision)}>保留草稿，再次保存</Button></div>}
     <div className="phrase-kind">话术类型：<label><input type="checkbox" checked disabled />{team ? `共享话术 · ${team.name}` : '个人话术'}</label></div><p className="field-hint">{team ? '保存后同步给本共享话术成员。' : '管理自己的常用话术，按分类快速查找。'}</p>
     <div className="editor-categories"><label>请选择一级分类<select required disabled={busy} value={draft.rootId} onChange={e => update(p => { p.rootId = e.target.value; p.groupId = null; })}><option value="">请选择一级分类</option>{roots.map(c => <option key={c.id} value={c.id}>{categoryLabel(c, editorCategories)}</option>)}</select></label><label>请选择二级分类（可不选）<select disabled={busy} value={draft.groupId || ''} onChange={e => update(p => { p.groupId = e.target.value || null; })}><option value="">不选二级分类</option>{editorCategories.filter(c => c.parentId === draft.rootId).map(c => <option key={c.id} value={c.id}>{categoryLabel(c, editorCategories)}</option>)}</select></label></div>
-    <label className="title-field" htmlFor="phrase-title">话术标题（可不填）</label><div className="title-and-colors"><input id="phrase-title" disabled={busy} placeholder="请输入话术标题，不超过200个字" value={draft.title} onChange={e => update(p => { p.title = e.target.value; })} /><div className="color-palette" aria-label="标题颜色">{colors.map(([color, name], i) => <Button variant="ghost" type="button" key={color} disabled={busy} aria-label={name} title={name} aria-pressed={draft.color === color} style={{ background: i ? color : '#fff', color: color === '#5c6770' ? '#fff' : '#111' }} onClick={() => update(p => { p.color = color; })}>{draft.color === color && <Icon name="check" />}</Button>)}</div></div>
+    <label className="title-field" htmlFor="phrase-title">话术标题（可不填）</label>
+    <div className="title-and-colors">
+      <input id="phrase-title" disabled={busy} placeholder="请输入话术标题，不超过200个字" value={draft.title} onChange={e => update(p => { p.title = e.target.value; })} />
+      <details ref={backgroundPicker} className="editor-title-background" onKeyDown={e => {
+        if (e.key !== 'Escape' || !e.currentTarget.open || e.nativeEvent.isComposing) return;
+        e.preventDefault(); e.currentTarget.open = false; e.currentTarget.querySelector('summary')?.focus();
+      }}>
+        <summary className="ui-disclosure"><span className="editor-background-swatch" style={{ backgroundColor: background || undefined }} aria-hidden="true" />标题背景色<Icon name="down" /></summary>
+        <PhraseBackgroundPalette value={background} title={draft.title} ink={draft.color} defaultInk={library.settings.titleColor}
+          disabled={busy || team?.editable === false} clearLabel="无背景" canClear={automaticBackground || !!background}
+          onChange={color => { setAutomaticBackground(false); update(p => { p.background = color; }); }} />
+      </details>
+    </div>
+    <div className="color-palette" aria-label="标题文字颜色">{colors.map(([color, name], i) => <Button variant="ghost" type="button" key={color} disabled={busy} aria-label={name} title={name} aria-pressed={draft.color === color} style={{ background: i ? color : '#fff', color: color === '#5c6770' ? '#fff' : '#111' }} onClick={() => update(p => { p.color = color; })}>{draft.color === color && <Icon name="check" />}</Button>)}</div>
     <div className="editor-toolbar"><span>话术内容</span><span className="toolbar-spacer" /><Button variant="ghost" className="editor-tool-button" type="button" disabled={busy || addingMedia} onClick={date}><Icon name="calendar" />日期</Button><Button variant="ghost" className="editor-tool-button" type="button" disabled={busy || addingMedia} onClick={() => void media('image')}><Icon name="image" />图片</Button><span className="editor-file-tool"><Button variant="ghost" className="editor-tool-button" type="button" disabled={busy || addingMedia} aria-expanded={fileMenu} onClick={() => { companyPosition.current = { input: inputs.current.get(active.current), at: inputs.current.get(active.current)?.capture() || null }; setFileMenu(v => !v); }}><Icon name="attachment" />文件</Button>{fileMenu && <div className="context-menu editor-file-menu"><Button variant="ghost" type="button" onClick={() => { setFileMenu(false); void media('file'); }}>本机文件</Button>{companyStatus.companyFiles && <Button variant="ghost" type="button" disabled={companyStatus.offline || companyStatus.user?.mustChangePassword || count('file') >= 9} onClick={() => { setFileMenu(false); setCompanyPicker(true); }}>云文件</Button>}</div>}</span><Button variant="ghost" className="editor-tool-button" type="button" disabled={busy || addingMedia} onClick={addSegment}><Icon name="segment" />添加分段</Button></div>
     <div className="segment-editor">{draft.segments.map((segment, si) => <div className={`segment${draft.segments.length > 1 ? ' multiple' : ''}`} key={si}>
       {draft.segments.length > 1 && <div className="segment-label"><span>第{si + 1}段</span><IconButton type="button" disabled={busy || addingMedia} aria-label={`删除第${si + 1}段`} onClick={() => { update(p => p.segments.splice(si, 1)); active.current = 0; }}>×</IconButton></div>}

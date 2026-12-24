@@ -18,6 +18,80 @@ impl SearchQuery {
         Self { terms }
     }
 
+    /// 匹配优先级只参与展示排序，同级沿用各话术库的原顺序。
+    pub fn presentation(
+        &self,
+        phrase: &crate::model::Phrase,
+    ) -> (u8, Option<String>, Option<String>) {
+        let title = phrase.title.to_lowercase();
+        let query = self.terms.join(" ");
+        if title == query {
+            return (0, None, None);
+        }
+        if title.starts_with(&query) {
+            return (1, None, None);
+        }
+        if !phrase.shortcut.is_empty() && self.matches(&phrase.shortcut) {
+            return (2, None, None);
+        }
+        if self.terms.iter().all(|term| title.contains(term)) {
+            return (3, None, None);
+        }
+        if self.matches(&title) {
+            let matched = self.pinyin_span(&phrase.title).map(|(_, word)| word);
+            return (4, None, matched);
+        }
+        let text = phrase
+            .text()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let lower = text.to_lowercase();
+        let position = self.terms.iter().filter_map(|term| lower.find(term)).min();
+        let (rank, start, matched) = if let Some(index) = position {
+            (5, lower[..index].chars().count(), None)
+        } else if let Some((index, word)) = self.pinyin_span(&text) {
+            (4, index, Some(word))
+        } else {
+            return (6, None, None);
+        };
+        if start < 6 {
+            return (rank, None, matched);
+        }
+        let snippet = text.chars().skip(start - 4).take(80).collect::<String>();
+        (rank, Some(format!("…{snippet}")), matched)
+    }
+
+    // 拼音及首字母的字节下标不能直接用于截取中文原文。
+    fn pinyin_span(&self, text: &str) -> Option<(usize, String)> {
+        for initials in [false, true] {
+            let mut mapped = String::new();
+            let mut offsets = Vec::new();
+            for ch in text.chars() {
+                offsets.push(mapped.len());
+                if let Some(py) = ch.to_pinyin() {
+                    let syllable = py.plain();
+                    mapped.push_str(if initials { &syllable[..1] } else { syllable });
+                } else {
+                    mapped.extend(ch.to_lowercase());
+                }
+            }
+            if let Some((hit, len)) = self
+                .terms
+                .iter()
+                .filter_map(|term| mapped.find(term).map(|start| (start, term.len())))
+                .min()
+            {
+                let start = offsets
+                    .partition_point(|offset| *offset <= hit)
+                    .saturating_sub(1);
+                let end = offsets.partition_point(|offset| *offset < hit + len);
+                return Some((start, text.chars().skip(start).take(end - start).collect()));
+            }
+        }
+        None
+    }
+
     pub fn matches(&self, text: &str) -> bool {
         if self.terms.is_empty() {
             return false;
@@ -77,6 +151,42 @@ mod tests {
         assert!(!SearchQuery::new("UPS 丢失", false).matches("UPS技术 手册"));
         assert!(!SearchQuery::new("UPS shouce", true).matches("UPS技术 手册"));
         assert!(SearchQuery::new("jishu shouce", true).matches("UPS技术 手册.pdf"));
+    }
+
+    #[test]
+    fn ranking_and_deep_matches_use_original_character_boundaries() {
+        use crate::model::{Block, Phrase, Segment};
+        let mut phrase = Phrase {
+            id: String::new(),
+            root_id: String::new(),
+            group_id: None,
+            title: "保修说明".into(),
+            shortcut: "Ctrl+J".into(),
+            color: String::new(),
+            background: String::new(),
+            position: 0,
+            segments: vec![Segment {
+                blocks: vec![Block::Text {
+                    text: format!("{}技术手册😀", "😀".repeat(200)),
+                }],
+            }],
+        };
+        for (term, rank) in [
+            ("保修说明", 0),
+            ("保修", 1),
+            ("ctrl+j", 2),
+            ("说明", 3),
+            ("bxsm", 4),
+            ("手册", 5),
+        ] {
+            assert_eq!(SearchQuery::new(term, false).presentation(&phrase).0, rank);
+        }
+        phrase.title.clear();
+        for query in ["jssc", "jishushouce"] {
+            let (_, snippet, matched) = SearchQuery::new(query, false).presentation(&phrase);
+            assert_eq!(matched.as_deref(), Some("技术手册"));
+            assert_eq!(snippet.as_deref(), Some("…😀😀😀😀技术手册😀"));
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! 同步和目录更新只唤醒一个后台缓存任务；素材共用既有下载锁与两个网络名额，不触发投递。
 use crate::{private_local, AppState};
 use futures_util::StreamExt;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 // 标志随本次异步预取的轮询传播。每个素材在取得同一文件的互斥锁后才申请后台名额，
 // 不持有后台名额等另一个下载；主动请求仍可复用进行中的同一素材。
@@ -18,6 +18,20 @@ enum Job {
     Team(String),
     Member(String),
     Company(String),
+}
+
+#[derive(Default)]
+pub(crate) struct Priority {
+    pub preview: Option<String>,
+    pub visible: std::collections::HashSet<String>,
+}
+
+impl Job {
+    fn key(&self) -> &str {
+        match self {
+            Self::Private(key) | Self::Team(key) | Self::Member(key) | Self::Company(key) => key,
+        }
+    }
 }
 
 pub fn wake(app: &tauri::AppHandle) {
@@ -84,7 +98,25 @@ pub fn start(app: tauri::AppHandle) {
                 }
             }
             // 同步期间的新通知合并到下一轮；每个任务开始前再核对账号，旧队列不能跨会话下载。
-            futures_util::stream::iter(jobs.into_iter().map(|job| {
+            // 只重排本批尚未启动的任务。每项最多取出一次，频繁切换预览不会饿死其他任务。
+            let mut pending = std::collections::VecDeque::from(jobs);
+            let mut visible = std::collections::HashSet::new();
+            let next = std::iter::from_fn(|| {
+                let mut priority = state.cache_priority.lock().unwrap();
+                if visible != priority.visible {
+                    visible.clone_from(&priority.visible);
+                    pending
+                        .make_contiguous()
+                        .sort_by_key(|job| !visible.contains(job.key()));
+                }
+                if let Some(key) = priority.preview.take() {
+                    if let Some(index) = pending.iter().position(|job| job.key() == key) {
+                        return pending.remove(index);
+                    }
+                }
+                pending.pop_front()
+            });
+            futures_util::stream::iter(next.map(|job| {
                 let app = app.clone();
                 async move {
                     let state = app.state::<AppState>();
@@ -95,6 +127,8 @@ pub fn start(app: tauri::AppHandle) {
                     let Ok(_activity) = crate::update_activity::Activity::enter() else {
                         return;
                     };
+                    let key = job.key().to_string();
+                    let _ = app.emit_to("main", "material-status", (&key, "下载中", epoch));
                     let result = background(async {
                         match job {
                             Job::Private(key) => state
@@ -114,8 +148,10 @@ pub fn start(app: tauri::AppHandle) {
                         }
                     })
                     .await;
-                    if let Err(error) = result {
-                        log::warn!("后台缓存未完成，后续同步或使用时可重新下载：{error}");
+                    let status = if result.is_ok() { "" } else { "下载失败" };
+                    let _ = app.emit_to("main", "material-status", (&key, status, epoch));
+                    if result.is_err() {
+                        log::warn!("后台缓存未完成，后续同步或使用时可重新下载。");
                     }
                 }
             }))

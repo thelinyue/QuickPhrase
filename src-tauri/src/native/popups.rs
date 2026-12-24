@@ -148,17 +148,31 @@ pub fn refresh(app: &tauri::AppHandle) {
 fn color(rgb: u32) -> COLORREF {
     COLORREF(rgb.swap_bytes() >> 8)
 }
-fn palette(theme: &str) -> (u32, u32) {
-    match theme {
-        "green" => (0x3e7256, 0xe9f2ec),
-        "blue" => (0x30697e, 0xe8f0f4),
-        "black" => (0x45515b, 0xedf0f2),
-        "pink" => (0x965672, 0xf5edf1),
-        "lavender" => (0x686294, 0xf0eef6),
-        "orange" => (0x9b5f30, 0xf7f0ea),
-        _ => (0x4b6479, 0xdfe8f0),
+// 自绘快捷键候选没有 WebView，跟随系统时读取 Windows 的应用模式。
+fn dark_mode(appearance: crate::model::Appearance) -> bool {
+    use crate::model::Appearance;
+    use windows::Win32::System::Registry::*;
+    match appearance {
+        Appearance::Light => false,
+        Appearance::Dark => true,
+        Appearance::System => unsafe {
+            let mut light = 1u32;
+            let mut bytes = std::mem::size_of::<u32>() as u32;
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("AppsUseLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&raw mut light).cast()),
+                Some(&mut bytes),
+            )
+            .is_ok()
+                && light == 0
+        },
     }
 }
+
 unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
     let mut ps = PAINTSTRUCT::default();
     let dc = BeginPaint(window, &mut ps);
@@ -168,13 +182,18 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
     let px = |v: i32| (v * dpi + 48) / 96;
     let width = rect.right * 96 / dpi;
     let settings = state.native.settings.read().unwrap().clone();
-    let (accent, selected) = palette(&settings.theme);
+    let dark = dark_mode(settings.appearance);
+    // 与 WebView 的正文及选中状态共用明暗规则，品牌色不进入文字配色。
+    let selected = 0x445160;
+    let foreground = if dark { 0xffffff } else { 0x000000 };
+    let muted = if dark { 0xc1c8d0 } else { 0x4b535d };
+    let surface = if dark { 0x1c232c } else { 0xffffff };
     let fill = |area: RECT, rgb: u32| {
         let brush = CreateSolidBrush(color(rgb));
         FillRect(dc, &area, brush);
         let _ = DeleteObject(brush.into());
     };
-    fill(rect, if floating { selected } else { 0xffffff });
+    fill(rect, if floating { selected } else { surface });
     let font = CreateFontW(
         -px(13),
         0,
@@ -228,7 +247,7 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
                 DI_NORMAL,
             );
         }
-        text("闪语", 42, 0, width, 34, accent);
+        text("闪语", 42, 0, width, 34, 0xffffff);
     } else {
         ROWS.with_borrow(|rows| {
             if let Some(rows) = rows {
@@ -238,9 +257,9 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
                     0,
                     width - 32,
                     30,
-                    accent,
+                    foreground,
                 );
-                text("×", width - 22, 0, width, 30, accent);
+                text("×", width - 22, 0, width, 30, foreground);
                 for (index, (title, body, custom)) in rows
                     .items
                     .iter()
@@ -249,7 +268,8 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
                     .take(rows.visible())
                 {
                     let top = 30 + 42 * (index - rows.first) as i32;
-                    if index == rows.selected {
+                    let active = index == rows.selected;
+                    if active {
                         fill(
                             RECT {
                                 left: 0,
@@ -261,15 +281,29 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
                         );
                     }
                     if index < 10 {
-                        text(&((index + 1) % 10).to_string(), 10, top, 28, 42, accent);
+                        text(
+                            &((index + 1) % 10).to_string(),
+                            10,
+                            top,
+                            28,
+                            42,
+                            if active { 0xffffff } else { foreground },
+                        );
                     }
                     let title_color = if custom.is_empty() {
                         &settings.title_color
                     } else {
                         custom
                     };
-                    let rgb = u32::from_str_radix(title_color.trim_start_matches('#'), 16)
-                        .unwrap_or(0xa6421b);
+                    let rgb = if active {
+                        0xffffff
+                    } else {
+                        u32::from_str_radix(title_color.trim_start_matches('#'), 16)
+                            .ok()
+                            .filter(|&c| c != 0xff5100)
+                            .unwrap_or(foreground)
+                    };
+                    let body_color = if active { 0xedf1f5 } else { muted };
                     if title.is_empty() || body.is_empty() {
                         text(
                             if title.is_empty() { body } else { title },
@@ -277,11 +311,11 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
                             top,
                             width - 8,
                             42,
-                            if title.is_empty() { 0x233343 } else { rgb },
+                            if title.is_empty() { body_color } else { rgb },
                         );
                     } else {
                         text(title, 32, top + 1, width - 8, 20, rgb);
-                        text(body, 32, top + 21, width - 8, 20, 0x435465);
+                        text(body, 32, top + 21, width - 8, 20, body_color);
                     }
                 }
                 text(
@@ -290,7 +324,7 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
                     rows.height - 28,
                     width - 4,
                     28,
-                    accent,
+                    foreground,
                 );
             }
         });

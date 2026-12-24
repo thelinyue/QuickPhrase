@@ -14,9 +14,12 @@ pub struct PreviewAnchor {
 #[serde(rename_all = "camelCase")]
 pub struct PreviewPayload {
     pub phrase: Phrase,
+    pub source: Option<String>,
+    pub sizes: std::collections::HashMap<String, u64>,
     pub font_size: u8,
     pub title_color: String,
     pub theme: String,
+    pub appearance: crate::model::Appearance,
     pub max_height: f64,
 }
 
@@ -70,30 +73,60 @@ mod platform {
             (outer.bottom - outer.top) - (client.bottom - client.top),
         ))
     }
-    /// 优先右下，放不下时分别向左／向上翻转；最后钳制到工作区，避开任务栏及屏幕外侧。
-    fn bounds(pointer: POINT, width: i32, height: i32, gap: i32, work: RECT) -> RECT {
-        let x = if pointer.x + gap + width <= work.right {
-            pointer.x + gap
-        } else {
-            pointer.x - gap - width
+    fn overlap(a: RECT, b: RECT) -> i64 {
+        i64::from((a.right.min(b.right) - a.left.max(b.left)).max(0))
+            * i64::from((a.bottom.min(b.bottom) - a.top.max(b.top)).max(0))
+    }
+    /// 使用悬停触发时的指针快照。按右下、左下、右上、左上的顺序试放，
+    /// 空间不足时优先避开指针、输入框及当前行，跨窗阅读时不追随鼠标移动。
+    fn bounds(state: &PreviewState, width: i32, height: i32, input: Option<RECT>) -> RECT {
+        let work = state.work;
+        let pointer = state.pointer;
+        let dx = (12.0 * state.scale).round() as i32;
+        let dy = (16.0 * state.scale).round() as i32;
+        let below = (pointer.y + dy).max(state.anchor.bottom + 1);
+        let above = (pointer.y - dy).min(state.anchor.top - 1) - height;
+        let mut candidates = Vec::with_capacity(8);
+        let mut place = |x: i32, y: i32| {
+            let left = x.clamp(work.left, (work.right - width).max(work.left));
+            let top = y.clamp(work.top, (work.bottom - height).max(work.top));
+            candidates.push(RECT {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
+            });
         };
-        let y = if pointer.y + gap + height <= work.bottom {
-            pointer.y + gap
-        } else {
-            pointer.y - gap - height
-        };
-        let x = x.clamp(work.left, (work.right - width).max(work.left));
-        let y = y.clamp(work.top, (work.bottom - height).max(work.top));
-        RECT {
-            left: x,
-            top: y,
-            right: x + width,
-            bottom: y + height,
+        for y in [below, above] {
+            for x in [pointer.x + dx, pointer.x - dx - width] {
+                place(x, y);
+            }
         }
+        if let Some(input) = input {
+            for y in [below, above] {
+                place(input.left - dx - width, y);
+                place(input.right + dx, y);
+            }
+        }
+        candidates
+            .into_iter()
+            .min_by_key(|rect| {
+                let distance_x = (rect.left - pointer.x).max(pointer.x - rect.right);
+                let distance_y = (rect.top - pointer.y).max(pointer.y - rect.bottom);
+                (
+                    contains(*rect, pointer),
+                    input.map_or(0, |r| overlap(*rect, r)),
+                    overlap(*rect, state.anchor),
+                    distance_y < dy,
+                    distance_x < dx,
+                    distance_x.max(0) + distance_y.max(0),
+                )
+            })
+            .unwrap()
     }
     /// 长文使用鼠标上下两侧中更充足的一侧，正文超出后滚动，不能在底边只留几行甚至不显示。
     fn available_height(pointer: POINT, work: RECT, scale: f64, vertical_inset: i32) -> f64 {
-        let gap = (12.0 * scale).round() as i32;
+        let gap = (16.0 * scale).round() as i32;
         let y = pointer.y.clamp(work.top, work.bottom);
         ((work.bottom - y).max(y - work.top) - gap - vertical_inset).max(0) as f64 / scale
     }
@@ -153,6 +186,7 @@ mod platform {
             source: &tauri::Window,
             phrase: Phrase,
             anchor: PreviewAnchor,
+            source_label: Option<String>,
         ) -> Result<()> {
             if ![anchor.left, anchor.top, anchor.right, anchor.bottom]
                 .iter()
@@ -168,12 +202,16 @@ mod platform {
             let scale = source
                 .scale_factor()
                 .map_err(|e| format!("无法读取话术窗口缩放：{e}"))?;
+            let mut pointer = POINT::default();
+            unsafe {
+                GetCursorPos(&mut pointer).map_err(|e| format!("无法读取鼠标位置：{e}"))?;
+            }
             let monitor = source
-                .current_monitor()
+                .monitor_from_point(pointer.x.into(), pointer.y.into())
                 .map_err(|e| format!("无法读取显示器工作区：{e}"))?
                 .ok_or("话术窗口不在可用显示器上。")?;
             let work = monitor.work_area();
-            let margin = (8.0 * scale).round() as i32;
+            let margin = (8.0 * monitor.scale_factor()).round() as i32;
             let work = RECT {
                 left: work.position.x + margin,
                 top: work.position.y + margin,
@@ -191,9 +229,8 @@ mod platform {
                 .map_err(|e| format!("无法读取话术窗口句柄：{e}"))?
                 .0 as i64;
             let mut source_bounds = RECT::default();
-            let mut pointer = POINT::default();
+            let scale = monitor.scale_factor();
             unsafe {
-                let _ = GetCursorPos(&mut pointer);
                 // 延时结束时再次核对真实鼠标，快速掠过和已经隐藏的窗口不会弹出旧预览。
                 if !IsWindowVisible(hwnd(source_handle)).as_bool() || !contains(anchor, pointer) {
                     return Ok(());
@@ -222,11 +259,28 @@ mod platform {
                 self.hide_preview(None);
                 return Ok(());
             }
+            // 只检查已授权话术的本地文件，避免悬停预览阻塞在网络共享路径上。
+            let sizes = phrase
+                .segments
+                .iter()
+                .flat_map(|s| &s.blocks)
+                .filter_map(|block| {
+                    if let crate::model::Block::File { path, .. } = block {
+                        if !path.is_empty() && !path.starts_with(r"\\") {
+                            return Some((path.clone(), std::fs::metadata(path).ok()?.len()));
+                        }
+                    }
+                    None
+                })
+                .collect();
             let payload = PreviewPayload {
                 phrase,
+                source: source_label,
+                sizes,
                 font_size: settings.font_size,
+                theme: settings.effective_theme().to_owned(),
                 title_color: settings.title_color,
-                theme: settings.theme,
+                appearance: settings.appearance,
                 max_height,
             };
             *self.preview.lock().unwrap() = PreviewState {
@@ -247,10 +301,25 @@ mod platform {
                 .emit("phrase-preview", &payload)
                 .map_err(|e| format!("无法刷新话术预览：{e}"))
         }
-        pub fn resize_preview(&self, id: &str, height: f64) -> Result<()> {
-            if !height.is_finite() || height <= 0.0 {
-                return Err("话术预览高度无效。".into());
+        pub fn resize_preview(&self, id: &str, width: f64, height: f64) -> Result<()> {
+            if !width.is_finite() || width <= 0.0 || !height.is_finite() || height <= 0.0 {
+                return Err("话术预览尺寸无效。".into());
             }
+            // 窗口标题栏或整个自绘宿主不能作为编辑区域。只避让仍属于原进程的子输入控件。
+            let input = self
+                .target
+                .lock()
+                .unwrap()
+                .clone()
+                .and_then(|target| unsafe {
+                    let focus = hwnd(target.focus);
+                    let mut rect = RECT::default();
+                    (target.hwnd != target.focus
+                        && pid(focus) == target.pid
+                        && IsWindowVisible(focus).as_bool()
+                        && GetWindowRect(focus, &mut rect).is_ok())
+                    .then_some(rect)
+                });
             let mut state = self.preview.lock().unwrap();
             let Some(payload) = &state.payload else {
                 return Ok(());
@@ -260,17 +329,12 @@ mod platform {
             }
             let preview = hwnd(self.windows.get().ok_or("Windows服务尚未启动。")?.2);
             let (horizontal_inset, vertical_inset) = unsafe { client_insets(preview)? };
-            let width = ((300.0 * state.scale).round() as i32 + horizontal_inset)
+            let width = ((width.clamp(160.0, 360.0) * state.scale).ceil() as i32
+                + horizontal_inset)
                 .min(state.work.right - state.work.left);
             let height =
                 (height.min(payload.max_height) * state.scale).ceil() as i32 + vertical_inset;
-            let rect = bounds(
-                state.pointer,
-                width,
-                height,
-                (12.0 * state.scale).round() as i32,
-                state.work,
-            );
+            let rect = bounds(&state, width, height, input);
             unsafe {
                 SetWindowPos(
                     preview,
@@ -306,6 +370,31 @@ mod platform {
     mod tests {
         use super::*;
         #[test]
+        fn preview_stays_near_pointer_and_avoids_input() {
+            let state = PreviewState {
+                scale: 1.5,
+                pointer: POINT { x: 450, y: 250 },
+                anchor: RECT {
+                    left: 250,
+                    top: 240,
+                    right: 600,
+                    bottom: 260,
+                },
+                work: RECT {
+                    left: 0,
+                    right: 1100,
+                    top: 0,
+                    bottom: 800,
+                },
+                ..Default::default()
+            };
+            let right = bounds(&state, 300, 100, None);
+            assert_eq!((right.left, right.top), (468, 274));
+            let left = bounds(&state, 300, 100, Some(right));
+            assert_eq!((left.right, left.top), (432, 274));
+            assert_eq!(overlap(left, right), 0);
+        }
+        #[test]
         fn preview_height_uses_remaining_work_area_at_each_scale() {
             for origin in [-1080, 0, 1080] {
                 let work = RECT {
@@ -315,7 +404,7 @@ mod platform {
                     bottom: origin + 1040,
                 };
                 for scale in [1.0, 1.5, 2.0] {
-                    let gap = (12.0_f64 * scale).round() as i32;
+                    let gap = (16.0_f64 * scale).round() as i32;
                     let pointer = POINT {
                         x: 100,
                         y: origin + 100,
@@ -350,7 +439,18 @@ mod platform {
                     for x in [100, 1890] {
                         for y in [100, 1000] {
                             let pointer = POINT { x: origin + x, y };
-                            let rect = bounds(pointer, width, height, gap, work);
+                            let state = PreviewState {
+                                pointer,
+                                work,
+                                scale,
+                                anchor: RECT {
+                                    top: y,
+                                    bottom: y,
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            };
+                            let rect = bounds(&state, width, height, None);
                             assert_eq!(
                                 (rect.right - rect.left, rect.bottom - rect.top),
                                 (width, height)
@@ -361,9 +461,9 @@ mod platform {
                                 assert_eq!(rect.left - pointer.x, gap);
                             }
                             if y == 1000 {
-                                assert_eq!(pointer.y - rect.bottom, gap);
+                                assert_eq!(pointer.y - rect.bottom, (16.0 * scale) as i32);
                             } else {
-                                assert_eq!(rect.top - pointer.y, gap);
+                                assert_eq!(rect.top - pointer.y, (16.0 * scale) as i32);
                             }
                             assert!(rect.left >= work.left && rect.right <= work.right);
                             assert!(rect.top >= work.top && rect.bottom <= work.bottom);

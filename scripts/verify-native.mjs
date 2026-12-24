@@ -24,7 +24,7 @@ const clipboardMarker = '闪语本机验收剪贴板';
 const dockOnly = process.argv.includes('--dock-only');
 const noticesOnly = process.argv.includes('--notices-only');
 const filter = process.argv.find(arg => arg.startsWith('--filter='))?.slice(9);
-const mainSendOnly = ['MainSend', 'SendRegression', 'SendStress', 'DockedDelivery'].includes(filter);
+const mainSendOnly = ['MainSend', 'SendRegression', 'SendStress', 'SendNativeStress', 'MixedClipboard', 'DraftRecovery', 'DockedDelivery'].includes(filter);
 const read = async filename => {
   for (let i = 0; i < 1000; i++) {
     try { return JSON.parse(await fs.readFile(filename, 'utf8')); }
@@ -69,7 +69,7 @@ const prepare = async (draft = '', ctrlEnter = false, stay = false) => {
   if (stay) return;
   await invoke('window_action', { action: 'show' });
   // 页面重载后用非拖动区域的真实点击返回客户端，避免标题栏拖动占用系统鼠标捕获。
-  const tab = await page.locator('.content-tabs button.active').boundingBox();
+  const tab = await page.locator('.main-scope-tabs button.active').boundingBox();
   for (let i = 0; i < 3; i++) {
     foreground = await native(['-Action', 'focus', '-Handle', mainHandle, '-X', String(Math.round(tab.x + tab.width / 2)), '-Y', String(Math.round(tab.y + tab.height / 2))]);
     if (foreground.foreground === Number(mainHandle)) break;
@@ -94,7 +94,8 @@ const test = async (name, fn) => {
   catch (error) {
     const messages = page && !page.isClosed() ? await page.locator('[role="status"],[role="alert"]').allTextContents().catch(() => []) : [];
     if (page && !page.isClosed()) await page.screenshot({ path: path.join(root, 'failure.png') }).catch(() => {});
-    results.push({ name, passed: false, error: String(error), messages }); throw error;
+    const notices = page && !page.isClosed() ? await invoke('pending_delivery_notices').catch(() => []) : [];
+    results.push({ name, passed: false, error: String(error), messages, notices }); throw error;
   }
 };
 const deliver = (id, mode, target, kind = 'phrase') => invoke('deliver_content', { id, kind, mode, target });
@@ -154,7 +155,7 @@ try {
   await page.locator('.main-window').waitFor();
   const library = await invoke('get_library');
   assert.equal(library.dataDir, path.join(root, 'data'));
-  const settings = { ...library.settings, dock: false, searchHotkey: '8', quickSearchHotkey: '', windowHotkey: '9', commonHotkey: '0' };
+  const settings = { ...library.settings, draftPolicy: 'append', dock: false, searchHotkey: '8', quickSearchHotkey: '', windowHotkey: '9', commonHotkey: '0' };
   // 无可吸附目标时主窗口应隐藏，先等待后台服务并关闭吸附，再进入独立窗口验收。
   await poll(async () => {
     try { await invoke('save_settings', { settings }); return true; }
@@ -228,7 +229,75 @@ try {
         previous = state;
       }).observe(document.querySelector('.main-footer'), { subtree: true, childList: true, characterData: true });
     });
-    if (filter === 'SendRegression' || filter === 'SendStress') {
+    if (filter === 'MixedClipboard') {
+      await test('MixedClipboard 同一图文分别走逐块插入和一次复制粘贴', async () => {
+        await prepare('');
+        const result = await deliver(fixtures.mixed, 'insert', await invoke('get_target'));
+        assert.equal(result.status, 'submitted');
+        const reference = output((await receipt()).events);
+        assert.deepEqual(reference, ['甲', '图:256x256', '乙']);
+        await prepare('', false, true);
+        await invoke('copy_phrase', { id: fixtures.mixed });
+        await native(['-Action', 'key', '-Ctrl', '-Key', '86']);
+        await poll(async () => (await receipt()).events.some(e => e.kind.startsWith('paste-')), '一次图文粘贴');
+        const observed = (await receipt()).events.filter(e => e.kind.startsWith('paste-'));
+        results.push({ name: '一次粘贴宿主读取格式', formats: observed.map(e => e.kind), matches: JSON.stringify(output(observed)) === JSON.stringify(reference), passed: true });
+        assert.equal((await sent()).length, 0);
+      });
+      return;
+    }
+    if (filter === 'DraftRecovery') {
+      await test('DraftRecovery 已有草稿整条转为插入或停止', async () => {
+        const id = await savePhrase({ title: '草稿保护', segments: ['一', '二'].map(value => ({ blocks: [text(value)] })) });
+        for (const draftPolicy of ['insert', 'stop']) {
+          await invoke('save_settings', { settings: { ...settings, draftPolicy } });
+          await prepare('已有');
+          const result = await deliver(id, 'send', await invoke('get_target'));
+          const observed = await receipt();
+          assert.equal((await sent()).length, 0);
+          assert.equal(observed.draft.replaceAll('\r',''), draftPolicy === 'insert' ? '已有一\n二' : '已有');
+          assert.equal(result.status, draftPolicy === 'insert' ? 'submitted' : 'failed');
+        }
+      });
+      await test('DraftRecovery 同窗切换再返回，后续段停止', async () => {
+        await invoke('save_settings', { settings: { ...settings, draftPolicy: 'insert', interval: 1000 } });
+        const id = await savePhrase({ title: '同窗切换', segments: ['甲', '乙'].map(value => ({ blocks: [text(value)] })) });
+        await prepare('');
+        const current = await invoke('get_library');
+        const key = 'private:' + current.libraryId + ':phrase:' + id + ':' + current.privateRevisions['phrase:' + id];
+        const pending = deliver(key, 'send', await invoke('get_target'));
+        await poll(async () => (await sent()).length === 1, '空草稿提交首段');
+        await control('switch-session');
+        const result = await pending;
+        assert.equal(result.status, 'interrupted');
+        assert.deepEqual(output((await receipt()).events), ['甲', '发送:甲:Enter']);
+        await invoke('dismiss_delivery_notice', { id: (await invoke('pending_delivery_notices')).find(item => item.remaining === 1).id });
+      });
+      await test('DraftRecovery 第二段拒绝粘贴后只允许插入最后一段', async () => {
+        await invoke('save_settings', { settings: { ...settings, interval: 1000 } });
+        const id = await savePhrase({ title: '恢复验证', segments: ['一', '二', '三'].map(value => ({ blocks: [text(value)] })) });
+        await prepare('');
+        const button = row(id).locator('.row-send');
+        await button.evaluate(el => el.scrollIntoView({ block: 'center' }));
+        await clickNative(button);
+        await poll(async () => (await sent()).length === 1, '提交首段');
+        await control('ignore-next-paste');
+        await poll(async () => !await button.isDisabled(), '第二段停止');
+        const pending = (await invoke('pending_delivery_notices')).find(item => item.remaining === 1);
+        assert.ok(pending);
+        const notice = pending.id;
+        assert.deepEqual((await invoke('preview_remaining', { notice })).map(([index]) => index), [2]);
+        await assert.rejects(invoke('insert_remaining', { notice, indices: [1] }));
+        await prepare('核对后');
+        const inserted = await invoke('insert_remaining', { notice, indices: [2] });
+        assert.equal(inserted.mode, 'insert');
+        assert.equal((await receipt()).draft, '核对后三');
+        assert.equal((await sent()).length, 0);
+        await assert.rejects(invoke('insert_remaining', { notice, indices: [2] }));
+      });
+      return;
+    }
+    if (['SendRegression', 'SendStress', 'SendNativeStress'].includes(filter)) {
       // 按钮仍在主窗口原位，但宿主移到另一侧，避免用 SetForegroundWindow 冒充真实鼠标点击。
       await native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(client.rect.left > 450 ? 0 : client.rect.right + 10),'-Y','40','-Width','420','-Height','400']);
       const button = row(fixtures.pure).locator('.row-send');
@@ -295,7 +364,9 @@ try {
           } finally {await fs.writeFile(image.path,original);}
         });
       } else {
-        await test('SendStress 连续100次纯文字',async()=>{
+        // 保留原有 WinForms OLE 压测，单次 Win32 读取通过独立筛选器做对照。
+        if (filter === 'SendNativeStress') await control('native-text-paste');
+        await test(filter + ' 连续100次纯文字',async()=>{
           const second=row(b).locator('.row-send');
           await prepare('',false,true); await page.evaluate(()=>{window.qaSendTrace=[];});
           for(let i=1;i<=100;i++) {
@@ -311,8 +382,14 @@ try {
           assert.deepEqual(output(events),Array(50).fill(['甲','发送:甲:Enter','这是 B','发送:这是 B:Enter']).flat());
           const timing=events.filter(e=>e.kind==='send').map((e,i)=>e.at-clicks[i].click);
           const feedback=clicks.map(e=>trace.find(s=>s.at>=e.click&&s.stop&&s.summary)?.at-e.click);
+          const enabled = clicks.map((e, index) => {
+            const start = trace.find(s => s.at >= e.click && s.stop);
+            const end = trace.find(s => s.at >= start?.at && !s.stop);
+            assert.ok(end && (!clicks[index + 1] || end.at <= clicks[index + 1].click), '下一次点击前应结束上一轮忙碌状态');
+            return end.at - e.click;
+          });
           const p95=timing.slice().sort((a,b)=>a-b)[94], maxFeedback=Math.max(...feedback);
-          results.push({name:'100次宿主按键耗时',timing,feedback,p95,maxFeedback,passed:p95<=200&&maxFeedback<=50});
+          results.push({name:'100次宿主按键耗时',timing,feedback,enabled,p95,maxFeedback,passed:p95<=200&&maxFeedback<=50});
           console.log({p95,maxFeedback});assert.ok(p95<=200&&maxFeedback<=50);
         });
       }
@@ -466,20 +543,23 @@ try {
     assert.equal(await page.evaluate(() => window.__qaMenuPrevented), true); await page.keyboard.press('Escape');
   });
 
-  await test('悬停不跳动；选中 A、双击发送 B 只提交一次', async () => {
-    await prepare('已有草稿：'); await row(a).click();
+  await test('话术正文双击只发送一次，悬停文字不跳动', async () => {
+    await prepare('已有草稿：');
     const before = await row(b).locator('.row-title').boundingBox(); await row(b).hover();
     assert.equal((await row(b).locator('.row-title').boundingBox()).x, before.x);
     await page.screenshot({ path: path.join(root, 'main-hover.png') });
-    await row(b).locator('.row-send').dblclick({ delay: 250 }); await poll(async () => (await sent()).length > 0, '发送 B'); await delay(350);
+    await row(b).locator('.row-title').dblclick(); await poll(async () => (await sent()).length > 0, '发送 B');
+    await delay(await invoke('double_click_time'));
     assert.equal((await sent()).length, 1); assert.equal((await sent())[0].value.text, '已有草稿：这是 B');
-    assert.equal(await row(a).getAttribute('aria-selected'), 'true');
+    assert.equal(await row(b).getAttribute('aria-selected'), 'false');
     assert.equal((await receipt()).events.filter(e => e.kind === 'paste-text').length, 1);
     assert.equal((await native(['-ClipboardExpected', '这是 B'])).clipboardMatches, true);
   });
-  await test('双击正文插入并保留草稿；右键直接发送使用同一流程', async () => {
-    await prepare('已有草稿：'); await row(b).locator('.row-title').dblclick(); await poll(async () => (await receipt()).draft === '已有草稿：这是 B', '双击插入');
+  await test('话术正文单击插入并保留草稿，右键直接发送', async () => {
+    await prepare('已有草稿：'); await row(b).locator('.row-title').click(); await poll(async () => (await receipt()).draft === '已有草稿：这是 B', '单击插入');
     assert.equal((await sent()).length, 0);
+    assert.equal((await receipt()).events.filter(e => e.kind === 'paste-text').length, 1);
+    await poll(async () => await row(b).getAttribute('aria-selected') === 'false', '插入后清除高亮');
     await prepare(); await row(b).click({ button: 'right' }); await page.getByRole('menuitem', { name: '直接发送', exact: true }).click();
     await poll(async () => (await sent()).length === 1, '右键发送'); assert.equal((await sent())[0].value.text, '这是 B');
   });
@@ -496,7 +576,7 @@ try {
       shortId ||= id;
     }
   }
-  await test('独立短语编辑16字限制、单击选中、双击插入和原生菜单新增', async () => {
+  await test('独立短语编辑16字限制、单击插入、双击发送和原生菜单新增', async () => {
     await page.getByRole('button', { name: '新增常用短语', exact: true }).click(); const editor = await routeWindow('common-editor');
     const input = editor.getByRole('textbox', { name: '短语内容', exact: true });
     await input.fill('字'.repeat(15) + '😀尾'); assert.equal(Array.from(await input.inputValue()).length, 16); assert.equal(await input.inputValue(), '字'.repeat(15) + '😀');
@@ -505,9 +585,10 @@ try {
     shortId = (await invoke('get_library')).commonPhrases[0].id;
     await assert.rejects(invoke('save_common_phrase', { phrase: { id: '', text: '字'.repeat(17), position: 0 } }), /16/);
     await poll(async () => (await commonIds(page)).includes(shortId), '主窗短语栏同步');
-    await prepare('已有草稿：'); await common(shortId).click(); await delay(200);
-    assert.equal(await common(shortId).getAttribute('aria-selected'), 'true'); assert.equal((await receipt()).draft, '已有草稿：'); assert.equal((await sent()).length, 0);
-    await common(shortId).dblclick(); await poll(async () => (await receipt()).draft === '已有草稿：好的，稍等一下', '常用短语双击插入'); assert.equal((await sent()).length, 0);
+    await prepare('已有草稿：'); await common(shortId).click();
+    await poll(async () => (await receipt()).draft === '已有草稿：好的，稍等一下', '常用短语单击插入'); assert.equal((await sent()).length, 0);
+    await prepare('已有草稿：'); await common(shortId).dblclick();
+    await poll(async () => (await sent()).length === 1, '常用短语双击发送'); assert.equal((await sent())[0].value.text, '已有草稿：好的，稍等一下');
     await prepare('已有草稿：'); await common(shortId).click({ button: 'right' }); await menuSelect(0, 'common-menu.png');
     const added = await routeWindow('common-editor');
     assert.equal(await added.getByRole('textbox', { name: '短语内容', exact: true }).inputValue(), '');
@@ -689,7 +770,7 @@ try {
       await invoke('save_settings', { settings });
     }
   });
-  await test('提示：底栏等待、展开及无激活显示时路由回执', async () => {
+  await test('提示：主窗优先，最小化后在短语栏显示紧凑回执', async () => {
     for (const notice of await invoke('pending_delivery_notices')) await invoke('dismiss_delivery_notice', { id: notice.id });
     const dockExe = path.join(root, 'ShanyuDockHost.exe');
     const dockEvents = path.join(root, 'dock-events.json'); const dockControls = path.join(root, 'dock-control.json');
@@ -709,6 +790,20 @@ try {
       const state = await native(['-Handle', commonHandle]); const box = await input.boundingBox();
       return { y: state.rect.top + box.y * await commonDock.evaluate(() => window.devicePixelRatio), state };
     };
+    const mainProgress = page.locator('.main-footer');
+    const mainTarget = await invoke('get_target', {}, commonDock);
+    await control('hold', { milliseconds: 6500 });
+    const mainTask = invoke('deliver_content', { id: b, kind: 'phrase', mode: 'insert', target: mainTarget }, commonDock);
+    await mainProgress.getByText(/等待剪贴板释放/).waitFor({ timeout: 2500 });
+    assert.equal(await commonDock.locator('.dock-notice-progress').count(), 0);
+    await mainProgress.getByRole('button', { name: '停止' }).evaluate(button => button.click());
+    assert.match((await mainTask).error, /取消/);
+    await mainProgress.getByText(/取消/).waitFor();
+    for (const item of await invoke('pending_delivery_notices')) await invoke('dismiss_delivery_notice', { id: item.id });
+    await poll(async () => (await receipt()).events.some(e => e.kind === 'clipboard-released'), '主窗测试释放剪贴板', 200);
+    await native(['-Action', 'minimize', '-Handle', mainHandle]);
+    await native(['-Action', 'focus', '-Handle', String(info.hwnd)]); await control('focus', {}, dockControls);
+    commonHandle = await waitForDock();
     const before = await screenY();
     assert.equal(before.state.foreground, info.hwnd);
     const target = await invoke('get_target', {}, commonDock);
@@ -716,6 +811,8 @@ try {
     const task = invoke('deliver_content', { id: b, kind: 'phrase', mode: 'insert', target }, commonDock);
     const progress = commonDock.locator('.dock-notice-progress');
     await progress.getByText('正在等待剪贴板释放…').waitFor({ timeout: 2500 });
+    assert.ok((await progress.boundingBox()).width <= 360);
+    assert.equal(await commonDock.locator('.common-dock').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
     const during = await screenY();
     await progress.getByRole('button', { name: '停止' }).evaluate(button => button.click());
     const report = await task;
@@ -731,9 +828,10 @@ try {
     assert.ok(Math.abs(before.y - expanded.y) <= 2, `展开提示不应移动常用短语栏：${before.y} -> ${expanded.y}`);
     assert.equal(expanded.state.foreground, info.hwnd, '展开提示不抢目标焦点');
     await commonDock.screenshot({ path: path.join(root, 'delivery-dock-notice.png') });
-    await invoke('save_settings', { settings: { ...dockSettings, dockCommon: false } });
-    await poll(() => commonDock.isClosed(), '隐藏来源底栏');
+    await native(['-Action', 'restore', '-Handle', mainHandle]);
+    await native(['-Action', 'focus', '-Handle', String(info.hwnd)]); await control('focus', {}, dockControls);
     await page.locator('.footer-notice-line[role=alert]').getByText(/取消/).waitFor();
+    await commonDock.locator('.dock-notice-row').getByText(/取消/).waitFor({ state: 'detached' });
     const mainRect = (await native(['-Handle', mainHandle])).rect;
     await native(['-Action', 'move', '-Handle', mainHandle, '-X', String(mainRect.left), '-Y', String(mainRect.top), '-Width', '300', '-Height', '400']);
     await delay(250);
@@ -741,7 +839,7 @@ try {
     const footer = page.locator('.main-footer');
     const geometry = () => footer.evaluate(el => ({
       height: el.getBoundingClientRect().height,
-      positions: [...el.querySelectorAll(':scope > button, .brand-update')].map(b => b.getBoundingClientRect().x),
+      positions: [...el.querySelectorAll(':scope > button')].map(b => b.getBoundingClientRect().x),
     }));
     const beforeExpand = await geometry();
     assert.equal(beforeExpand.height, 34);
@@ -775,14 +873,18 @@ try {
       }, containerClass);
       assert.ok(layout.height <= 100 && layout.scroll && layout.buttonTop >= layout.noticeTop && layout.buttonBottom <= layout.noticeBottom && layout.actionBottom <= 400, `${containerClass} 长提示不得挤掉操作区或关闭按钮`);
     }
-    await invoke('save_settings', { settings: dockSettings });
-    commonHandle = await waitForDock();
-    await commonDock.locator('.dock-notice-row').getByText(/取消/).waitFor();
-    await poll(async () => await page.locator('.footer-notice-line[role=alert]').filter({hasText:/取消/}).count() === 0, '回执返回底栏');
-    assert.equal((await native(['-Handle', commonHandle])).foreground, info.hwnd, '重新显示底栏不抢焦点');
-    await commonDock.getByRole('button', { name: '关闭提示' }).evaluate(button => button.click());
+    await trigger.evaluate(button => button.click());
+    await page.getByRole('region', { name: '提示详情' }).getByRole('button', { name: '关闭提示' }).evaluate(button => button.click());
     await poll(async () => (await invoke('pending_delivery_notices')).length === 0, '逐条确认回执');
     await poll(async () => (await receipt()).events.some(e => e.kind === 'clipboard-released'), '释放剪贴板', 200);
+    const short = await invoke('save_common_phrase', { phrase: { id: '', text: '短语回执验收', position: 0 } });
+    await control('reset', { draft: '短语草稿：' }, dockControls);
+    await control('focus', {}, dockControls);
+    await common(short, commonDock).evaluate(button => button.click());
+    await mainProgress.getByText('已提交插入', { exact: true }).waitFor();
+    assert.equal(await commonDock.locator('.dock-notice-success').count(), 0);
+    assert.equal((await read(dockEvents)).events.filter(event => event.kind === 'paste-text').length, 1);
+    await invoke('delete_item', { id: short, kind: 'common' });
     await control('close', {}, dockControls); await invoke('save_settings', { settings });
   });
   await test('输入焦点变化中断，取消与后端防重入', async () => {
@@ -794,7 +896,7 @@ try {
   });
   await test('文件库原生图标、双击文件、失效保留和重新关联', async () => {
     await invoke('add_files', { categoryId: fileRoot, paths: [filePath] }); const linked = (await invoke('get_library')).files[0];
-    await page.getByRole('button', { name: '文件', exact: true }).click(); await row(linked.id).locator('img').waitFor();
+    await page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true }).click(); await row(linked.id).locator('img').waitFor();
     await poll(async () => row(linked.id).locator('img').evaluate(img => img.naturalWidth > 0), '文件系统图标');
     await row(linked.id).click(); await page.screenshot({ path: path.join(root, 'files.png') });
     await prepare(); await row(linked.id).locator('.row-title').dblclick(); await poll(async () => (await receipt()).events.some(e => e.kind === 'paste-files'), '文件粘贴'); assert.equal((await sent()).length, 0);
@@ -802,7 +904,7 @@ try {
     const report = await deliver(linked.id, 'insert', await prepare(), 'file'); assert.equal(report.status, 'failed'); assert.match(report.error, /失效/);
     await invoke('relink_file', { id: linked.id, path: `${filePath}.moved`, categoryId: fileRoot }); assert.equal((await invoke('get_library')).files[0].missing, false);
     await invoke('delete_item', { id: linked.id, kind: 'file' }); await fs.access(`${filePath}.moved`); await fs.rename(`${filePath}.moved`, filePath);
-    await invoke('add_files', { categoryId: fileRoot, paths: [filePath] }); await page.getByRole('button', { name: '话术', exact: true }).click();
+    await invoke('add_files', { categoryId: fileRoot, paths: [filePath] }); await page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true }).click();
   });
   await test('搜索附件名高亮、上下选择、Enter 插入和 Esc 关闭', async () => {
     await prepare(); const search = page.getByRole('textbox', { name: '搜索话术、文件' }); await search.fill('发送验收');
@@ -828,7 +930,7 @@ try {
   await test('设置八页、完整备份与 Excel、事务回滚和缓存边界', async () => {
     await page.getByRole('button', { name: '设置', exact: true }).click(); await poll(async () => context.pages().some(p => p.url().includes('#settings')), '设置窗口');
     const settingsPage = context.pages().find(p => p.url().includes('#settings')); await settingsPage.locator('.settings-layout').waitFor();
-    for (const tab of ['常用设置', '界面设置', '吸附设置', '导入数据', '导出数据', '快捷键', '缓存管理', '关于']) { await settingsPage.getByRole('button', { name: tab, exact: true }).click(); assert.equal(await settingsPage.locator('.settings-content').isVisible(), true); }
+    for (const tab of ['常用设置', '界面设置', '吸附设置', '导入数据', '导出数据', '快捷键', '数据管理', '关于']) { await settingsPage.getByRole('button', { name: tab, exact: true }).click(); assert.equal(await settingsPage.locator('.settings-content').isVisible(), true); }
     await settingsPage.screenshot({ path: path.join(root, 'settings.png') }); await settingsPage.getByRole('button', { name: '关闭窗口', exact: true }).click();
     const backupPath = path.join(root, '备份.zip'); const templatePath = path.join(root, '模板.xlsx');
     await transfer('export_data', { path: backupPath, kind: 'backup', categoryId: null }); await invoke('export_template', { path: templatePath });
@@ -905,7 +1007,7 @@ try {
       await native(['-Action', 'focus', '-Handle', commonHandle, '-X', String(Math.round(box.x + box.width / 2)), '-Y', String(Math.round(box.y + box.height / 2))]); await delay(150);
       assert.equal((await invoke('get_target', {}, commonDock)).hwnd, info.hwnd);
     };
-    await prepareDock('底部草稿：'); await common(shortId, commonDock).dblclick(); await poll(async () => (await read(dockEvents)).draft === `底部草稿：${short.text}`, '底部双击插入');
+    await prepareDock('底部草稿：'); await common(shortId, commonDock).click(); await poll(async () => (await read(dockEvents)).draft === `底部草稿：${short.text}`, '底部单击插入');
     assert.equal((await read(dockEvents)).events.filter(e => e.kind === 'send').length, 0);
     await prepareDock('底部草稿：'); await common(shortId, commonDock).click({ button: 'right' }); await menuSelect(0, 'common-dock-menu.png');
     const added = await routeWindow('common-editor');
@@ -921,7 +1023,7 @@ try {
     await control('close', {}, dockControls); await poll(async () => !(await native(['-Handle', commonHandle])).visible, '关闭目标隐藏横条');
   });
   };
-  const verifyDockedDelivery = () => test('DockedDelivery 切换目标后点击话术箭头直发', async () => {
+  const verifyDockedDelivery = () => test('DockedDelivery 切换目标后直发，以及吸附常用短语原生单击和双击', async () => {
     const secondEvents = path.join(root, 'dock-events.json');
     const secondControl = path.join(root, 'dock-control.json');
     const exe = path.join(root, 'ShanyuDockHost.exe');
@@ -946,7 +1048,7 @@ try {
           && main.frame.right === target.frame.left && main.frame.top === target.frame.top;
       }, '侧栏吸附到本次选择的宿主');
     };
-    const click = async (button, commands, handle = mainHandle) => {
+    const click = async (button, commands, handle = mainHandle, options = {}) => {
       const box = await button.boundingBox();
       assert.ok(box);
       const { clientOrigin, dpi } = await native(['-Handle', handle]);
@@ -954,12 +1056,13 @@ try {
         window: Number(handle),
         x: Math.round(clientOrigin.x + (box.x + box.width / 2) * dpi / 96),
         y: Math.round(clientOrigin.y + (box.y + box.height / 2) * dpi / 96),
+        ...options,
       }, commands);
     };
     const submitted = async file => (await read(file)).events.filter(e => e.kind === 'send').map(e => e.value.text);
 
     await select(first, controlPath);
-    await click(page.locator('.content-tabs button.active'), controlPath);
+    await click(page.locator('.main-scope-tabs button.active'), controlPath);
     await poll(async () => (await native(['-Handle', mainHandle])).foreground === Number(mainHandle), '先激活闪语主窗口');
     await click(row(a).locator('.row-send'), controlPath);
     await poll(async () => (await submitted(eventsPath)).length === 1, '从闪语主窗口直发');
@@ -970,6 +1073,31 @@ try {
     await poll(async () => (await submitted(secondEvents)).length === 1, '切换目标后点击同一个话术箭头');
     assert.deepEqual(await submitted(secondEvents), ['这是 A']);
     assert.deepEqual(await submitted(eventsPath), ['已有草稿：这是 A']);
+
+    const short = await invoke('save_common_phrase', { phrase: { id: '', text: '短语连击验收', position: 0 } });
+    await invoke('save_settings', { settings: { ...settings, dock: true, dockSide: 'left', showCommon: true, dockCommon: true } });
+    await select(second, secondControl);
+    const bottom = await routeWindow('common-dock');
+    const bottomHandle = String((await native(['-ProcessId', String(app.pid), '-Title', '常用短语 · 闪语'])).handle);
+    await poll(async () => (await native(['-Handle', bottomHandle])).visible, '短语底栏显示');
+    await control('reset', { draft: '保留：' }, secondControl);
+    await click(common(short), secondControl);
+    await poll(async () => (await read(secondEvents)).draft === '保留：短语连击验收', '主窗口短语原生单击插入');
+    assert.deepEqual(await submitted(secondEvents), []);
+    await control('reset', { draft: '保留：' }, secondControl);
+    await click(common(short, bottom), secondControl, bottomHandle, { doubleClick: true });
+    await poll(async () => (await submitted(secondEvents)).length === 1, '吸附短语原生双击发送');
+    await delay(await invoke('double_click_time'));
+    assert.deepEqual(await submitted(secondEvents), ['保留：短语连击验收']);
+    assert.deepEqual((await read(secondEvents)).events.filter(event => event.kind === 'paste-text').map(event => event.value), ['短语连击验收']);
+    assert.equal((await native(['-Handle', bottomHandle])).foreground, second.hwnd);
+
+    await control('reset', { draft: '切换：' }, secondControl);
+    await click(common(short, bottom), secondControl, bottomHandle, { blurAfter: true });
+    await delay(await invoke('double_click_time'));
+    const changed = await read(secondEvents);
+    assert.ok(changed.events.some(event => event.kind === 'focus-changed'));
+    assert.ok(!changed.events.some(event => event.kind.startsWith('paste-') || event.kind === 'send'));
   });
   await (filter === 'DockedDelivery' ? verifyDockedDelivery() : mainSendOnly ? verifyMainSend() : verifyOtherCases());
 } catch (error) {

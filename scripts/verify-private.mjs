@@ -16,10 +16,14 @@ await fs.copyFile(path.resolve(process.env.SHANYU_TEAM_SERVER_EXE), serverExe);
 const serverData = path.join(evidence, 'server'), checks = [];
 const initial = randomUUID(), password = randomUUID(), otherPassword = randomUUID(), nextOtherPassword = randomUUID();
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const colorsOnly = process.argv.includes('--category-colors-only');
 const port = async () => { const s = net.createServer(); await new Promise(r => s.listen(0, '127.0.0.1', r)); const p = s.address().port; await new Promise(r => s.close(r)); return p; };
 const apiPort = await port(), base = `http://127.0.0.1:${apiPort}`;
 const until = async (work, accept = v => !!v, timeout = 15000) => { const start = Date.now(); while (Date.now() - start < timeout) { try { const v = await work(); if (accept(v)) return v; } catch {} await delay(60); } throw new Error('等待联调结果超时'); };
-const check = async (label, work) => { await work(); checks.push(label); console.log('通过：' + label); };
+const check = async (label, work) => {
+  if (colorsOnly && !['默认关闭', '第二设备接入', '个人云库拉取'].some(prefix => label.startsWith(prefix))) return;
+  await work(); checks.push(label); console.log('通过：' + label);
+};
 const startServer = () => spawn(serverExe, [], { cwd: repo, windowsHide: true, stdio: 'ignore', env: { ...process.env, SHANYU_DATA_DIR: serverData, SHANYU_LISTEN: `127.0.0.1:${apiPort}`, SHANYU_ADMIN_USERNAME: 'qa-admin', SHANYU_ADMIN_PASSWORD: initial } });
 let service = startServer(), app, browser, page, context, token;
 const api = async (method, route, data) => { const r = await fetch(`${base}/api/${route}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) }); assert.ok(r.ok, `接口返回 ${r.status}`); return r.json(); };
@@ -141,6 +145,14 @@ try {
     await invoke('team_login', { server: base, username: 'qa-admin', password }); await firstEnable(); await synced();
     assert.equal((await invoke('get_library')).libraryId, ownerLibrary);
   });
+  const upgradeSeed = { kind: 'phrase', parentId: root, position: 0 };
+  const emptyColor = await invoke('save_category', { category: { ...upgradeSeed, id: '', name: '同步补色', background: '' } });
+  const customColor = await invoke('save_category', { category: { ...upgradeSeed, id: '', name: '远端已有色', background: '#123456' } });
+  const syncedCategories = ids => until(() => api('GET', 'me/private/snapshot'), snapshot => ids.every(id => snapshot.records.some(r => r.kind === 'category' && r.id === id && r.value)));
+  const remoteColor = (snapshot, id) => snapshot.records.find(r => r.kind === 'category' && r.id === id).value.background || '';
+  const beforeColors = await syncedCategories([emptyColor, customColor]);
+  assert.equal(remoteColor(beforeColors, emptyColor), '');
+  assert.equal(remoteColor(beforeColors, customColor), '#123456');
   await startClient('device-b');
   await check('第二设备接入保留相同 ID；同步后图片与附件自动缓存', async () => {
     await invoke('team_login', { server: base, username: 'qa-admin', password });
@@ -149,6 +161,17 @@ try {
     const ready = await until(() => invoke('get_library'), l => l.privateReady[phraseId]);
     const file = ready.phrases[0].segments[0].blocks[2].path; assert.equal(await fs.readFile(file, 'utf8'), 'private-qa-attachment'); assert.notEqual(file, external);
     oldEdit = { phrase: ready.phrases[0], libraryId: ready.libraryId, revision: ready.privateRevisions[`phrase:${phraseId}`] };
+  });
+  await check('个人云库拉取后补齐空色，远端已有色保留，恢复默认后保持为空', async () => {
+    const presetColors = ['#dbe9f7', '#d6eee8', '#eee4f7', '#fce6d5', '#f4e1e9', '#f6edcf', '#e5eed6', '#e3e8ef'];
+    const upgraded = await until(() => api('GET', 'me/private/snapshot'), snapshot => presetColors.includes(remoteColor(snapshot, emptyColor)));
+    assert.equal(remoteColor(upgraded, customColor), '#123456');
+    const local = (await invoke('get_library')).categories.find(c => c.id === emptyColor);
+    assert.equal(local.background, remoteColor(upgraded, emptyColor));
+    await invoke('save_category', { category: { ...local, background: '' } });
+    await until(() => api('GET', 'me/private/snapshot'), snapshot => remoteColor(snapshot, emptyColor) === '');
+    await synced();
+    assert.equal((await invoke('get_library')).categories.find(c => c.id === emptyColor).background, '');
   });
   await check('退出后个人库可离线增删改；改动不会上传其他账号', async () => {
     await invoke('team_logout'); const library = await invoke('get_library'); assert.equal(library.libraryId, oldEdit.libraryId); assert.equal(library.privateReady[phraseId], true);

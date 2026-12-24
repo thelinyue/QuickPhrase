@@ -94,7 +94,7 @@ async function memberCandidate(expected = true, letters = false, invalidate, del
       const triggers = log.split('\n').filter(line => /隔离按键：code=(89|67)，/.test(line));
       assert.ok(triggers.length >= 8 && triggers.every(line => line.includes('吞键=false')));
       assert.ok(imeSamples.every(sample => !sample.events.some(e => e.kind === 'send' || e.kind.startsWith('paste-'))));
-    } else if (!deliver) assert.equal((await until(async () => JSON.parse(await fs.readFile(events, 'utf8')))).events.length, 0);
+    } else if (!deliver) assert.equal((await until(async () => JSON.parse(await fs.readFile(events, 'utf8')))).events.filter(event => !['input-focus', 'input-blur'].includes(event.kind)).length, 0);
   } finally {
     if (deliver && host.exitCode === null) {
       const clipboard = await native([]).catch(() => null);
@@ -131,7 +131,7 @@ async function startClient(device) {
 async function settings(alias = '账号') {
   await invoke('plugin:webview|create_webview_window', { options: { label: 'settings', title: '设置 · 闪语', url: 'index.html#settings?' + new URLSearchParams({ tab: alias }), width: 594, height: 620, decorations: false } });
   const view = await until(() => context.pages().find(p => !p.isClosed() && p.url().includes('#settings')));
-  await hook(view); await view.getByRole('heading', { name: '账号', exact: true }).waitFor(); return view;
+  await hook(view); await view.getByRole('heading', { name: '账号与团队', exact: true }).waitFor(); return view;
 }
 const click = locator => locator.evaluate(el => el.click());
 // 关闭原生窗口而非仅销毁调试目标，否则管理窗口仍存在，会按设计暂停业务快捷键。
@@ -201,7 +201,7 @@ try {
     assert.equal(syncLabel.wrap, 'nowrap'); assert.equal(syncLabel.lines, 1);
     await view.screenshot({ path: path.join(evidence, 'account-sharing.png') }); await closeView(view);
   });
-  await check('分享话术个人快捷键独立保存，同键候选可选且缺失素材整条拒绝', async () => {
+  await check('分享话术个人快捷键独立保存，同键候选插入完整图文和附件', async () => {
     const epoch = (await invoke('get_team_status')).sessionEpoch;
     const bind = shortcut => invoke('save_member_shortcut', { id: oldKey, shortcut, sessionEpoch: epoch });
     await assert.rejects(invoke('save_member_shortcut', { id: oldKey, shortcut: 'Ctrl+K', sessionEpoch: epoch - 1 }));
@@ -232,8 +232,9 @@ try {
       const ownKey = `private:${ownLibrary.libraryId}:phrase:${ownId}:${ownLibrary.privateRevisions[`phrase:${ownId}`]}`;
       assert.deepEqual(payload.phrases.map(p => p.id).sort(), [ownKey, oldKey].sort());
       const index = payload.phrases.findIndex(p => p.id === oldKey); assert.ok(index >= 0);
-      await assert.rejects(invoke('submit_shortcut_candidate', { index, mode: 'insert' }), /素材未缓存/);
-      assert.equal((await until(async () => JSON.parse(await fs.readFile(events, 'utf8')))).events.length, 0, '缺失素材不得部分投递');
+      await invoke('submit_shortcut_candidate', { index, mode: 'insert' });
+      const result = await until(async () => JSON.parse(await fs.readFile(events, 'utf8')), data => data.events.some(event => event.kind === 'paste-files'));
+      assert.deepEqual(result.events.map(event => event.kind).filter(kind => kind === 'send' || kind.startsWith('paste-')), ['paste-text', 'paste-image', 'paste-files']);
       await native(['-Action', 'key', '-Key', '122', '-Ctrl', '-Shift']); await until(() => invoke('get_shortcut_candidates'));
       await bind(''); assert.equal(await invoke('get_shortcut_candidates'), null);
       await bind('Ctrl+Shift+F11');
@@ -301,22 +302,22 @@ try {
     const view = await settings();
     const count = view.getByRole('button', { name: '13 人使用', exact: true }); await count.waitFor();
     assert.match(await count.locator('..').innerText(), /已选 1 个分类.*13 人使用/s);
-    const summaryLayout = () => count.evaluate(el => { const range = el.parentElement.firstElementChild.getBoundingClientRect(); const count = el.getBoundingClientRect(); return { delta: Math.abs(range.top - count.top), left: count.left, right: range.right }; });
+    const summaryLayout = () => count.evaluate(el => { const range = el.parentElement.firstElementChild.getBoundingClientRect(); const count = el.getBoundingClientRect(); return { delta: Math.abs(range.top + range.height / 2 - count.top - count.height / 2), left: count.left, right: range.right }; });
     assert.ok((await summaryLayout()).delta < 3);
     assert.ok(await view.locator('.account-user').evaluate(el => { const name = el.querySelector('.account-user-name').getBoundingClientRect(), role = el.querySelector('small').getBoundingClientRect(); return Math.abs(name.top-role.top) < 4 && name.right <= role.left; }));
     const cdp = await context.newCDPSession(view);
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 480, height: 620, deviceScaleFactor: 1, mobile: false });
     assert.ok((await summaryLayout()).delta < 3);
     assert.ok(await view.locator('.account-user').evaluate(el => { const name = el.querySelector('.account-user-name').getBoundingClientRect(), role = el.querySelector('small').getBoundingClientRect(); return Math.abs(name.top-role.top) < 4 && name.right <= role.left; }));
-    assert.ok(await view.locator('.sync-sharing-settings').evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await view.locator('.sync-sharing-settings').evaluateAll(sections => sections.length === 2 && sections.every(el => el.scrollWidth <= el.clientWidth)));
     await view.screenshot({ path: path.join(evidence, 'narrow-sharing.png') });
     await cdp.send('Emulation.clearDeviceMetricsOverride'); await cdp.detach();
 
     assert.equal(await view.getByRole('button', { name: '重连', exact: true }).count(), 0);
-    assert.equal(await view.locator('.sync-sharing-settings').count(), 1);
+    assert.equal(await view.locator('.sync-sharing-settings').count(), 2);
     assert.equal(await view.locator('.sync-sharing-settings .sync-row').count(), 3);
     assert.ok(await view.locator('.shared-library-settings .sync-row').evaluate(el => { const label = el.querySelector('strong').getBoundingClientRect(), button = el.querySelector('button').getBoundingClientRect(); return Math.abs(label.top + label.height / 2 - button.top - button.height / 2) < 3 && el.scrollWidth <= el.clientWidth; }));
-    assert.ok(await view.locator('.sync-sharing-settings').evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await view.locator('.sync-sharing-settings').evaluateAll(sections => sections.length === 2 && sections.every(el => el.scrollWidth <= el.clientWidth)));
     await count.focus(); await click(count);
     const dialog = view.getByRole('dialog', { name: '使用成员（13）' }); await dialog.waitFor();
     await until(() => dialog.locator('tbody tr').count(), n => n === 13);

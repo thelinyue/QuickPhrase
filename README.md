@@ -26,7 +26,7 @@
 个人话术库可离线使用，无需账号。需要多设备同步、团队共享或公共云文件时，可以自托管闪云。[部署教程](docs/team-sharing.md#compose-图形界面部署) · [公开容器镜像](https://github.com/users/thelinyue/packages/container/package/quickphrase-hub)
 
 - [使用说明](docs/usage.md) · [账号与同步](docs/private-sync.md) · [文件与云文件](docs/cloud-files-proposal.md)
-- [备份与导入](docs/data-transfer.md) · [问题诊断](docs/diagnostics.md) · [MCP 连接](docs/mcp.md)
+- [备份与导入](docs/data-transfer.md) · [MCP 连接](docs/mcp.md)
 
 ## 开发
 

@@ -14,6 +14,7 @@ await fs.mkdir(evidence, { recursive: true });
 const data = path.join(evidence, 'data'), checks = [];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let app, browser, page, dock, libraryId;
+const mainOnly = !process.argv.includes('--filter=LegacyDock');
 const invoke = (cmd, args = {}, target = page) => target.evaluate(({ cmd, args }) => window.__TAURI_INTERNALS__.invoke(cmd, args), { cmd, args });
 const click = async locator => { await locator.waitFor({ state: 'attached' }); assert.ok(await locator.isEnabled()); await locator.evaluate(el => el.click()); };
 const setInput = (target, value) => target.locator('.search-bar input').evaluate((el, value) => {
@@ -67,11 +68,12 @@ async function start() {
   const initial = await invoke('get_library'); assert.equal(initial.dataDir, data); libraryId = initial.libraryId;
   for (let i = 0; ; i++) {
     try {
-      await invoke('save_settings', { libraryId, settings: { ...initial.settings, showSearch: true, showCommon: true, dockSearch: true, dockCommon: false, dock: false, pinned: false, exitSearch: false, customHotkeys: false, sequenceHotkeys: false, searchHotkey: '8', windowHotkey: '9', commonHotkey: '0' } }); break;
+      await invoke('save_settings', { libraryId, settings: { ...initial.settings, showPreview: true, showSearch: true, showCommon: true, dockSearch: true, dockCommon: false, dock: false, pinned: false, exitSearch: false, customHotkeys: false, sequenceHotkeys: false, searchHotkey: '8', windowHotkey: '9', commonHotkey: '0' } }); break;
     } catch (error) { if (i >= 30 || !String(error).includes('服务尚未启动')) throw error; await delay(100); }
   }
   await invoke('mark_usage_guide_shown');
-  await page.locator('.search-bar input').waitFor(); await dock.locator('.search-bar input').waitFor(); await dock.locator('.search-bar input').focus();
+  await page.locator('.search-bar input').waitFor();
+  if (!mainOnly) await dock.locator('.search-bar input').focus();
   // 本机其他客户端可能占用默认快捷键，关闭启动提示后再检查隔离投递回执。
   for (const target of [page, dock]) for (let i = 0; i < 10; i++) {
     const summary = target.locator('.footer-notice-line button[aria-expanded="false"]');
@@ -88,8 +90,7 @@ async function stop() {
 }
 async function waitResults(target) { await target.locator('.search-panel .content-row,.dock-search-results .content-row').first().waitFor(); }
 
-try {
-  await start();
+async function legacyDockChecks() {
   await check('首次记录为空，不占显示空间；两处搜索均可用', async () => {
     assert.deepEqual(await read(), []); assert.equal(await page.locator('.search-history').count(), 0); assert.equal(await dock.locator('.search-history').count(), 0);
     const root = await invoke('save_category', { libraryId, category: { id: '', name: '验证分类', kind: 'phrase', parentId: null, position: 0, background: '' } });
@@ -249,7 +250,7 @@ try {
     assert.ok(panel.y + panel.height <= tools.y && tools.y - panel.y - panel.height <= 12, '结果浮层在整个悬浮区上方展开');
     const list = await page.locator('.list-area').boundingBox();
     assert.equal(backdrop.y, list.y); assert.equal(backdrop.y + backdrop.height, list.y + list.height);
-    assert.equal(await page.locator('.common-phrases').count(), 1); assert.deepEqual(await page.locator('.search-group-title').allTextContents(), ['话术']);
+    assert.equal(await page.locator('.common-phrases').count(), 0); assert.deepEqual(await page.locator('.search-group-title').allTextContents(), ['话术']);
     const dockPanel = await dock.locator('.dock-result-panel').boundingBox(), dockInput = await dock.locator('.dock-search-bar').boundingBox();
     assert.equal(dockInput.y - dockPanel.y - dockPanel.height, 10, '底部结果尖角位于搜索框上方的间隙内');
     assert.equal(await dock.locator('.dock-result-panel > header').textContent(), '搜索结果×');
@@ -363,12 +364,96 @@ try {
     for (const target of [page, dock]) { await target.locator('.search-history').waitFor({ state: 'detached' }); assert.equal(await invoke('plugin:window|is_visible', {}, target), false); }
     assert.deepEqual(await read(), ['UPS']); await clear();
   });
-  await check('1000/10000条真实SQLite与IPC拼音搜索耗时及连续输入', async () => {
+}
+
+async function mainChecks() {
+  await check('主窗历史记录、清空、旧库隔离及短语让位', async () => {
+    assert.deepEqual(await read(), []);
+    await record('保修说明');
+    await page.locator('.search-bar input').focus();
+    await page.locator('.search-history-items button[title="保修说明"]').waitFor();
+    assert.equal(await page.locator('.short-wrap').count(), 0);
+    // 隐藏窗口无法打开原生确认窗，直接调用确认后的清空命令，检查事件回刷。
+    await clear();
+    await page.locator('.search-history-hint').waitFor();
+    assert.deepEqual(await read(), []);
+    await assert.rejects(invoke('clear_search_history', { libraryId: '错误个人库' }), /个人库已切换/);
+    await page.locator('.content-list').focus();
+    await page.locator('.short-wrap').waitFor();
+  });
+  await check('个人来源、标题排序和超出列表摘要的正文命中', async () => {
+    const rootId = await invoke('save_category', { libraryId, category: { id: '', name: '验证分类', kind: 'phrase', parentId: null, position: 0, background: '' } });
+    for (const title of ['维修说明', '保修说明', '保修']) {
+      const text = '备用😀'.repeat(80) + '保修期限';
+      const phrase = { id: '', rootId, groupId: null, title, color: '', background: '', shortcut: '', position: 0, segments: [{ blocks: [{ kind: 'text', text }] }] };
+      await invoke('save_phrase', { libraryId, phrase, afterId: null });
+    }
+    await setInput(page, '保修');
+    const rows = page.locator('#search-results .content-row');
+    await rows.nth(2).waitFor();
+    assert.match(await rows.first().innerText(), /保修/);
+    assert.match(await rows.nth(1).innerText(), /保修说明/);
+    assert.match(await rows.nth(2).innerText(), /保修期限/);
+    assert.deepEqual(await rows.locator('.search-origin').allTextContents(), ['个人', '个人', '个人']);
+    assert.equal(await page.locator('.search-action').textContent(), 'Enter 插入');
+  });
+  await check('七主题、字号、用户标题色与固定发送列，窄窗长标题和快捷键互不覆盖', async () => {
+    await page.locator('.content-list').focus();
+    const initial = await invoke('get_library');
+    const phrase = initial.phrases.find(p => p.title === '保修说明');
+    const title = '售后服务政策与保修期限'.repeat(5);
+    await invoke('save_phrase', { libraryId, phrase: { ...phrase, title, color: '#2563eb', shortcut: 'Ctrl+Shift+F11' }, expectedRevision: initial.privateRevisions['phrase:' + phrase.id] });
+    const row = page.locator('.content-list .content-row').filter({ hasText: title });
+    await row.waitFor();
+    const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    for (const theme of ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange']) {
+      for (const appearance of ['light', 'dark']) {
+        for (const [fontSize, width, height] of [[10, 600, 720], [14, 304, 718], [18, 300, 400]]) {
+          await page.setViewportSize({ width, height });
+          await invoke('save_settings', { libraryId, settings: { ...initial.settings, windowsTheme: false, theme, appearance, fontSize, showNumbers: true } });
+          await page.waitForFunction(({ theme, fontSize, appearance }) => document.documentElement.dataset.theme === theme && document.documentElement.dataset.appearance === appearance && getComputedStyle(document.querySelector('.content-list')).fontSize === fontSize + 'px', { theme, fontSize, appearance }, { polling: 50 });
+          assert.equal(await page.locator('.main-window').evaluate(el => getComputedStyle(el).backgroundColor), appearance === 'dark' ? 'rgb(28, 35, 44)' : 'rgb(255, 255, 255)');
+          const topTab = await page.locator('.main-scope-tabs button.active').evaluate(el => {
+            const style = getComputedStyle(el);
+            return { background: style.backgroundColor, brand: getComputedStyle(el.closest('.scope-bar')).backgroundColor, color: style.color, shadow: style.boxShadow };
+          });
+          assert.notEqual(topTab.background, topTab.brand);
+          assert.deepEqual([topTab.color, topTab.shadow], ['rgb(255, 255, 255)', 'none']);
+          // 从系统强调色切回旧主题时，等待分类的背景与字色过渡结束后再检查最终颜色。
+          await page.locator('.category-tabs button.active').evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+          assert.deepEqual(await page.locator('.category-tabs button.active').evaluate(el => {
+            const style = getComputedStyle(el);
+            return [style.backgroundColor, style.color, style.boxShadow];
+          }), ['rgb(68, 81, 96)', 'rgb(255, 255, 255)', 'none']);
+          const layout = await row.evaluate(el => {
+            const box = selector => document.querySelector(selector).getBoundingClientRect();
+            const title = el.querySelector('.row-title'), key = el.querySelector('.row-shortcut').getBoundingClientRect();
+            const send = el.querySelector('.row-send').getBoundingClientRect();
+            const slot = el.querySelector('.row-slot').getBoundingClientRect();
+            return [send.height, send.x === slot.x, el.querySelector('.row-index').getBoundingClientRect().width <= slot.width, box('.main-titlebar').height, box('.main-footer').height, el.getBoundingClientRect().height, el.querySelector('.row-send').getBoundingClientRect().width,
+              title.getBoundingClientRect().right <= key.left, key.right <= innerWidth, getComputedStyle(title).color];
+          });
+          const rowHeight = Math.max(26, fontSize + 12);
+          assert.deepEqual(layout, [rowHeight, true, true, 40, 34, rowHeight, 24, true, true, 'rgb(37, 99, 235)'], theme + ' ' + fontSize + 'px');
+          if ((width === 300 || width === 304) && theme === 'default') await page.screenshot({ path: path.join(evidence, theme + '-' + appearance + '-' + width + '.png') });
+        }
+      }
+    }
+    await page.setViewportSize(viewport);
+    await invoke('save_settings', { libraryId, settings: initial.settings });
+  });
+}
+
+try {
+  await start();
+  if (mainOnly) await mainChecks();
+  else await legacyDockChecks();
+  await check('99/100/101 条引用切换与 1000/10000 条 SQLite、IPC 拼音搜索及连续输入', async () => {
     const timings = [], execute = promisify(execFile);
     const root = await invoke('save_category', { libraryId, category: { id: '', name: '性能样本', kind: 'phrase', parentId: null, position: 99, background: '' } });
     const current = await invoke('get_library');
     await invoke('save_settings', { libraryId, settings: { ...current.settings, showSearch: true, searchMode: 'fuzzy' } });
-    for (const count of [1000, 10000]) {
+    for (const count of [99, 100, 101, 1000, 10000]) {
       await execute('python', ['-c', `import sqlite3,sys
 c=sqlite3.connect(sys.argv[1]); c.execute('PRAGMA foreign_keys=ON')
 with c:
@@ -376,6 +461,16 @@ with c:
  for i in range(int(sys.argv[3])):
   c.execute('INSERT OR IGNORE INTO phrases VALUES(?,?,?,?,?,?,?,?)',('perf-'+str(i),sys.argv[2],None,'性能技术手册'+str(i)+' UPS设备2026','','','',i))
  c.execute('UPDATE sync_control SET capture=1 WHERE id=1')`, path.join(current.dataDir, 'shanyu.sqlite3'), root, String(count)], { windowsHide: true });
+      if (count <= 101) {
+        const hits = await invoke('search_scoped_content', { query: '性能', scope: 'private', summaryLibraryId: libraryId });
+        assert.equal(hits.length, count);
+        assert.ok(hits.every(hit => Array.isArray(hit) === (count > 100)));
+        const ids = hits.map(hit => Array.isArray(hit) ? hit[0] : hit.id);
+        assert.equal(new Set(ids).size, count);
+        const full = await invoke('search_scoped_content', { query: '性能', scope: 'phrases' });
+        assert.deepEqual(full.map(hit => hit.id), ids);
+        continue;
+      }
       for (const query of ['性能', 'XINGNENGJISHUSHOUCE', 'xn jssc', 'UPSsb2026']) {
         const sample = await page.evaluate(async query => { const start = performance.now(); const hits = await window.__TAURI_INTERNALS__.invoke('search_scoped_content', { query, scope: 'private', teamId: null }); return { ms: performance.now() - start, count: hits.length }; }, query);
         assert.equal(sample.count, count); timings.push({ records: count, query, ...sample });

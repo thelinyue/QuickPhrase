@@ -54,19 +54,34 @@ export function DataTransfer({ mode, library, initialTeamId = '', initialCategor
   const label = source === 'private' ? privateLabel : `共享话术 · ${view?.team.name || ''}`;
   const packageLabel = source === 'private' && !category ? '完整备份' : '话术包';
   function invalidate() { partialChoice.current = { id: '', include: false }; sequence.current++; setPreview(null); setDialog(null); setMessage(''); setWecomAccounts([]); setPreviousResult(false); }
+  function clearImport() {
+    setPreview(null); setPath(''); setMerge(false); setRestore(false); setOptionsOpen(false);
+    setWecomAccounts([]); setPreviousResult(false); partialChoice.current = { id: '', include: false };
+  }
+  // 只清理当前预览的临时文件。服务端按批次再次检查，已提交待核对的批次必须保留。
+  function discard(saved: Preview) {
+    void call('discard_import', { target: saved.target, previewId: saved.id }).catch(() => {});
+  }
+  const latestPreview = useRef(preview);
+  latestPreview.current = preview;
+  useEffect(() => () => {
+    const current = latestPreview.current;
+    if (current && current.state !== 'pending') discard(current);
+  }, [stamp]);
   useEffect(() => {
     invalidate(); if (operation.current) void call('cancel_data_transfer', { operationId: operation.current }).catch(() => {});
-    setCategory(initialCategoryId); setPath('');
+    setCategory(initialCategoryId); clearImport();
     return () => { sequence.current++; if (operation.current) void call('cancel_data_transfer', { operationId: operation.current }).catch(() => {}); };
   }, [stamp]);
   useEffect(() => { if (category && !categories.some(c => c.id === category && !c.parentId)) setCategory(''); }, [categories, category]);
   useEffect(() => {
     if (mode !== 'import' || !target) return;
     const request = ++sequence.current;
-    void call<Preview | null>('get_import_pending', { target }).then(saved => {
+    void call<Preview | null>('get_import_pending', { target, pendingOnly: true }).then(saved => {
       if (request !== sequence.current || !saved) return;
+      if (saved.state !== 'pending') { discard(saved); return; }
       setPreview(saved); setMerge(saved.merge); setRestore(saved.restoreSettings);
-      notify(saved.state === 'pending' ? '上次导入结果待确认' : '已恢复上次预览', 'warning');
+      notify('上次导入结果待确认', 'warning');
     }).catch(e => { if (request === sequence.current) notify(String(e), 'error'); });
   }, [mode, stamp, !!target]);
   useEffect(() => {
@@ -136,18 +151,18 @@ export function DataTransfer({ mode, library, initialTeamId = '', initialCategor
       const result = await run(id => call<ImportResult>('confirm_import', { previewId: next.id, target: next.target, operationId: id, ...(next.kind === 'wecom' ? { includePartial } : {}) }), '提交中…', 'confirm');
       if (!result) throw new Error(failure.current || '导入未完成，请保留预览后重试。');
       notify(result.message, result.state === 'completed' ? 'success' : 'warning');
-      if (result.state === 'completed') setPreview(null); else setPreview({ ...next, state: result.state });
+      if (result.state === 'completed') clearImport(); else setPreview({ ...next, state: result.state });
     } });
   }
   async function inspect() {
     if (!preview) return;
     const result = await run(id => call<ImportResult>('check_import_result', { previewId: preview.id, target: preview.target, operationId: id }));
-    if (result) { notify(result.message, result.state === 'completed' ? 'success' : 'warning'); if (result.state === 'completed') setPreview(null); else setPreview({ ...preview, state: result.state }); }
+    if (result) { notify(result.message, result.state === 'completed' ? 'success' : 'warning'); if (result.state === 'completed') clearImport(); else setPreview({ ...preview, state: result.state }); }
   }
   async function refreshPreview() {
     if (!preview) return;
     const next = await run(id => call<Preview | null>('refresh_import_preview', { previewId: preview.id, target: preview.target, operationId: id }));
-    if (next) { setPreview(next); show(next); } else if (next === null) { setPreview(null); notify('导入完成'); }
+    if (next) { setPreview(next); show(next); } else if (next === null) { clearImport(); notify('导入完成'); }
   }
   async function exportData() {
     if (!target) return;

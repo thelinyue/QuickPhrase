@@ -155,6 +155,8 @@ pub struct TeamClient {
     auth_refresh: AsyncMutex<Option<(u64, std::time::Instant)>>,
     login_lock: AsyncMutex<()>,
     downloads: Semaphore,
+    // 普通批量请求只排一个候补，投递可直接申请下一个可用名额。
+    download_queue: tokio::sync::Mutex<()>,
     /// 云文件准备与上传共用两个名额，避免多选时预先复制整批素材；下载许可保持独立。
     uploads: Semaphore,
     download_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
@@ -321,8 +323,6 @@ impl TeamClient {
         name: &str,
         path: &Path,
     ) -> Result<wire::private::Asset> {
-        let mut diagnostic =
-            crate::diagnostics::NetworkSpan::new(crate::diagnostics::NetworkOperation::Upload);
         let active = self.active()?;
         self.with_account(ctx, || Ok(()))?;
         let file = tokio::fs::File::open(path)
@@ -347,7 +347,6 @@ impl TeamClient {
             ))
             .timeout(Duration::from_secs(120));
         let response = tokio::select! {_=ctx.cancel.cancelled()=>return Err("旧上传已取消。".into()),r=request.send()=>r.map_err(|_|"素材上传失败或超时，稍后继续。".to_owned())?};
-        diagnostic.response(response.status().as_u16());
         let asset = self
             .check(response)
             .await?
@@ -355,7 +354,6 @@ impl TeamClient {
             .await
             .map_err(|_| "素材响应无法读取。".to_owned())?;
         let result = self.with_account(ctx, || Ok(asset))?;
-        diagnostic.complete();
         Ok(result)
     }
     pub async fn account_download(
@@ -393,6 +391,14 @@ impl TeamClient {
         } else {
             None
         };
+        let _queued = if crate::delivery_feedback::ACTIVE_DOWNLOAD
+            .try_with(|_| ())
+            .is_ok()
+        {
+            None
+        } else {
+            Some(self.download_queue.lock().await)
+        };
         Ok((
             background,
             self.downloads.acquire().await.map_err(|_| "下载已停止。")?,
@@ -406,8 +412,6 @@ impl TeamClient {
         expected: u64,
         image: bool,
     ) -> Result<tempfile::NamedTempFile> {
-        let mut diagnostic =
-            crate::diagnostics::NetworkSpan::new(crate::diagnostics::NetworkOperation::Download);
         let _permit = tokio::select! {_=ctx.cancel.cancelled()=>return Err("旧下载已取消。".into()),p=self.download_slot()=>p?};
         let active = self.active()?;
         self.with_account(ctx, || Ok(()))?;
@@ -423,6 +427,7 @@ impl TeamClient {
             let Some(chunk) = chunk else { break };
             let chunk = chunk.map_err(|_| "素材下载中断。".to_owned())?;
             size += chunk.len() as u64;
+            crate::delivery_feedback::downloaded(size, expected);
             if size > LIMIT || size > expected {
                 return Err("素材大小无效。".into());
             }
@@ -447,7 +452,6 @@ impl TeamClient {
             .map_err(|_| "图片处理失败。".to_owned())??;
         }
         let result = self.with_account(ctx, || Ok(temp))?;
-        diagnostic.complete();
         Ok(result)
     }
     pub fn new(dir: &Path) -> Result<Arc<Self>> {
@@ -465,6 +469,7 @@ impl TeamClient {
             auth_refresh: AsyncMutex::new(None),
             login_lock: AsyncMutex::new(()),
             downloads: Semaphore::new(2),
+            download_queue: tokio::sync::Mutex::new(()),
             uploads: Semaphore::new(2),
             company_transfers: Mutex::new(HashMap::new()),
             company_history: Arc::new(Mutex::new(HashMap::new())),
@@ -653,11 +658,6 @@ impl TeamClient {
     }
     fn emit(&self, app: &tauri::AppHandle) {
         let status = self.status();
-        crate::diagnostics::record(crate::diagnostics::Event::Authorization {
-            signed_in: status.user.is_some(),
-            offline: status.offline,
-            teams: status.teams.len(),
-        });
         let _ = app.emit("teams-changed", status);
     }
     async fn response(
@@ -667,8 +667,6 @@ impl TeamClient {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<Response> {
-        let mut diagnostic =
-            crate::diagnostics::NetworkSpan::new(crate::diagnostics::NetworkOperation::route(path));
         let mut request = self
             .client
             .request(method, format!("{}/api/{path}", active.connection.server))
@@ -690,10 +688,8 @@ impl TeamClient {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = tokio::select! { _=active.cancel.cancelled()=>return Err("账号已退出，旧请求已取消。".into()),response=request.send()=>response.map_err(|error| { diagnostic.transport_error(&error); "无法连接闪云，请检查地址或网络。写入不会自动重试，请刷新确认结果。".to_owned() })? };
-        diagnostic.response(response.status().as_u16());
+        let response = tokio::select! { _=active.cancel.cancelled()=>return Err("账号已退出，旧请求已取消。".into()),response=request.send()=>response.map_err(|_| { "无法连接闪云，请检查地址或网络。写入不会自动重试，请刷新确认结果。".to_owned() })? };
         let response = self.check(response).await?;
-        diagnostic.complete();
         Ok(response)
     }
     async fn check(&self, response: Response) -> Result<Response> {
@@ -773,8 +769,6 @@ impl TeamClient {
         username: String,
         password: String,
     ) -> Result<Status> {
-        let mut diagnostic =
-            crate::diagnostics::NetworkSpan::new(crate::diagnostics::NetworkOperation::Login);
         let _lock = self.login_lock.lock().await;
         let server = normalize_server(&server)?;
         let response = self
@@ -787,12 +781,10 @@ impl TeamClient {
             })
             .send()
             .await
-            .map_err(|error| {
-                diagnostic.transport_error(&error);
+            .map_err(|_| {
                 "无法连接闪云，请检查地址或网络。请检查证书是否有效；HTTPS 错误不会降级为 HTTP。"
                     .to_owned()
             })?;
-        diagnostic.response(response.status().as_u16());
         let session = self
             .check(response)
             .await?
@@ -827,7 +819,6 @@ impl TeamClient {
         self.refresh_authorization(app).await?;
         self.start(app.clone());
         self.emit(app);
-        diagnostic.complete();
         Ok(self.status())
     }
     fn clear_session(&self, app: &tauri::AppHandle) -> Result<()> {
@@ -1559,8 +1550,6 @@ impl TeamClient {
         name: &str,
         image: bool,
     ) -> Result<()> {
-        let mut diagnostic =
-            crate::diagnostics::NetworkSpan::new(crate::diagnostics::NetworkOperation::Download);
         if uuid::Uuid::parse_str(asset).is_err() {
             return Err("素材ID无效。".into());
         }
@@ -1587,7 +1576,6 @@ impl TeamClient {
             )?;
         }
         if ready_path(&path) {
-            diagnostic.complete();
             return Ok(());
         }
         let cancellation = {
@@ -1611,12 +1599,14 @@ impl TeamClient {
         let temp = tempfile::NamedTempFile::new_in(staging).map_err(io_error)?;
         let mut file = tokio::fs::File::from_std(temp.reopen().map_err(io_error)?);
         let mut size = 0;
+        let expected = response.content_length().unwrap_or(0);
         let mut stream = response.bytes_stream();
         loop {
             let chunk = tokio::select! {_=cancellation.cancelled()=>return Err("该共享话术下载已取消。".into()),c=stream.next()=>c};
             let Some(chunk) = chunk else { break };
             let chunk = chunk.map_err(|_| "素材下载中断。")?;
             size += chunk.len() as u64;
+            crate::delivery_feedback::downloaded(size, expected);
             if size > LIMIT {
                 return Err("素材超过128MB。".into());
             }
@@ -1638,7 +1628,6 @@ impl TeamClient {
             let _ = app.emit("company-files-changed", ctx.active.epoch);
         }
         self.emit(app);
-        diagnostic.complete();
         Ok(())
     }
     fn persist_download(
@@ -2731,9 +2720,10 @@ impl TeamClient {
             };
             for p in view.phrases {
                 let content = format!(
-                    "{} {} {}",
+                    "{} {} {} {}",
                     p.phrase.title,
                     p.phrase.text(),
+                    p.phrase.shortcut,
                     p.phrase
                         .segments
                         .iter()
@@ -2748,7 +2738,9 @@ impl TeamClient {
                 )
                 .to_lowercase();
                 if query.matches(&content) {
-                    hits.push(serde_json::json!({"id":p.phrase.id,"kind":"phrase","phrase":p,"file":null,"sourceLabel":t.name,"teamId":t.team_id}));
+                    let (rank, snippet, matched) = query.presentation(&p.phrase);
+                    let path = p.phrase.preview_source(&t.name, view.categories.iter());
+                    hits.push(serde_json::json!({"previewSource": path, "rank":rank,"snippet": snippet, "matched": matched,"id":p.phrase.id,"kind":"phrase","phrase":p,"file":null,"sourceLabel":t.name,"teamId":t.team_id}));
                 }
             }
         }

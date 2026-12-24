@@ -852,8 +852,12 @@ impl TeamClient {
         view.phrases.into_iter().filter_map(|p| {
             let filenames = p.phrase.segments.iter().flat_map(|s| &s.blocks).filter_map(|b| match b {
                 local::Block::Image { name, .. } | local::Block::File { name, .. } => Some(name.as_str()), _ => None }).collect::<Vec<_>>().join(" ");
-            let text = format!("{} {} {}", p.phrase.title, p.phrase.text(), filenames).to_lowercase();
-            query.matches(&text).then(|| serde_json::json!({"id":p.phrase.id,"kind":"phrase","phrase":p,"file":null,"sourceLabel":format!("来自{}",view.owner_label)}))
+            let text = format!("{} {} {} {}", p.phrase.title, p.phrase.text(), p.phrase.shortcut, filenames).to_lowercase();
+            if !query.matches(&text) { return None; }
+            let (rank, snippet, matched) = query.presentation(&p.phrase);
+            let source = format!("来自{}", view.owner_label);
+            let path = p.phrase.preview_source(&source, view.categories.iter().map(|item| &item.category));
+            Some(serde_json::json!({"previewSource": path, "rank":rank,"snippet": snippet, "matched": matched,"id":p.phrase.id,"kind":"phrase","phrase":p,"file":null,"sourceLabel":source}))
         }).collect()
     }
 }

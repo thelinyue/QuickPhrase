@@ -38,22 +38,27 @@ pub(crate) fn prepare_common_menu(handle: i64) -> Result<()> {
 /// 自身回放与发送带独立标记，WebView2 的原生回调也能识别，避免把回放重新当作快捷键。
 pub(crate) const INTERNAL_INPUT_MARKER: usize = 0x53594E41;
 
-/// 客户端窗口默认使用直角，后续创建的编辑器和设置窗口也应用同一策略；最小化悬浮窗单独裁剪圆角。
+/// 快捷搜索与正文预览由 DWM 裁剪圆角，主窗口及编辑器沿用直角。
 /// Windows 10 本身为直角且不支持该 DWM 属性，忽略其 E_INVALIDARG；其他失败记录中文日志。
 #[cfg(windows)]
-pub fn square_window_corners(window: &tauri::Window) {
+pub fn apply_window_corners(window: &tauri::Window) {
     use windows::Win32::{
         Foundation::E_INVALIDARG,
-        Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND},
+        Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+        },
     };
     let handle = match window.hwnd() {
         Ok(handle) => handle,
         Err(error) => {
-            log::warn!("无法获取窗口句柄，直角设置未应用：{error}");
+            log::warn!("无法获取窗口句柄，窗口边角设置未应用：{error}");
             return;
         }
     };
-    let preference = DWMWCP_DONOTROUND;
+    let preference = match window.label() {
+        "phrase-preview" | "quick-search" => DWMWCP_ROUND,
+        _ => DWMWCP_DONOTROUND,
+    };
     let result = unsafe {
         DwmSetWindowAttribute(
             platform::hwnd(handle.0 as i64),
@@ -64,7 +69,7 @@ pub fn square_window_corners(window: &tauri::Window) {
     };
     if let Err(error) = result {
         if error.code() != E_INVALIDARG {
-            log::warn!("无法将 {} 窗口设置为直角：{error}", window.label());
+            log::warn!("无法设置 {} 窗口边角：{error}", window.label());
         }
     }
 }
@@ -105,6 +110,8 @@ pub(crate) struct DeliveryButtons {
     rects: Vec<[i32; 4]>,
     #[serde(default, rename = "dragIndices")]
     drag_indices: Vec<usize>,
+    #[serde(default, rename = "commonIndices")]
+    common_indices: Vec<usize>,
 }
 impl DeliveryButtons {
     fn hit(&self, width: i32, height: i32, x: i32, y: i32) -> Option<usize> {
@@ -186,6 +193,7 @@ pub struct NativeState {
     pub target: Mutex<Option<TargetContext>>,
     main_dock_delivery: Mutex<Option<(i64, u32)>>,
     pub(crate) delivery_buttons: [RwLock<DeliveryButtons>; 2],
+    pub(crate) session_watch: Mutex<Option<(u64, i64, u32)>>,
     pub(crate) delivery_focus: Mutex<Option<(u64, u32, TargetContext)>>,
     pub settings: RwLock<Settings>,
     pub bindings: RwLock<ShortcutBindings>,
@@ -245,6 +253,7 @@ impl NativeState {
             target: Mutex::new(None),
             main_dock_delivery: Mutex::new(None),
             delivery_buttons: Default::default(),
+            session_watch: Mutex::new(None),
             delivery_focus: Mutex::new(None),
             settings: RwLock::new(settings),
             bindings: RwLock::new(ShortcutBindings::default()),
@@ -279,6 +288,34 @@ impl NativeState {
             app: OnceLock::new(),
             control: Mutex::new(None),
         }
+    }
+    pub(crate) fn delivery_target_status(&self) -> String {
+        if self.settings.read().unwrap().dock {
+            return if self.main_dock_delivery.lock().unwrap().is_some() {
+                "企微 · 已吸附"
+            } else {
+                "等待企微"
+            }
+            .into();
+        }
+        let target = self.target.lock().unwrap().clone();
+        if let Some(target) = target {
+            let window = platform::hwnd(target.hwnd);
+            unsafe {
+                if platform::pid(window) == target.pid
+                    && platform::pid(platform::hwnd(target.focus)) == target.pid
+                {
+                    if dock_target::accepts_search_window(window) {
+                        return "目标 · 企微".into();
+                    }
+                    if let Some(name) = clipboard::process_name(target.pid) {
+                        return format!("目标 · {}", name.trim_end_matches(".exe"));
+                    }
+                    return "已定位输入窗口".into();
+                }
+            }
+        }
+        "请先聚焦输入框".into()
     }
     /// 非激活点击不会触发“进入闪语”的巡检。此时只接受当前已识别的企微实焦点，
     /// 不把其他前台应用加入默认快捷键范围，也不把空焦点降级成整窗。
@@ -550,18 +587,6 @@ impl NativeState {
                 member_epoch,
             };
         }
-        crate::diagnostics::record(crate::diagnostics::Event::Bindings {
-            count: current.keys.len(),
-            member_phrases: current
-                .phrases
-                .iter()
-                .filter(|p| p.id.starts_with("member:") && !p.shortcut.is_empty())
-                .count(),
-            member: current.member_epoch.is_some(),
-            generation: current.generation,
-            custom: settings.custom_hotkeys,
-            global: settings.global_phrase_hotkeys,
-        });
         Ok(())
     }
     /// 搜索仅放行序号组合键；编辑和模态输入由上下文校验整体暂停。
@@ -1046,7 +1071,7 @@ mod platform {
                                 || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
                             extended: status.IsExtendedKey.as_bool(),
                         };
-                        if shortcut_event(&state, event).0 {
+                        if shortcut_event(&state, event) {
                             args.SetHandled(true)?;
                         }
                         Ok(())
@@ -1059,7 +1084,7 @@ mod platform {
             })
             .map_err(|e| format!("无法接入窗口快捷键监听：{e}"))
     }
-    unsafe fn shortcut_event(state: &NativeState, event: KeyEvent) -> (bool, u8, bool) {
+    unsafe fn shortcut_event(state: &NativeState, event: KeyEvent) -> bool {
         let context = shortcut_context(state);
         let current_modifiers = modifiers();
         let (candidate_active, candidate_action) = {
@@ -1131,18 +1156,6 @@ mod platform {
         {
             state.cancelled.store(true, Ordering::Release);
         }
-        if action.fired.is_some()
-            || action.discarded
-            || !action.replay.is_empty()
-            || candidate_action.swallowed
-        {
-            crate::diagnostics::record(crate::diagnostics::Event::Match {
-                fired: action.fired.is_some(),
-                replay: action.replay.len(),
-                cancelled: action.discarded,
-                candidate: candidate_active,
-            });
-        }
         if let Some(id) = action.fired.take() {
             let replacement = action.passed_input.take().map(|events| {
                 let mut stored = state.trigger_input.lock().unwrap();
@@ -1156,24 +1169,8 @@ mod platform {
             state.fire_shortcut(&id, &snapshot, replacement);
         }
         let swallowed = action.swallowed || candidate_action.swallowed;
-        // 复用已有绑定和上下文快照，诊断不能在键盘钩子中增加系统查询或等待。
-        let role = if !crate::diagnostics::enabled(crate::diagnostics::Category::Input) {
-            0
-        } else if snapshot.keys.iter().any(|(_, s)| s.key == event.key) {
-            1
-        } else if snapshot
-            .keys
-            .iter()
-            .any(|(_, s)| s.next_key == Some(event.key))
-        {
-            2
-        } else if candidate_action.swallowed {
-            3
-        } else {
-            0
-        };
         apply_key_action(state, action);
-        (swallowed, role, context.is_some())
+        swallowed
     }
     unsafe extern "system" fn keyboard_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if code >= 0 {
@@ -1200,21 +1197,12 @@ mod platform {
                     if crate::quick_search::observe_key(state, event.key, event.down, modifiers()) {
                         return LRESULT(1);
                     }
-                    let (swallowed, role, context) = shortcut_event(state, event);
+                    let swallowed = shortcut_event(state, event);
                     let result = if swallowed {
                         LRESULT(1)
                     } else {
                         CallNextHookEx(None, code, w, l)
                     };
-                    if role != 0 {
-                        crate::diagnostics::record(crate::diagnostics::Event::Key {
-                            role,
-                            down: event.down,
-                            local_blocked: swallowed,
-                            chain_blocked: result.0 != 0,
-                            context,
-                        });
-                    }
                     // 仅追踪隔离 Debug 宿主明确标记的合成按键，不记录真实用户的键盘输入。
                     // 同时区分本程序拦截与后续钩子的最终返回，不能把“本程序放行”当成输入已送达。
                     #[cfg(debug_assertions)]
@@ -1316,7 +1304,14 @@ mod platform {
                 state.notify_error("无法安装候选外部点击监听，请检查系统权限。".into());
                 return;
             };
-            let focus_hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_FOCUS].map(|event| {
+            let focus_hooks = [
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_OBJECT_FOCUS,
+                EVENT_OBJECT_SELECTION,
+                EVENT_OBJECT_SELECTIONWITHIN,
+                EVENT_OBJECT_NAMECHANGE,
+            ]
+            .map(|event| {
                 SetWinEventHook(
                     event,
                     event,
@@ -1355,6 +1350,46 @@ mod platform {
         _: u32,
         time: u32,
     ) {
+        // 会话列表的选择变化可能完全复用原窗口和输入控件。忽略输入框内部选区及其他应用。
+        if matches!(
+            event,
+            EVENT_OBJECT_SELECTION | EVENT_OBJECT_SELECTIONWITHIN | EVENT_OBJECT_NAMECHANGE
+        ) {
+            if let Some(state) = HOOK_STATE.get() {
+                let root = GetAncestor(window, GA_ROOT);
+                let relevant = if event == EVENT_OBJECT_NAMECHANGE {
+                    window == root
+                } else {
+                    state
+                        .delivery_focus
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_none_or(|(_, _, target)| window != hwnd(target.focus))
+                };
+                if relevant && !root.0.is_null() {
+                    if state
+                        .main_dock_delivery
+                        .lock()
+                        .unwrap()
+                        .is_some_and(|(id, _)| hwnd(id) == root)
+                    {
+                        delivery_click::invalidate();
+                    }
+                    if state
+                        .session_watch
+                        .lock()
+                        .unwrap()
+                        .is_some_and(|(_, id, start)| {
+                            hwnd(id) == root && time.wrapping_sub(start) as i32 >= 0
+                        })
+                    {
+                        state.cancelled.store(true, Ordering::Release);
+                    }
+                }
+            }
+            return;
+        }
         // 从按下到 IPC 受理之间也不能允许焦点切走又切回。
         delivery_click::invalidate();
         if let Some(state) = HOOK_STATE.get().filter(|s| s.busy.load(Ordering::Acquire)) {
@@ -1383,9 +1418,6 @@ mod platform {
         unsafe {
             let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
             let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0).ok();
-            crate::diagnostics::record(crate::diagnostics::Event::Hook {
-                installed: hook.is_some(),
-            });
             let Some(hook) = hook else {
                 state.notify_error("无法安装话术快捷键监听，请检查系统权限。".into());
                 return;
@@ -1421,9 +1453,7 @@ mod platform {
             let mouse_state = state.clone();
             let mouse = std::thread::spawn(move || listen_mouse(mouse_state));
             let mut dock = Dock::default();
-            let mut diagnostic_context = None;
-            let mut diagnostic_dock = None;
-            let mut diagnostic_tick = Instant::now();
+            let mut last_delivery_target = None;
             while state.running.load(Ordering::Acquire) {
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     if msg.message == WM_HOTKEY {
@@ -1572,6 +1602,9 @@ mod platform {
                     })();
                     match result {
                         Ok(()) => {
+                            if next.dock && !previous.dock {
+                                dock.reconnect(&state, GetForegroundWindow());
+                            }
                             *state.settings.write().unwrap() = next;
                             for handle in [state.float_window.get(), state.candidate_window.get()]
                                 .into_iter()
@@ -1641,40 +1674,6 @@ mod platform {
                 if invalid_trigger {
                     state.invalidate_trigger_input();
                 }
-                if crate::diagnostics::enabled(crate::diagnostics::Category::Input) {
-                    let target_matches = state
-                        .target
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .is_some_and(|t| t.hwnd == foreground.0 as i64);
-                    let observation = (
-                        current_context,
-                        target_matches,
-                        state.management_windows.is_open(),
-                        state.busy.load(Ordering::Acquire),
-                    );
-                    if diagnostic_context != Some(observation) {
-                        crate::diagnostics::record(crate::diagnostics::Event::Context {
-                            allowed: current_context.is_some(),
-                            target_matches,
-                            management: observation.2,
-                            busy: observation.3,
-                            focus_changed: diagnostic_context
-                                .is_some_and(|previous| previous.0 != current_context),
-                        });
-                        diagnostic_context = Some(observation);
-                    }
-                } else {
-                    diagnostic_context = None;
-                }
-                let elapsed = diagnostic_tick.elapsed();
-                if elapsed >= Duration::from_secs(2) {
-                    crate::diagnostics::record(crate::diagnostics::Event::Heartbeat {
-                        elapsed_ms: elapsed.as_millis() as u64,
-                    });
-                    diagnostic_tick = Instant::now();
-                }
                 let timed = {
                     let mut matcher = MATCHER
                         .get_or_init(|| Mutex::new(ShortcutMatcher::default()))
@@ -1725,25 +1724,6 @@ mod platform {
                     }
                     *previous = binding;
                 }
-                if crate::diagnostics::enabled(crate::diagnostics::Category::Window) {
-                    let observation = (
-                        state.settings.read().unwrap().dock,
-                        dock.target,
-                        dock.original_rect.is_some(),
-                    );
-                    if diagnostic_dock != Some(observation) {
-                        crate::diagnostics::record(crate::diagnostics::Event::Dock {
-                            enabled: observation.0,
-                            target: observation.1.is_some(),
-                            attached: observation.2,
-                            target_changed: diagnostic_dock
-                                .is_some_and(|previous| previous.1 != observation.1),
-                        });
-                        diagnostic_dock = Some(observation);
-                    }
-                } else {
-                    diagnostic_dock = None;
-                }
                 if dock.original_rect.is_some() {
                     // 启动即吸附时高度由目标决定；已恢复的逻辑宽度仍沿用，不能和跟随定位争抢高度。
                     state.window_size.lock().unwrap().restore_pending = false;
@@ -1754,6 +1734,19 @@ mod platform {
                 }
                 dock.update_common(&state, foreground);
                 dock.notify_delivery_visibility(&state);
+                let dock_enabled = state.settings.read().unwrap().dock;
+                let current = state.target.lock().unwrap().clone();
+                let target = (binding, dock_enabled, current);
+                if last_delivery_target.as_ref() != Some(&target) {
+                    last_delivery_target = Some(target);
+                    if let Some(app) = state.app.get() {
+                        let _ = app.emit_to(
+                            "main",
+                            "delivery-target-status",
+                            state.delivery_target_status(),
+                        );
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(30));
             }
             let _ = keyboard.join();
@@ -1771,6 +1764,7 @@ mod platform {
         target: Option<HWND>,
         confirmed_target: Option<(i64, u32)>,
         probe: super::dock_target::DockTargetProbe,
+        last_target: Option<(i64, u32)>,
         /// 闪语窗口只能延续刚才正在使用的目标，不能让独立窗口吸附到后台的旧目标。
         target_context: bool,
         original_rect: Option<RECT>,
@@ -1832,11 +1826,27 @@ mod platform {
             }
         }
         /// 两处面板共用进程及窗口类型结论；同进程图片／视频窗口不能借用后台聊天关系。
+        unsafe fn reconnect(&mut self, state: &NativeState, foreground: HWND) {
+            if *state.display_mode.lock().unwrap() == DisplayMode::Hidden {
+                return;
+            }
+            // 只切换展示关系，不将探测到的窗口写入实际投递的焦点快照。
+            if self.probe.reconnect(self.last_target, foreground) {
+                self.target_context = true;
+                let mut mode = state.display_mode.lock().unwrap();
+                if *mode != DisplayMode::Hidden {
+                    *mode = DisplayMode::Automatic;
+                }
+            }
+        }
         unsafe fn refresh_target(&mut self, foreground: HWND) {
             let extend = self.target_context
                 && (foreground.0.is_null() || pid(foreground) == std::process::id());
             self.probe.observe(foreground, extend);
             self.confirmed_target = self.probe.confirmed();
+            if self.confirmed_target.is_some() {
+                self.last_target = self.confirmed_target;
+            }
             self.target = self.confirmed_target.map(|(window, _)| hwnd(window));
         }
         /// 仅跟随可见、未最小化且当前正在使用的目标。编辑闪语时保持目标关系，切换其他程序隐藏。
@@ -1958,6 +1968,7 @@ mod platform {
                         )
                         .title("常用短语 · 闪语")
                         .inner_size(600.0, 34.0)
+                        .transparent(true)
                         .decorations(false)
                         .resizable(false)
                         .skip_taskbar(true)
@@ -2659,6 +2670,7 @@ mod tests {
             height: 300,
             rects: vec![[10, 15, 32, 41]],
             drag_indices: vec![],
+            common_indices: vec![],
         };
         assert_eq!(buttons.hit(400, 300, 10, 15), Some(0));
         assert_eq!(buttons.hit(400, 300, 32, 15), None);

@@ -4,16 +4,16 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::PWSTR,
+    core::{BOOL, PWSTR},
     Win32::{
-        Foundation::{CloseHandle, HWND, RECT},
+        Foundation::{CloseHandle, HWND, LPARAM, RECT},
         System::Threading::{
             OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
             PROCESS_QUERY_LIMITED_INFORMATION,
         },
         UI::WindowsAndMessaging::{
-            GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
-            IsWindowVisible,
+            EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+            IsWindow, IsWindowVisible,
         },
     },
 };
@@ -92,6 +92,40 @@ impl DockTargetProbe {
             }
         }
         self.foreground = window;
+    }
+    /// 仅响应用户主动重新开启吸附。先复核上次确认的进程和窗口，再按 Z 序查找可见聊天窗口。
+    pub unsafe fn reconnect(&mut self, previous: Option<(i64, u32)>, foreground: HWND) -> bool {
+        unsafe extern "system" fn find(window: HWND, data: LPARAM) -> BOOL {
+            if IsWindowVisible(window).as_bool()
+                && !IsIconic(window).as_bool()
+                && window_class(window)
+                    .is_some_and(|name| accepted_class(&name, cfg!(debug_assertions)))
+            {
+                if let Some(target) =
+                    candidate(window).filter(|t| valid_target(*t).unwrap_or(false))
+                {
+                    *(data.0 as *mut Option<Target>) = Some(target);
+                    return BOOL(0);
+                }
+            }
+            BOOL(1)
+        }
+        let mut target = candidate(foreground)
+            .filter(|t| valid_target(*t).unwrap_or(false))
+            .or_else(|| {
+                previous.and_then(|(window, pid)| {
+                    candidate(HWND(window as *mut _))
+                        .filter(|t| t.pid == pid && valid_target(*t).unwrap_or(false))
+                })
+            });
+        if target.is_none() {
+            let _ = EnumWindows(Some(find), LPARAM(std::ptr::addr_of_mut!(target) as isize));
+        }
+        let mut observation = self.observation.lock().unwrap();
+        observation.select(target);
+        observation.confirmed_at = target.map(|_| Instant::now());
+        self.foreground = foreground.0 as i64;
+        target.is_some()
     }
     pub fn confirmed(&self) -> Option<(i64, u32)> {
         self.observation
@@ -195,7 +229,7 @@ fn accepted_class(name: &str, fixture: bool) -> bool {
     )
 }
 
-unsafe fn window_class(window: HWND) -> Option<String> {
+pub(super) unsafe fn window_class(window: HWND) -> Option<String> {
     let mut name = [0u16; 256];
     let len = GetClassNameW(window, &mut name);
     (len > 0).then(|| String::from_utf16_lossy(&name[..len as usize]))

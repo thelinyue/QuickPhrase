@@ -124,6 +124,20 @@ it('手动检查到新版从关于页打开同一个独立更新窗口', async (
   expect(screen.queryByText('优化')).toBeNull();
 });
 
+it('体验版保留手动检查入口，恢复已有更新状态时不自动弹窗或显示角标', async () => {
+  const saved: UpdateStatus = { ...initial, manualOnly: true, phase: 'ready', startupRelease: true, release: { version: '1.0.0', notes: '' } };
+  render(<UpdateBadge allowStartupPrompt />);
+  await mount(saved);
+  publish({ ...saved, revision: 2 });
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.queryByRole('button', { name: /当前版本/ })).toBeNull();
+  expect(call).not.toHaveBeenCalledWith('get_usage_guide_state');
+  expect(openWindow).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '检查正式版' }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith('check_update'));
+  await waitFor(() => expect(openWindow).toHaveBeenCalledWith('update'));
+});
+
 it('校验、安装准备与重试都在独立窗口内，校验期间不显示下载进度', async () => {
   const release = { version: '1.0.0', notes: '' };
   vi.mocked(call).mockResolvedValue({ ...initial, phase: 'verifying', release, message: '正在校验安装包。' });
@@ -139,11 +153,12 @@ it('校验、安装准备与重试都在独立窗口内，校验期间不显示�
   expect(openWindow).not.toHaveBeenCalled();
 });
 
-it('无新版或检查失败时底栏保持品牌文字，验证通过后提示两个版本并手动进入更新页', async () => {
+it('无新版或检查失败时标题栏显示品牌和版本，验证通过后可进入更新页', async () => {
   render(<UpdateBadge />);
   await waitFor(() => expect(call).toHaveBeenCalledWith('get_update_status'));
   publish({ phase: 'error', message: '网络连接失败' });
   expect(screen.queryByRole('button')).toBeNull(); expect(screen.getByText('闪语')).toBeTruthy();
+  expect(await screen.findByText('v0.2.6')).toBeTruthy();
   publish({ revision: 3, phase: 'available', release: { version: '0.2.7', notes: '' } });
   const badge = await screen.findByRole('button', { name: /当前版本 v0\.2\.6\s+最新版本 v0\.2\.7/ });
   expect(badge.title).toContain('点击查看并升级');
@@ -153,7 +168,7 @@ it('无新版或检查失败时底栏保持品牌文字，验证通过后提示�
   expect(screen.queryByRole('button')).toBeNull();
 });
 
-it('角标不占用顶部区域，下载和稍后安装期间持续提示', async () => {
+it('下载和稍后安装期间持续显示标题栏角标', async () => {
   vi.mocked(call).mockResolvedValue({ ...initial, phase: 'available', release: { version: '0.2.7', notes: '' } });
   render(<UpdateBadge />);
   await screen.findByRole('button', { name: /最新版本 v0.2.7/ });

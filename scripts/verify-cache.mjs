@@ -150,6 +150,8 @@ try {
     const formats=[
       ['文件', [{blocks:[{kind:'file',path:file,name:'缓存附件.txt'}]}]],
       ['图片', [{blocks:[images[0]]}]],
+      ['文字与两图', [{blocks:[{kind:'text',text:'图片顺序'},images[0],images[0]]}]],
+      ['三段文字', ['第一段','第二段','第三段'].map(text=>({blocks:[{kind:'text',text}]}))],
       ['两段文字', ['第一段','第二段'].map(text=>({blocks:[{kind:'text',text}]}))],
     ];
     const cases=[];
@@ -157,7 +159,8 @@ try {
       const id=await invoke('save_phrase',{phrase:{...draft(own.phrase.rootId,[]),title:label,segments},libraryId:own.library.libraryId});
       cases.push([label,id]);
     }
-    for(const [label,id] of [...cases,['文字与附件首次下载',own.key],['文字与附件命中缓存',own.key]]){
+    const samples = [...cases,['文字与附件首次下载',own.key],['文字与附件命中缓存',own.key]];
+    for (const [label,id] of [...samples, ...samples, ...samples]) {
       await focus();
       if(label==='文字与附件首次下载')await removeCache(own.phrase.segments[0].blocks[1].path);
       const before=downloads, target=await invoke('get_target'), started=Date.now();
@@ -166,7 +169,9 @@ try {
       const value=await until(snapshot,v=>v.events.filter(e=>e.kind==='send').length===report.completedSegments);
       const events=value.events.filter(e=>e.kind.startsWith('paste-')||e.kind==='send').map(e=>({kind:e.kind,ms:e.at-started}));
       assert.equal(downloads-before,label==='文字与附件首次下载'?1:0);
-      metrics.push({label,downloads:downloads-before,events});
+      if (label === '文字与两图') assert.deepEqual(events.map(event => event.kind), ['paste-text','paste-image','paste-image','send']);
+      if (label === '三段文字') assert.equal(report.completedSegments, 3);
+      metrics.push({label,downloads:downloads-before,intervalMs:own.library.settings.interval,events});
     }
     await fs.writeFile(path.join(evidence,'material-timings.json'),JSON.stringify(metrics,null,2));
   });

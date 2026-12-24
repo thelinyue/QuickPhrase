@@ -1,4 +1,4 @@
-﻿param([ValidatePattern('^[\p{L}\p{N} _／]+$')][string]$Filter, [ValidateSet('shortcuts','member','ime','cache','native')][string]$Suite = 'shortcuts', [switch]$Keyboard)
+﻿param([ValidatePattern('^[\p{L}\p{N} _／]+$')][string]$Filter, [ValidateSet('shortcuts','member','ime','cache','native','categories','common-ui','search-history','hover-docking','edge-hide','mouse-latency')][string]$Suite = 'shortcuts', [switch]$Keyboard)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $node = (Get-Command node.exe).Source

@@ -86,6 +86,24 @@ impl Drop for ClipboardLock {
     }
 }
 
+pub(super) fn process_name(process_id: u32) -> Option<String> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).ok()?;
+        let mut path = [0u16; 4096];
+        let mut length = path.len() as u32;
+        let result = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut length,
+        );
+        let _ = CloseHandle(process);
+        result.ok()?;
+        let path = String::from_utf16_lossy(&path[..length as usize]);
+        Some(Path::new(&path).file_name()?.to_string_lossy().into_owned())
+    }
+}
+
 fn clipboard_open_error(error: windows::core::Error) -> String {
     // 内容所有者不一定是当前打开剪贴板的程序；只报告检测时仍匹配的窗口和进程。
     let occupant = identify_clipboard_opener(
@@ -93,24 +111,7 @@ fn clipboard_open_error(error: windows::core::Error) -> String {
             let window = GetOpenClipboardWindow().ok()?;
             Some((window, pid(window)))
         },
-        |process_id| unsafe {
-            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id)
-                .ok()
-                .and_then(|process| {
-                    let mut path = [0u16; 4096];
-                    let mut length = path.len() as u32;
-                    let result = QueryFullProcessImageNameW(
-                        process,
-                        PROCESS_NAME_WIN32,
-                        PWSTR(path.as_mut_ptr()),
-                        &mut length,
-                    );
-                    let _ = CloseHandle(process);
-                    result.ok()?;
-                    let path = String::from_utf16_lossy(&path[..length as usize]);
-                    Some(Path::new(&path).file_name()?.to_string_lossy().into_owned())
-                })
-        },
+        process_name,
     );
     format_clipboard_open_error(error, occupant)
 }
@@ -244,10 +245,12 @@ pub struct WindowsDriver {
     trigger_progress: Option<&'static str>,
     preparation_window: Option<i64>,
     target_handed_off: bool,
-    verified_paste_at: Option<Instant>,
+    verified_paste_at: Option<(Instant, u64)>,
     chat: bool,
     docked: bool,
     check_text: bool,
+    // 只在本次操作内比对顶层标题。相同标题不能证明仍在同一会话。
+    chat_title: Option<Vec<u16>>,
     source: Option<i64>,
     activation: Option<Instant>,
     watch: Option<(Arc<super::NativeState>, u64)>,
@@ -271,6 +274,7 @@ impl WindowsDriver {
             chat: false,
             docked: false,
             check_text: false,
+            chat_title: None,
             source: None,
             activation: None,
             watch: None,
@@ -293,6 +297,11 @@ impl WindowsDriver {
             docked || unsafe { super::dock_target::accepts_search_window(hwnd(self.target.hwnd)) };
         self.check_text = self.chat && mode == Mode::Send;
         self.source = source;
+        if self.chat {
+            self.chat_title = Some(self.window_title());
+            let start = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+            *native.session_watch.lock().unwrap() = Some((operation, self.target.hwnd, start));
+        }
         self.watch = Some((native, operation));
         if unsafe { GetForegroundWindow() } == hwnd(self.target.hwnd) {
             self.target_handed_off = true;
@@ -403,6 +412,24 @@ impl WindowsDriver {
         }
         Ok(())
     }
+    /// 主聊天窗口可在同一控件上更换会话。长等待后，即使标题相同也不能当成原会话。
+    pub(crate) fn check_after_wait(&self) -> Result<()> {
+        if self.chat {
+            let class = unsafe { super::dock_target::window_class(hwnd(self.target.hwnd)) };
+            if !super::observes_focus_changes()
+                || matches!(class.as_deref(), None | Some("WeWorkWindow"))
+            {
+                return Err("等待后无法确认仍在原会话，请核对目标并重新选择未执行内容。".into());
+            }
+        }
+        Ok(())
+    }
+    fn window_title(&self) -> Vec<u16> {
+        let mut title = vec![0; 512];
+        let len = unsafe { GetWindowTextW(hwnd(self.target.hwnd), &mut title) };
+        title.truncate(len as usize);
+        title
+    }
     fn valid(&self) -> Result<()> {
         unsafe {
             let root = hwnd(self.target.hwnd);
@@ -412,6 +439,13 @@ impl WindowsDriver {
                 || self.target.pid == std::process::id()
             {
                 return Err("目标窗口已失效，请重新聚焦目标输入区后返回闪语。".into());
+            }
+            if self
+                .chat_title
+                .as_ref()
+                .is_some_and(|title| *title != self.window_title())
+            {
+                return Err("目标窗口标题已变化，请重新选择会话后操作。".into());
             }
             if !IsWindow(Some(focus)).as_bool()
                 || (focus != root && GetAncestor(focus, GA_ROOT) != root)
@@ -584,27 +618,26 @@ impl WindowsDriver {
                 return Err("已停止准备图片。".into());
             }
             v5.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+            if p[3] == 255 {
+                dib.extend_from_slice(&[p[2], p[1], p[0], 255]);
+                continue;
+            }
             let mix = |c: u8| ((c as u16 * p[3] as u16 + 255 * (255 - p[3]) as u16) / 255) as u8;
             dib.extend_from_slice(&[mix(p[2]), mix(p[1]), mix(p[0]), 255]);
         }
         Ok(vec![(17, v5), (8, dib)])
     }
-    /// CloseClipboard 会唤醒系统历史记录和其他剪贴板监听者。让出一个调度片，
+    /// CloseClipboard 会唤醒系统历史记录和其他剪贴板监听者。给异步监听者留出读取时间，
     /// 再实际探测能否取得锁；只等读取者退出，不重写载荷、不重试 Ctrl+V。
     fn await_clipboard_reader(&mut self) -> Result<()> {
         let mut waiting = WaitFeedback::new(self.progress.clone());
-        let started = Instant::now();
-        std::thread::sleep(Duration::from_millis(12));
-        let result = ClipboardLock::open_for_delivery(
+        std::thread::sleep(Duration::from_millis(50));
+        ClipboardLock::open_for_delivery(
             hwnd(self.owner),
             || self.ensure_target(),
             || waiting.begin(),
         )
-        .map(drop);
-        if let Some(progress) = &self.progress {
-            progress.timing(Phase::Clipboard, started, result.is_ok());
-        }
-        result
+        .map(drop)
     }
     fn write_block(&mut self, block: &Block) -> Result<()> {
         let formats = match block {
@@ -621,16 +654,11 @@ impl WindowsDriver {
         };
         // 反馈对象先于剪贴板锁创建，提前返回时也先释放锁，再通知界面等待结束。
         let mut waiting = WaitFeedback::new(self.progress.clone());
-        let started = Instant::now();
         let lock = ClipboardLock::open_for_delivery(
             hwnd(self.owner),
             || self.ensure_target(),
             || waiting.begin(),
-        );
-        if let Some(progress) = &self.progress {
-            progress.timing(Phase::Clipboard, started, lock.is_ok());
-        }
-        let lock = lock?;
+        )?;
         unsafe {
             EmptyClipboard().map_err(error)?;
         }
@@ -684,6 +712,11 @@ impl Drop for WaitFeedback {
 impl Drop for WindowsDriver {
     fn drop(&mut self) {
         if let Some((native, operation)) = &self.watch {
+            let mut session = native.session_watch.lock().unwrap();
+            if session.as_ref().is_some_and(|(id, _, _)| id == operation) {
+                *session = None;
+            }
+            drop(session);
             let mut watch = native.delivery_focus.lock().unwrap();
             if watch.as_ref().is_some_and(|(id, _, _)| id == operation) {
                 *watch = None;
@@ -697,13 +730,35 @@ impl DeliveryDriver for WindowsDriver {
             progress.stage(Phase::Segment, current, total);
         }
     }
-    fn prepare(&mut self) -> Result<()> {
-        let start = self.activation.unwrap_or_else(Instant::now);
-        let result = self.prepare_focus();
+    fn interval(&self, completed: usize, total: usize) {
         if let Some(progress) = &self.progress {
-            progress.timing(Phase::Focus, start, result.is_ok());
+            progress.stage(Phase::Interval, completed, total);
         }
-        result
+    }
+    fn effective_mode(&mut self, mode: Mode, settings: &crate::model::Settings) -> Result<Mode> {
+        use crate::model::DraftPolicy;
+        if !self.chat || mode == Mode::Insert || settings.draft_policy == DraftPolicy::Append {
+            return Ok(mode);
+        }
+        self.ensure_target()?;
+        let draft = unsafe {
+            super::trigger_input::has_draft(hwnd(self.target.focus), self.trigger_input.as_ref())?
+        };
+        self.ensure_target()?;
+        if !draft {
+            return Ok(mode);
+        }
+        if settings.draft_policy == DraftPolicy::Stop {
+            return Err("企微输入框已有草稿，已停止。请先处理草稿或改用插入。".into());
+        }
+        self.check_text = false;
+        if let Some(progress) = &self.progress {
+            progress.inserted();
+        }
+        Ok(Mode::Insert)
+    }
+    fn prepare(&mut self) -> Result<()> {
+        self.prepare_focus()
     }
     fn ensure_target(&mut self) -> Result<()> {
         self.ensure_focus()?;
@@ -716,19 +771,16 @@ impl DeliveryDriver for WindowsDriver {
         self.pending_confirmation.take().unwrap_or(Ok(()))
     }
     fn pause_after_text(&mut self, cancel: &AtomicBool) -> Result<()> {
-        let elapsed = self
-            .verified_paste_at
-            .take()
-            .map_or(0, |t| t.elapsed().as_millis() as u64);
-        self.pause(120_u64.saturating_sub(elapsed), cancel)
+        let Some((at, delay)) = self.verified_paste_at.take() else {
+            return self.pause(120, cancel);
+        };
+        self.pause(
+            delay.saturating_sub(at.elapsed().as_millis() as u64),
+            cancel,
+        )
     }
     fn send_key(&mut self, ctrl: bool) -> Result<()> {
-        let started = Instant::now();
-        let result = keys(VK_RETURN, ctrl, || self.ensure_target());
-        if let Some(progress) = &self.progress {
-            progress.timing(Phase::SendKey, started, result.is_ok());
-        }
-        result
+        keys(VK_RETURN, ctrl, || self.ensure_target())
     }
     fn pause(&mut self, millis: u64, _cancel: &AtomicBool) -> Result<()> {
         let end = Instant::now() + Duration::from_millis(millis);
@@ -738,6 +790,9 @@ impl DeliveryDriver for WindowsDriver {
             std::thread::sleep(
                 Duration::from_millis(20).min(end.saturating_duration_since(Instant::now())),
             );
+        }
+        if millis >= 2000 {
+            self.check_after_wait()?;
         }
         Ok(())
     }
@@ -842,6 +897,7 @@ impl WindowsDriver {
         let quick_text = self.preparation_window.is_some() && matches!(block, Block::Text { .. });
         let focus = hwnd(self.target.focus);
         let mut before_paste = None;
+        let simple_text = checked_text && self.trigger_input.is_none() && !quick_text;
         let pasted = (|| -> Result<()> {
             self.ensure_target()?;
             if let Some(input) = self.trigger_input.take() {
@@ -859,14 +915,21 @@ impl WindowsDriver {
             if self.chat {
                 self.await_clipboard_reader()?;
             }
-            keys(VK_V, true, || {
+            let mut checked = false;
+            let key = keys(VK_V, true, || {
                 self.ensure_target()?;
                 if checked_text {
                     // 必须在触发文字清理完毕之后取基线，不能把退格造成的光标移动算作粘贴。
                     before_paste = Some(self.chat_caret()?);
                 }
+                checked = true;
                 Ok(())
-            })
+            });
+            if key.is_err() && checked {
+                // SendInput 可能只提交了部分按键，不能按“未开始”处理。
+                self.trigger_progress = Some("粘贴按键结果待核对");
+            }
+            key
         })();
         if pasted.is_ok() && self.trigger_progress.is_some() {
             self.trigger_progress = Some("本次快捷键清理与首块粘贴已提交");
@@ -896,16 +959,21 @@ impl WindowsDriver {
                         .into());
                     }
                     // 迟到的 IME 模式恢复保留原兼容窗口，避免把切换时间全部折抵掉。
-                    self.verified_paste_at = observed
-                        .filter(|&n| !quick_text || n == 1)
-                        .map(|_| paste_at);
+                    self.verified_paste_at =
+                        observed
+                            .filter(|&n| !quick_text || n == 1)
+                            .map(|observation| {
+                                // 首两次采样均在同一新位置且无触发清理，保留两次采样后的稳定时间。
+                                // 慢粘贴和输入法路径仍按原有 120ms 兼容窗口结算。
+                                let delay = if simple_text && observation == 1 {
+                                    80
+                                } else {
+                                    120
+                                };
+                                (paste_at, delay)
+                            });
                     Ok(())
                 });
-                if checked_text {
-                    if let Some(progress) = &self.progress {
-                        progress.timing(Phase::Paste, paste_at, confirmation.is_ok());
-                    }
-                }
                 self.pending_confirmation = Some(confirmation);
                 Ok(())
             }

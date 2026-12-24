@@ -1,0 +1,179 @@
+/* Fluent 表面独立于系统强调色。仅高亮、焦点和主操作使用 Windows 强调色。 */
+:root[data-theme="windows"] {
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --theme-radius: 4px;
+  --theme-text: #1a1a1a;
+  --theme-muted: #606060;
+  --theme-surface: #fff;
+  --theme-panel: #f3f3f3;
+  --windows-control: #fff;
+  --windows-acrylic-tint: #fff;
+  --theme-hover: #f0f0f0;
+  --category-default: #f6f6f6;
+  --windows-segment: #fff;
+  --windows-flyout: #fcfcfc;
+  --windows-pressed: #e5e5e5;
+  --line: #e5e5e5;
+  --theme-control-line: #c6c6c6;
+  --theme-brand: var(--theme-panel);
+  --theme-accent: var(--windows-accent, #0067c0);
+  --theme-accent-hover: color-mix(in srgb, var(--theme-accent) 90%, black);
+  --windows-accent-pressed: color-mix(in srgb, var(--theme-accent) 82%, black);
+  --theme-on-accent: var(--windows-accent-ink, #fff);
+  --theme-send: var(--theme-accent);
+  --theme-selection: #eaeaea;
+  --theme-group: var(--theme-panel);
+  --selected-surface: var(--theme-selection);
+  --selected-ink: var(--theme-text);
+  --selected-muted: var(--theme-muted);
+  --scope-selection: var(--theme-selection);
+  --row-selection: var(--theme-selection);
+  --blue: var(--theme-accent);
+}
+
+:root[data-theme="windows"]:is([data-appearance="dark"], [data-appearance="system"][data-system-dark]) {
+  --theme-text: #fff;
+  --theme-muted: #cecece;
+  --theme-surface: #272727;
+  --theme-panel: #202020;
+  --windows-control: #333;
+  --windows-segment: #454545;
+  --windows-flyout: #2c2c2c;
+  --category-default: #303030;
+  --windows-acrylic-tint: #000;
+  --theme-hover: #323232;
+  --windows-pressed: #303030;
+  --line: #404040;
+  --theme-control-line: #626262;
+  --theme-accent: var(--windows-accent, #60cdff);
+  --theme-accent-hover: color-mix(in srgb, var(--theme-accent) 86%, #202020);
+  --windows-accent-pressed: color-mix(in srgb, var(--theme-accent) 75%, #202020);
+  --theme-on-accent: var(--windows-accent-ink, #000);
+  --theme-selection: #383838;
+  --modal-backdrop: #0006;
+}
+
+:root[data-theme="windows"] :is(.main-titlebar, .standard-titlebar) {
+  background: var(--theme-panel);
+  color: var(--theme-text);
+  border-color: var(--theme-line);
+}
+:root[data-theme="windows"] .main-titlebar :is(.main-brand, .titlebar-actions button) { color: var(--theme-text); }
+:root[data-theme="windows"] .main-titlebar .brand-version { color: var(--theme-muted); }
+:root[data-theme="windows"] :is(.main-titlebar, .standard-titlebar) button:is(:hover:not(:disabled), :focus-visible) { background: var(--theme-hover); }
+:root[data-theme="windows"] :is(.scope-bar .scope-name.active, .settings-sidebar nav button.active, .settings-sidebar nav button.active:hover, .settings-sidebar nav button.active:focus-visible) {
+  background: var(--theme-selection);
+  color: var(--theme-text);
+}
+:root[data-theme="windows"] .settings-sidebar nav button.active { position: relative; }
+:root[data-theme="windows"] .settings-sidebar nav button.active::before {
+  content: ''; position: absolute; left: 0; top: calc(50% - 8px); width: 3px; height: 16px;
+  background: var(--theme-accent); border-radius: 2px;
+}
+:root[data-theme="windows"] .settings-sidebar nav button.active svg { color: var(--theme-accent); }
+:root[data-theme="windows"] .settings-options:has(> label > input[type="radio"]),
+:root[data-theme="windows"] .general-settings .interval-presets { padding: 2px; border-radius: 6px; }
+:root[data-theme="windows"] .settings-options label:has(input[type="radio"]) { color: var(--theme-text); }
+:root[data-theme="windows"] .settings-options label:hover:has(input[type="radio"]:enabled:not(:checked)) { background: var(--theme-hover); }
+:root[data-theme="windows"] .settings-options label:has(input[type="radio"]:checked) {
+  background: var(--windows-segment); font-weight: 500; box-shadow: inset 0 0 0 1px var(--theme-line), 0 1px 2px #0000000a;
+}
+:root[data-theme="windows"] .settings-options label:has(input[type="radio"]:focus-visible) { box-shadow: inset 0 0 0 1px var(--theme-accent); }
+:root[data-theme="windows"] .general-settings .account-switch i {
+  width: 40px; height: 20px; border: 1px solid var(--theme-muted); background: transparent;
+}
+:root[data-theme="windows"] .general-settings .account-switch i::after {
+  width: 12px; height: 12px; top: 3px; left: 3px; background: var(--theme-muted);
+}
+:root[data-theme="windows"] .general-settings .account-switch input:checked + i { background: var(--theme-accent); border-color: transparent; }
+:root[data-theme="windows"] .general-settings .account-switch input:checked + i::after { left: 23px; background: var(--theme-on-accent); }
+:root[data-theme="windows"] .general-settings .account-switch:hover input:enabled + i::after { transform: scale(1.1); }
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme="windows"] .general-settings .account-switch i::after { transition: left 120ms ease, transform 100ms ease; }
+}
+:root[data-theme="windows"] .category-color-trigger i { width: 18px; height: 18px; border-radius: 4px; }
+:root[data-theme="windows"][data-appearance="light"] .group-heading[data-default-color],
+:root[data-theme="windows"][data-appearance="system"]:not([data-system-dark]) .group-heading[data-default-color] { --category-default: #f5f5f5; }
+:root[data-theme="windows"] .category-tabs button[data-default-color],
+:root[data-theme="windows"] .group-heading[data-default-color] { color: var(--theme-text); }
+:root[data-theme="windows"] .category-tabs button[data-default-color]:not(.active,[data-drop],:focus-visible) { font-weight: 400; box-shadow: inset 0 0 0 1px var(--line); }
+:root[data-theme="windows"] .category-tabs button.active { color: var(--theme-on-accent); }
+:root[data-theme="windows"] .main-scope-tabs .scope-name:not(.active):is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--theme-text); background: var(--theme-hover);
+}
+:root[data-theme="windows"] .main-scope-tabs .team-dropdown { background: var(--windows-flyout); box-shadow: 0 4px 13px #0002, 0 1px 3px #0001; }
+
+:root[data-theme="windows"] :is(.ui-button--secondary, .ui-disclosure:not(.ui-disclosure--text)) { background: var(--windows-control); }
+:root[data-theme="windows"] :is(.ui-button--secondary, .ui-disclosure:not(.ui-disclosure--text)):hover:not(:disabled) { background: var(--theme-hover); }
+:root[data-theme="windows"] .ui-icon-button:where(.ui-button--ghost):not(.row-send,.ui-button--danger) { color: inherit; }
+:root[data-theme="windows"] :is(.ui-button, .ui-disclosure):focus-visible {
+  filter: none;
+  box-shadow: inset 0 0 0 1px var(--theme-accent);
+}
+:root[data-theme="windows"] .ui-button:not(:disabled):active { filter: none; background: var(--windows-pressed); }
+:root[data-theme="windows"] .ui-button--primary:not(.ui-button--danger):active { background: var(--windows-accent-pressed); }
+:root[data-theme="windows"] .ui-button--primary.ui-button--danger:active { background: var(--theme-danger-hover); }
+:root[data-theme="windows"] .ui-button--primary:focus-visible { box-shadow: inset 0 0 0 1px var(--theme-on-accent); }
+:root[data-theme="windows"] .ui-button:disabled { opacity: .58; }
+:root[data-theme="windows"] .common-phrase-list button:not([aria-selected="true"]) { background: var(--windows-control); border-color: var(--theme-line); }
+:root[data-theme="windows"] .common-phrase-list button:not([aria-selected="true"]):hover:not(:disabled) { background: var(--theme-hover); }
+:root[data-theme="windows"] .content-row:is(.selected,:hover,.forced-hover)[data-phrase-click] { background: var(--theme-hover); }
+:root[data-theme="windows"] :is(.quick-search-results, #search-results) .content-row { margin-inline: 0; padding-inline: 5px 11px; border-radius: 0; }
+:root[data-theme="windows"] :is(.quick-search-results, #search-results) .content-row.selected { --theme-send: var(--theme-accent); }
+:root[data-theme="windows"] .shortcut-dialog { border-color: var(--theme-control-line); }
+:root[data-theme="windows"] .shortcut-fields :is(input,select) { background: var(--windows-control); }
+:root[data-theme="windows"] .shortcut-fields :is(input,select):focus-visible { background: var(--theme-hover); }
+:root[data-theme="windows"] :is(.main-floating-tools #search-bar, .common-phrases) { border-radius: 6px; }
+:root[data-theme="windows"] :is(.common-phrases.compact, .quick-search-window) { background: var(--theme-panel); }
+:root[data-theme="windows"] .quick-search-bar > input { background: var(--windows-control); }
+:root[data-theme="windows"] .quick-search-bar > input:focus-visible {
+  background: var(--windows-control); border-color: var(--theme-line); border-bottom-color: var(--theme-accent);
+  box-shadow: inset 0 -1px var(--theme-accent);
+}
+:root[data-theme="windows"] :is(.main-floating-tools .common-phrases, .main-floating-tools > .search-bar, .main-floating-tools > .main-search-history) {
+  /* 悬浮层后面是同窗的实色列表。只模糊列表内容，避免把桌面颜色带进输入区域。 */
+  background: var(--theme-panel);
+}
+@supports (backdrop-filter: blur(12px)) {
+  :root[data-theme="windows"] :is(.main-floating-tools .common-phrases, .main-floating-tools > .search-bar, .main-floating-tools > .main-search-history) {
+    background: color-mix(in srgb, var(--theme-panel) 88%, transparent);
+    backdrop-filter: blur(12px);
+  }
+}
+:root[data-theme="windows"]:is([data-appearance="dark"], [data-appearance="system"][data-system-dark]) .group-heading[data-group-preset] {
+  background-color: color-mix(in srgb, var(--group-preset-dark) 46%, var(--theme-surface)) !important;
+  color: var(--theme-text);
+}
+
+/* 只有 DWM 接管窗口底层并且 WebView 背景透明，才露出亚克力。正文仍由实色表面绘制。 */
+:root[data-theme="windows"][data-native-acrylic] {
+  --windows-acrylic: color-mix(in srgb, var(--windows-acrylic-tint) 94%, transparent);
+}
+:root[data-theme="windows"][data-native-acrylic] :is(.main-window, .client-window:has(> .standard-titlebar)) { background: transparent; }
+:root[data-theme="windows"][data-native-acrylic] .standard-titlebar { background: var(--windows-acrylic); }
+:root[data-theme="windows"] .phrase-preview-window { background: var(--windows-flyout); }
+:root[data-theme="windows"][data-native-acrylic] .phrase-preview-window { background: color-mix(in srgb, var(--windows-flyout) 96%, transparent); }
+/* 主窗口标题栏使用与状态栏同源的中性底色，保留少量 DWM 材质。 */
+:root[data-theme="windows"][data-native-acrylic] .main-titlebar {
+  background: color-mix(in srgb, var(--theme-panel) 88%, transparent);
+}
+:root[data-theme="windows"][data-native-acrylic] .client-window:has(> .standard-titlebar) > :not(.standard-titlebar,dialog,footer,.feedback) { background-color: var(--theme-surface); }
+:root[data-theme="windows"][data-native-acrylic] .client-window:has(> .standard-titlebar) > footer { background-color: var(--windows-acrylic); }
+:root[data-theme="windows"][data-native-acrylic] .main-window :is(.category-wrap, .content-list, .search-panel),
+:root[data-theme="windows"] .quick-search-results { background: var(--theme-surface); backdrop-filter: none; }
+:root[data-theme="windows"][data-native-acrylic] .common-menu-window {
+  background: var(--windows-acrylic);
+  backdrop-filter: none;
+}
+:root[data-theme="windows"][data-native-acrylic] .common-phrase-list button:not([aria-selected="true"], :hover) {
+  background: color-mix(in srgb, var(--windows-control) 54%, transparent);
+}
+:root[data-theme="windows"][data-native-acrylic] .add-common:not(:hover, :focus-visible) { background: transparent; }
+:root[data-theme="windows"][data-native-acrylic] .shortcut-dialog { background: var(--windows-acrylic); }
+:root[data-theme="windows"][data-native-acrylic] .shortcut-dialog .standard-titlebar { background: transparent; }
+:root[data-theme="windows"][data-native-acrylic] #root:has(.shortcut-dialog[open]) { clip-path: var(--windows-dialog-cutout, none); }
+
+@media (forced-colors: active) {
+  :root[data-theme="windows"] { --theme-accent: Highlight; --theme-on-accent: HighlightText; }
+  :root[data-theme="windows"] :is(.ui-button, .ui-disclosure):focus-visible { border-color: Highlight; }
+}

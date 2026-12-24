@@ -490,20 +490,29 @@ pub fn cancel_data_transfer(state: State<AppState>, operation_id: String) -> Res
     Ok(())
 }
 #[tauri::command]
-pub fn get_import_pending(state: State<AppState>, target: Target) -> Result<Option<Preview>> {
+pub fn get_import_pending(
+    state: State<AppState>,
+    target: Target,
+    pending_only: Option<bool>,
+) -> Result<Option<Preview>> {
+    let _operation = state.transfer.begin(id())?;
     check_target_epoch(&state, &target)?;
     let batch = load_target(&state, &target)?;
     let batch = batch.filter(|b| b.target.same_library(&target));
     if let Some(batch) = &batch {
+        // 页面重开只接续已提交的批次。清理与查询在同一操作内，避免先写回大预览再跨 IPC 删除。
+        if pending_only == Some(true) && batch.state != "pending" {
+            finish(&state, batch)?;
+            return Ok(None);
+        }
         save(&state, batch)?;
     }
     Ok(batch.map(|b| b.preview()))
 }
 #[tauri::command]
 pub fn discard_import(state: State<AppState>, preview_id: String, target: Target) -> Result<()> {
-    if state.transfer.operation.lock().unwrap().is_some() {
-        return Err("请先等待当前操作完成。".into());
-    }
+    // 清理和确认共用操作互斥，避免核对完批次状态后恰好有人提交。
+    let _operation = state.transfer.begin(id())?;
     if let Some(batch) = load(&state, &preview_id, &target)? {
         if batch.pending.preview.id != preview_id {
             return Err("预览已变化。".into());

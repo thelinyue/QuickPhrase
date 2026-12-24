@@ -2,6 +2,12 @@ use std::sync::Mutex;
 
 /// 只在本次运行内保存投递结果；按库与账号世代隔离，不保存话术或剪贴板载荷。
 #[derive(Clone)]
+pub struct Remaining {
+    pub key: String,
+    pub indices: Vec<usize>,
+}
+
+#[derive(Clone)]
 pub struct Pending {
     pub id: u64,
     pub library_id: String,
@@ -9,6 +15,7 @@ pub struct Pending {
     pub origin: String,
     pub status: String,
     pub message: String,
+    pub remaining: Option<Remaining>,
 }
 
 #[derive(Default)]
@@ -38,6 +45,40 @@ impl DeliveryNotices {
             .cloned()
             .collect()
     }
+    pub fn remaining(&self, id: u64, library: &str, epoch: u64) -> crate::model::Result<Remaining> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|item| item.id == id && item.library_id == library && item.session_epoch == epoch)
+            .and_then(|item| item.remaining.clone())
+            .ok_or_else(|| "回执已关闭或账号已切换，请重新核对。".into())
+    }
+
+    /// 仍持有全局投递锁时撤下已触及及结果不确定的段，第二次点击不能重放。
+    pub fn consume(&self, id: u64, indices: &[usize], completed: usize) {
+        if indices.is_empty() {
+            return;
+        }
+        let mut notices = self.0.lock().unwrap();
+        if let Some(item) = notices.iter_mut().find(|item| item.id == id) {
+            if let Some(rest) = &mut item.remaining {
+                for (position, index) in indices.iter().enumerate() {
+                    let action = if position < completed {
+                        "已提交插入"
+                    } else {
+                        "插入结果待核对"
+                    };
+                    item.message
+                        .push_str(&format!("\n手动处理第 {} 段，{}", index + 1, action));
+                }
+                rest.indices.retain(|index| !indices.contains(index));
+                if rest.indices.is_empty() {
+                    item.remaining = None;
+                }
+            }
+        }
+    }
     pub fn dismiss(&self, id: u64, library_id: &str, session_epoch: u64) {
         self.0.lock().unwrap().retain(|item| {
             item.id != id || item.library_id != library_id || item.session_epoch != session_epoch
@@ -50,6 +91,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recovery_only_offers_untouched_segments_for_the_active_library() {
+        let notices = DeliveryNotices::default();
+        notices.push(Pending {
+            id: 7,
+            origin: "main".into(),
+            library_id: "a".into(),
+            session_epoch: 3,
+            status: "interrupted".into(),
+            message: String::new(),
+            remaining: Some(Remaining {
+                key: "private:a:phrase:p:1".into(),
+                indices: vec![2, 3],
+            }),
+        });
+        assert!(notices.remaining(7, "b", 3).is_err());
+        assert!(notices.remaining(7, "a", 4).is_err());
+        notices.consume(7, &[2], 1);
+        assert!(notices.list("a", 3)[0]
+            .message
+            .contains("第 3 段，已提交插入"));
+        assert_eq!(notices.remaining(7, "a", 3).unwrap().indices, vec![3]);
+        notices.consume(7, &[3], 0);
+        assert!(notices.list("a", 3)[0]
+            .message
+            .contains("第 4 段，插入结果待核对"));
+        assert!(notices.remaining(7, "a", 3).is_err());
+    }
+
+    #[test]
     fn pending_results_are_scoped_and_acknowledged_individually() {
         let notices = DeliveryNotices::default();
         let item = |id, library: &str, epoch| Pending {
@@ -58,6 +128,7 @@ mod tests {
             session_epoch: epoch,
             origin: "main".into(),
             status: "interrupted".into(),
+            remaining: None,
             message: "请检查目标".into(),
         };
         notices.push(item(1, "a", 1));
@@ -80,6 +151,7 @@ mod tests {
             session_epoch: 1,
             origin: "main".into(),
             status: status.into(),
+            remaining: None,
             message: message.into(),
         };
         notices.push(notice(

@@ -13,7 +13,9 @@ export function useSearchHistory(libraryId: string | undefined, onError: (messag
   const current = useRef(libraryId); current.current = libraryId;
   const error = useRef(onError); error.current = onError;
   const refreshRef = useRef<() => Promise<void>>(async () => {});
+  const writes = useRef(Promise.resolve());
   const clearingRef = useRef(false);
+  const changes = useRef(0);
   useEffect(() => {
     let disposed = false, sequence = 0, stop: (() => void) | undefined;
     const refresh = async () => {
@@ -25,28 +27,36 @@ export function useSearchHistory(libraryId: string | undefined, onError: (messag
       } catch { if (!disposed && request === sequence) error.current('搜索记录无法读取，请稍后重试。'); }
     };
     refreshRef.current = refresh;
-    void listen<string>('search-history-changed', e => { if (!disposed && e.payload === libraryId) void refresh(); }).then(fn => {
+    void listen<string>('search-history-changed', e => { if (!disposed && e.payload === libraryId) { changes.current++; void refresh(); } }).then(fn => {
       if (disposed) fn(); else { stop = fn; void refresh(); }
     }).catch(() => { if (!disposed) { error.current('搜索记录刷新通知无法订阅。'); void refresh(); } });
     return () => { disposed = true; stop?.(); };
   }, [libraryId]);
 
-  const record = async (usage: SearchUsage) => {
-    if (!usage.query.trim()) return;
+  // 同一窗口依次写入，界面可在原生投递结束后立即接收下一次操作。
+  const record = (usage: SearchUsage) => writes.current = writes.current.then(async () => {
+    if (current.current !== usage.libraryId || !usage.query.trim()) return;
+    const previous = changes.current;
     try { await call('record_search_history', { ...usage }); }
     catch { if (current.current === usage.libraryId) error.current('已提交操作，但搜索记录保存失败。'); return; }
-    if (current.current === usage.libraryId) await refreshRef.current();
+    if (current.current === usage.libraryId && previous === changes.current) void refreshRef.current();
+  });
+  // 清空在独立窗口中确认，须等本窗口已经排队的记录写完再允许确认。
+  const confirmClear = async () => {
+    await writes.current;
+    if (libraryId && current.current === libraryId) await call('open_search_history_confirm', { libraryId });
   };
   const clear = async () => {
     if (!libraryId || clearingRef.current) return;
     clearingRef.current = true; setClearing(true);
     try {
+      await writes.current;
       await call('clear_search_history', { libraryId });
       if (current.current === libraryId) await refreshRef.current();
     } catch { if (current.current === libraryId) error.current('搜索记录清空失败，请重试。'); }
     finally { clearingRef.current = false; setClearing(false); }
   };
-  return { items: snapshot.libraryId === libraryId ? snapshot.items : [], clearing, record, clear };
+  return { items: snapshot.libraryId === libraryId ? snapshot.items : [], clearing, record, clear, confirmClear };
 }
 
 /** 关键词按钮只重新搜索；使用独立清空入口，避免与清空当前搜索混淆。 */

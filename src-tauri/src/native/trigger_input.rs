@@ -619,6 +619,31 @@ mod windows_input {
         Err("输入内容已变化，快捷键替换已停止。".into())
     }
 
+    /// 只对有可验证文字范围的标准编辑器判断草稿。自绘控件的空 WM_GETTEXT 不能证明空白。
+    pub(crate) unsafe fn has_draft(focus: HWND, trigger: Option<&TriggerInput>) -> Result<bool> {
+        let mut class = [0u16; 256];
+        let len = GetClassNameW(focus, &mut class) as usize;
+        let class = String::from_utf16_lossy(&class[..len]).to_ascii_lowercase();
+        if !(class == "edit" || class.starts_with("windowsforms10.edit."))
+            || GetWindowLongW(focus, GWL_STYLE) & (ES_PASSWORD | ES_READONLY) != 0
+        {
+            return Err(
+                "无法确认企微草稿，已停止。请检查输入框后使用插入，或在设置中选择追加并发送。"
+                    .into(),
+            );
+        }
+        let caret = selection(focus)?;
+        let len = message(focus, WM_GETTEXTLENGTH, 0, 0)?;
+        let Some(trigger) = trigger else {
+            return Ok(len > 0);
+        };
+        trigger.ensure_valid()?;
+        let expected = trigger.expected_text(trigger.anchor.as_ref().ok_or(UNVERIFIABLE)?)?;
+        let before = text(focus)?;
+        verified_start(&before, caret, &expected)?;
+        Ok(before.len() != expected.len())
+    }
+
     unsafe fn selection(focus: HWND) -> Result<usize> {
         let range = message(focus, EM_GETSEL, 0, 0)? as u32;
         if range == u32::MAX || range as u16 != (range >> 16) as u16 {
@@ -663,4 +688,4 @@ mod windows_input {
 }
 
 #[cfg(windows)]
-pub(crate) use windows_input::{caret_position, wait_for_paste, ImeSession};
+pub(crate) use windows_input::{caret_position, has_draft, wait_for_paste, ImeSession};

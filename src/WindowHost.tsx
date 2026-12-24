@@ -132,9 +132,10 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
     return () => { document.removeEventListener('pointerdown', dismissPhrasePreview); document.removeEventListener('scroll', dismissPhrasePreview, true); document.removeEventListener('keydown', escape); };
   }, [route]);
   useLayoutEffect(() => {
-    document.documentElement.dataset.theme = library?.settings.theme || 'default';
+    document.documentElement.dataset.theme = library?.settings.windowsTheme ? 'windows' : library?.settings.theme || 'default';
+    document.documentElement.dataset.appearance = library?.settings.appearance || 'light';
     document.documentElement.style.setProperty('--phrase-size', `${library?.settings.fontSize || 14}px`);
-  }, [library?.settings.theme, library?.settings.fontSize]);
+  }, [library?.settings.theme, library?.settings.windowsTheme, library?.settings.appearance, library?.settings.fontSize]);
   useEffect(() => {
     if (route === 'phrase-preview' || route === 'shortcut-candidates') return;
     // 失焦窗口保留的 DOM activeElement 不能覆盖另一窗口的输入状态；OS 切窗也重新同步。

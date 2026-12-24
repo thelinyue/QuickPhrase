@@ -4,12 +4,13 @@ import { getVersion } from '@tauri-apps/api/app';
 import { open } from '@tauri-apps/plugin-dialog';
 import { call } from './api';
 import { Button, CategoryColorPicker, Feedback, FormDialog, HelpPopover, Icon, IconButton, phraseTitleColor, Titlebar, type DialogSpec } from './ui';
-import { categoryLabel, type Library, type Settings } from './types';
+import { defaultCategoryBackground } from './categoryColors';
+import { categoryLabel, type Category, type Library, type MainTab, type Settings } from './types';
+import { mainTabLabels, mainTabOrder, moveMainTab } from './MainScopeTabs';
 import { McpSettings } from './McpSettings';
 import { TeamSettings } from './TeamSettings';
 import { DataTransfer } from './DataTransfer';
 import { UpdateSettings } from './Updater';
-import { Diagnostics } from './Diagnostics';
 import { useSettingsSave } from './useSettingsSave';
 import { useCloseBusy, useCloseGuard } from './close';
 import { useNotices } from './notices';
@@ -31,8 +32,13 @@ function SequenceBinding({ index, value, disabled, save, error }: { index: numbe
   }} /><IconButton size="compact" aria-label={`清除序号${index + 1}快捷键`} title="清除快捷键" disabled={disabled || !(draft ?? value)} onClick={() => void record('')}><Icon name="close" /></IconButton></div>;
 }
 
-const tabs = ['常用设置', '界面设置', '吸附设置', '账号与团队', 'AI 连接', '导入数据', '导出数据', '快捷键', '缓存管理', '问题诊断', '关于'];
-const accountTab = (tab: string) => ['账号', '共享话术', '账号与同步', '账号与共享'].includes(tab) ? '账号与团队' : tab;
+const tabIcons = {
+  常用设置: 'settings', 界面设置: 'eye', 吸附设置: 'dock', 账号与团队: 'users', 'AI 连接': 'spark',
+  导入数据: 'download', 导出数据: 'upload', 快捷键: 'keyboard', 数据管理: 'folder', 关于: 'info',
+};
+const tabs = Object.keys(tabIcons) as (keyof typeof tabIcons)[];
+const hasTab = (name: string): name is keyof typeof tabIcons => Object.hasOwn(tabIcons, name);
+const accountTab = (tab: string) => tab === '缓存管理' ? '数据管理' : ['账号', '共享话术', '账号与同步', '账号与共享'].includes(tab) ? '账号与团队' : tab;
 const FieldErrors = createContext<Record<string, string>>({});
 function Row({ label, children, hint }: { label: ReactNode; children: ReactNode; hint?: string }) {
   const errors = useContext(FieldErrors), ref = useRef<HTMLDivElement>(null); const [message, setMessage] = useState('');
@@ -46,7 +52,7 @@ function DockIllustration({ settings }: { settings: Settings }) {
   return <figure className="dock-illustration"><figcaption>位置示意<HelpPopover name="位置示意说明"><p>底部常用短语可在“界面设置”中开关。</p></HelpPopover></figcaption>
     <div className="dock-preview" data-side={settings.dockSide} role="img" aria-label={`闪语位于聊天窗口${side}${bottom ? `，底部显示${bottom}` : '，底部面板已关闭'}`}>
       <div className="dock-preview-sidebar" aria-hidden="true"><strong>闪语</strong><i /><i /><i /><i /></div>
-      <div className="dock-preview-chat" aria-hidden="true"><strong>聊天窗口</strong><div className="dock-preview-messages"><i /><i /></div><span>输入区</span></div>
+      <div className="dock-preview-chat" aria-hidden="true"><strong>聊天窗口</strong><div className="dock-preview-messages"><i /><i /></div><span>输入框</span></div>
       {bottom && <div className="dock-preview-bottom" aria-hidden="true">{settings.dockCommon && <div className="dock-preview-common">常用短语</div>}</div>}
     </div>
   </figure>;
@@ -59,10 +65,10 @@ export function SettingsWindow(props: SettingsWindowProps) {
   return <SettingsSaveScope><SettingsContent {...props} /></SettingsSaveScope>;
 }
 function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId = '', initialTeamId = '' }: SettingsWindowProps) {
-  const [tab, setTab] = useState(tabs.includes(accountTab(initialTab)) ? accountTab(initialTab) : tabs[0]); const [saving, setSaving] = useState(false);
+  const [tab, setTab] = useState(hasTab(accountTab(initialTab)) ? accountTab(initialTab) : tabs[0]); const [saving, setSaving] = useState(false);
   const notices = useNotices(); const setMessage = notices.error;
   const { settings, change, errors, busy, pending, flush } = useSettingsSave(library.settings, library.libraryId, library.settingsRevision);
-  useEffect(() => { onCacheActive?.(tab === '缓存管理'); }, [onCacheActive, tab]);
+  useEffect(() => { onCacheActive?.(tab === '数据管理'); }, [onCacheActive, tab]);
   const prepare = useSettingsPreparation(), navigating = useRef(false);
   const closeBusy = useCloseBusy();
   useSettingsCommit(async () => {
@@ -82,7 +88,7 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
   const [choosingDirectory, setChoosingDirectory] = useState(false);
   const choosingDirectoryRef = useRef(false);
   useEffect(() => {
-    if (tab !== '关于') return;
+    if (tab !== '数据管理') return;
     let disposed = false;
     void call<{ path: string; message: string }>('get_data_directory').then(info => {
       if (!disposed) setDataDirectory(info);
@@ -116,26 +122,82 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
   const [transferTeam, setTransferTeam] = useState(initialTeamId); const [transferCategory, setTransferCategory] = useState(initialCategoryId);
   const [cache, setCache] = useState(0);
   const [colorCategory, setColorCategory] = useState(initialCategoryId || library.categories.find(c => !c.parentId)?.id || '');
-  const category = library.categories.find(c => c.id === colorCategory && !c.parentId);
-  // 标题与一级分类统一暖色；恢复默认仍保存旧标记或空值，不改写用户配色。
+  const category = library.categories.find(c => c.id === colorCategory && !c.readOnly);
+  // 恢复默认使用旧标记或空值，兼容已保存的自定义颜色。
   const defaultTitleColor = 'var(--phrase-title-color)';
-  const defaultCategoryColor = 'var(--category-surface)';
+  const defaultCategoryColor = defaultCategoryBackground;
   // 菜单入口既支持首次打开，也支持已有设置窗口切换页面和分类，不重新创建窗口。
   useEffect(() => {
     let disposed = false; let unlisten: (() => void) | undefined;
     void listen<{ tab: string; categoryId: string; teamId?: string }>('settings-navigation', e => {
-      if (tabs.includes(accountTab(e.payload.tab))) void navigateRef.current(accountTab(e.payload.tab), () => {
+      if (hasTab(accountTab(e.payload.tab))) void navigateRef.current(accountTab(e.payload.tab), () => {
         if (e.payload.categoryId) setColorCategory(e.payload.categoryId);
         if (['常用设置', '导入数据', '导出数据'].includes(e.payload.tab)) { setTransferTeam(e.payload.teamId || ''); setTransferCategory(e.payload.categoryId || ''); }
       });
     }).then(fn => disposed ? fn() : unlisten = fn).catch(e => setMessage(String(e)));
     return () => { disposed = true; unlisten?.(); };
   }, []);
-  useEffect(() => { if (!library.categories.some(c => c.id === colorCategory && !c.parentId)) setColorCategory(library.categories.find(c => !c.parentId)?.id || ''); }, [library.categories, colorCategory]);
-  useEffect(() => { if (tab === '缓存管理') void call<number>('cache_info').then(setCache).catch(e => setMessage(String(e))); }, [tab]);
-  async function categoryColor(background: string) { if (savingRef.current || !category) return; savingRef.current = true; setSaving(true); try { await call('save_category', { category: { ...category, background } }); } catch (e) { setMessage(String(e)); } finally { savingRef.current = false; setSaving(false); } }
-  const checkbox = (key: keyof Settings, text: string, label = text) => <label><input type="checkbox" aria-label={label} data-setting={key} checked={Boolean(settings[key])} disabled={busy(key)} onChange={e => void change({ [key]: e.target.checked })} />{text}</label>;
-  const radio = (key: keyof Settings, value: string | number | boolean, text: ReactNode, disabled = false) => <label><input type="radio" name={key} value={String(value)} data-setting={key} checked={settings[key] === value} disabled={busy(key) || disabled} onChange={() => void change({ [key]: value })} />{text}</label>;
+  useEffect(() => { if (!library.categories.some(c => c.id === colorCategory && !c.readOnly)) setColorCategory(library.categories.find(c => !c.parentId)?.id || ''); }, [library.categories, colorCategory]);
+  useEffect(() => { if (tab === '数据管理') void call<number>('cache_info').then(setCache).catch(e => setMessage(String(e))); }, [tab]);
+  async function categoryColor(background?: string) {
+    if (savingRef.current || !category) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      if (background === undefined) {
+        // 还原时仅移除本地覆盖，交由后端复核原记录，避免覆盖其他窗口的新修改。
+        await call('review_category_colors', {
+          libraryId: library.libraryId, kind: category.kind,
+          items: [{ ...category, source: 'default', reset: false }],
+        });
+      } else {
+        await call('save_category', { category: { ...category, background }, colorSource: 'manual' });
+      }
+    } catch (e) { setMessage(String(e)); }
+    finally { savingRef.current = false; setSaving(false); }
+  }
+  const usingDefault = library.categoryColorSources?.[colorCategory] === 'default';
+  const reviewable = library.categories.filter(c => {
+    const source = library.categoryColorSources?.[c.id];
+    return !c.readOnly && (source === 'legacy' || source === 'auto');
+  });
+  function reviewColors(kind: Category['kind']) {
+    const items = reviewable.filter(c => c.kind === kind).map(c => ({ ...c, source: library.categoryColorSources![c.id] }));
+    const names = new Map(library.categories.map(c => [c.id, categoryLabel(c, library.categories)]));
+    const actionLabel = (selected: boolean) => selected ? '恢复所选默认色' : '保留全部';
+    function updateAction(selected: boolean) {
+      setDialog(current => current && { ...current, submit: actionLabel(selected) });
+    }
+    setDialog({ title: kind === 'phrase' ? '个人话术配色' : '文件配色', hasDraft: false,
+      submit: actionLabel(items.some(item => item.source === 'auto')),
+      fields: <>
+        {items.length > 1 && <div className="color-review-actions">
+          {['全选', '全不选'].map(action => <Button key={action} variant="text" size="compact" onClick={e => {
+            const selected = action === '全选';
+            e.currentTarget.form?.querySelectorAll<HTMLInputElement>('input[name="reset"]').forEach(box => { box.checked = selected; });
+            updateAction(selected);
+          }}>{action}</Button>)}
+        </div>}
+        <div className="color-review-list" onChange={e => updateAction(!!e.currentTarget.querySelector('input:checked'))}>{items.map(item => <label key={item.id}>
+          <input type="checkbox" name="reset" value={item.id} defaultChecked={item.source === 'auto'} />
+          <span style={{ backgroundColor: item.background }} aria-hidden="true" />
+          {item.parentId && names.get(item.parentId) + ' / '}{names.get(item.id)}<small>{item.source === 'auto' ? '自动' : '旧版'}</small>
+        </label>)}</div>
+      </>,
+      onSubmit: async form => {
+        const selected = new Set(form.getAll('reset'));
+        await call('review_category_colors', { libraryId: library.libraryId, kind, items: items.map(item => ({ ...item, reset: selected.has(item.id) })) });
+      },
+    });
+  }
+  const checkbox = (key: keyof Settings, text: string, label = text) => {
+    const toggle = tab === '常用设置';
+    return <label className={toggle ? 'account-switch' : undefined}>
+      <input type="checkbox" aria-label={label} data-setting={key} checked={Boolean(settings[key])} disabled={busy(key)} onChange={e => void change({ [key]: e.target.checked })} />
+      {toggle ? <i aria-hidden="true" /> : text}
+    </label>;
+  };
+  const radio = (key: keyof Settings, value: string | number | boolean, text: ReactNode, disabled = false) => <label><input type="radio" name={key} value={String(value)} data-setting={key} checked={(key === 'appearance' ? settings.appearance || 'light' : settings[key]) === value} disabled={busy(key) || disabled} onChange={() => void change({ [key]: value })} />{text}</label>;
   const number = (key: keyof Settings, label: string, min: number, max: number) => <SettingInput data-setting={key} label={label} type="number" min={min} max={max} value={String(settings[key])} validate={text => !text || !Number.isInteger(Number(text)) || Number(text) < min || Number(text) > max ? `${label}应为${min}—${max}的整数。` : ''} save={text => change({ [key]: Number(text) })} />;
   async function clear(kind: string) { try { await call('clear_cache', { kind }); setCache(await call<number>('cache_info')); notices.success('缓存已清理'); } catch (e) { setMessage(String(e)); } }
   /** 确认窗口固定本次内容主键；其他窗口新增或删除后由后端拒绝旧列表，避免误删未确认内容。 */
@@ -157,14 +219,19 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
   let content: ReactNode;
   if (tab === '常用设置') content = <div className="general-settings">
     <section className="settings-section"><h2 className="settings-section-title">应用与窗口</h2>
-      <Row label="启动与最小化"><div className="startup-grid">{checkbox('startup', '开机启动')}{checkbox('tray', '最小化到托盘')}{checkbox('showFloatingOnMinimize', '最小化显示悬浮窗')}</div></Row>
-      <Row label={<>贴边隐藏<HelpPopover name="贴边隐藏说明"><p>独立主窗口贴屏幕左右边缘时隐藏，鼠标停留后展开。</p></HelpPopover></>}>{checkbox('edgeAutoHide', '开启', '悬浮时贴边自动隐藏')}</Row>
+      <Row label="开机启动">{checkbox('startup', '开机启动')}</Row>
+      <Row label="最小化到托盘">{checkbox('tray', '最小化到托盘')}</Row>
+      <Row label="最小化显示悬浮窗">{checkbox('showFloatingOnMinimize', '最小化显示悬浮窗')}</Row>
+      <Row label={<>贴边隐藏<HelpPopover name="贴边隐藏说明"><p>独立主窗口贴屏幕左右边缘时隐藏，鼠标停留后展开。</p></HelpPopover></>}>{checkbox('edgeAutoHide', '悬浮时贴边自动隐藏')}</Row>
       {settings.edgeAutoHide && <Row label="停留展开">{radio('edgeRevealDelay', 0, '不等待')}{radio('edgeRevealDelay', 500, '等0.5秒')}{radio('edgeRevealDelay', 1000, '等1秒')}</Row>}
     </section>
     <section className="settings-section"><h2 className="settings-section-title">发送</h2>
       <Row label={<>发送按键<HelpPopover name="发送按键说明"><p>需与目标软件的发送按键一致。</p></HelpPopover></>}>{radio('enter', 'enter', 'Enter 键')}{radio('enter', 'ctrl-enter', 'Ctrl+Enter 键')}</Row>
-      <Row label="话术双击" hint={settings.phraseDoubleClick === 'send' ? '将发送输入区全部内容（含草稿）。' : undefined}>{radio('phraseDoubleClick', 'insert', '输入到编辑区')}{radio('phraseDoubleClick', 'send', '直接发送')}</Row>
-      <Row label="分段间隔"><div className="interval-presets">{radio('interval', 100, '100 毫秒')}{radio('interval', 500, '500 毫秒（默认）')}{radio('interval', 1000, '1000 毫秒')}</div><label>自定义{number('interval', '自定义分段间隔', 0, 10000)}毫秒</label></Row>
+      <Row label={<>输入框有内容<HelpPopover name="草稿保护说明"><p>选择「追加并发送」会连同输入框中的原有内容一起提交。选择其他选项时，若无法确认输入框内容，将停止操作。</p></HelpPopover></>}>
+        {radio('draftPolicy', 'insert', '仅插入')}{radio('draftPolicy', 'stop', '停止发送')}{radio('draftPolicy', 'append', '追加并发送')}
+      </Row>
+      <Row label="搜索结果双击" hint={settings.phraseDoubleClick === 'send' && (!settings.draftPolicy || settings.draftPolicy === 'append') ? '将发送输入框内的全部内容（含草稿）。' : undefined}>{radio('phraseDoubleClick', 'insert', '插入输入框')}{radio('phraseDoubleClick', 'send', '直接发送')}</Row>
+      <Row label="分段间隔" hint={settings.interval != null && ![100, 500, 1000].includes(settings.interval) ? `当前间隔 ${settings.interval} 毫秒` : undefined}><div className="interval-presets">{radio('interval', 100, '100 毫秒')}{radio('interval', 500, '500 毫秒')}{radio('interval', 1000, '1000 毫秒')}</div></Row>
     </section>
     <section className="settings-section"><h2 className="settings-section-title">搜索</h2>
       <Row label="匹配方式">{radio('searchMode', 'fuzzy', '模糊匹配')}{radio('searchMode', 'exact', '精确匹配')}</Row>
@@ -174,30 +241,43 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
   else if (tab === '界面设置') content = <div className="interface-settings">
     <section className="settings-section"><h2 className="settings-section-title">面板与显示</h2><div className="panel-settings"><div className="panel-options">{checkbox('showSearch', '显示主窗口搜索功能')}{checkbox('showCommon', '显示主窗口常用短语')}{checkbox('dockCommon', '显示底部吸附常用短语')}{checkbox('freeResize', '支持窗口自由拉宽拉窄')}{checkbox('showNumbers', '显示话术序号')}{checkbox('rememberDock', '记住主窗口吸附状态')}{checkbox('pinned', '主窗口置顶')}</div></div></section>
     <section className="settings-section"><h2 className="settings-section-title">主题与文字</h2>
-    <Row label="主题风格"><select aria-label="主题风格" data-setting="theme" value={settings.theme} disabled={busy('theme')} onChange={e => void change({ theme: e.target.value as Settings['theme'] })}>{([['default', '雾蓝灰（默认）'], ['green', '清新绿'], ['blue', '竹月蓝'], ['black', '鸦青黑'], ['pink', '少女粉'], ['lavender', '长春花蓝'], ['orange', '活力橙']] as const).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Row>
-    <Row label="话术字体大小"><select aria-label="话术字体大小" data-setting="fontSize" value={settings.fontSize} disabled={busy('fontSize')} onChange={e => void change({ fontSize: Number(e.target.value) })}>{[...new Set([10, 12, 14, 16, 18, settings.fontSize])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}</option>)}</select></Row>
+    <Row label="外观">{radio('appearance', 'light', '浅色')}{radio('appearance', 'dark', '深色')}{radio('appearance', 'system', '跟随系统')}</Row>
+    <Row label="主题风格"><select aria-label="主题风格" data-setting="theme" value={settings.windowsTheme ? 'windows' : settings.theme} disabled={busy('theme') || busy('windowsTheme')} onChange={e => { const theme = e.target.value; void change(theme === 'windows' ? { windowsTheme: true } : { theme: theme as Settings['theme'], ...(settings.windowsTheme ? { windowsTheme: false } : {}) }); }}>{([['windows', 'Windows 系统（默认）'], ['default', '雾蓝灰'], ['green', '清新绿'], ['blue', '竹月蓝'], ['black', '鸦青黑'], ['pink', '少女粉'], ['lavender', '长春花蓝'], ['orange', '活力橙']] as const).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Row>
+    <Row label="话术字体大小"><select aria-label="话术字体大小" data-setting="fontSize" value={settings.fontSize} disabled={busy('fontSize')} onChange={e => void change({ fontSize: Number(e.target.value) })}>{[...new Set([10, 12, 14, 16, 18, settings.fontSize ?? 14])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}</option>)}</select></Row>
     <Row label={<>标题颜色<HelpPopover name="标题颜色说明"><p>单条话术自行设置的颜色优先。</p></HelpPopover></>}><span data-setting="titleColor"><CategoryColorPicker label="话术标题" fontColor value={phraseTitleColor('', settings.titleColor) || ''} defaultColor={defaultTitleColor} disabled={busy('titleColor')} onChange={color => void change({ titleColor: color || '#ff5100' })} /></span></Row>
 
     </section><section className="settings-section"><h2 className="settings-section-title">分类与列表</h2>
-    {/* 原生下拉负责键盘、取消和焦点；选择另一项才交换两个位置，点击本身不保存。 */}
-    <Row label="显示顺序">{([{ key: 'filesFirst', label: '类目', options: ['话术', '文件'] }, { key: 'teamsFirst', label: '话术库', options: ['个人话术', '共享话术'] }] as const).map(({ key, label, options }) => <div key={key} className="setting-tab-order" role="group" aria-label={`${label}显示位置排序`}>{(settings[key] ? [...options].reverse() : options).map((item, index) => <select key={index} aria-label={`${label}第${index + 1}位`} data-setting={key} value={item} disabled={busy(key)} onChange={e => { if (e.target.value !== item) void change({ [key]: !settings[key] }); }}>{options.map(option => <option key={option} value={option}>{option}</option>)}</select>)}</div>)}</Row>
+    <Row label="显示顺序"><div className="setting-tab-order" role="group" aria-label="内容入口显示顺序">{mainTabOrder(settings).map((item, index, order) => <select key={index} aria-label={`内容入口第${index + 1}位`} data-setting="mainTabOrder" value={item} disabled={busy('mainTabOrder')} onChange={e => {
+      if (e.target.value !== item) void change({ mainTabOrder: moveMainTab(order, e.target.value as MainTab, index) });
+    }}>{Object.entries(mainTabLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>)}</div></Row>
     <Row label="分类默认背景色"><span data-setting="phraseCategoryColor"><CategoryColorPicker label="个人分类" value={settings.phraseCategoryColor} defaultColor={defaultCategoryColor} disabled={busy('phraseCategoryColor')} onChange={color => void change({ phraseCategoryColor: color })} /></span><span data-setting="fileCategoryColor"><CategoryColorPicker label="文件分类" value={settings.fileCategoryColor} defaultColor={defaultCategoryColor} disabled={busy('fileCategoryColor')} onChange={color => void change({ fileCategoryColor: color })} /></span></Row>
-    <Row label="单个分类背景色"><select aria-label="背景色所属分类" value={colorCategory} disabled={saving} onChange={e => setColorCategory(e.target.value)}>{library.categories.filter(c => !c.parentId).map(c => <option value={c.id} key={c.id}>{categoryLabel(c, library.categories)}{c.kind === 'file' ? '（文件）' : ''}</option>)}</select><CategoryColorPicker key={colorCategory} label={category?.name || '分类'} value={category?.background || ''} defaultColor={(category?.kind === 'file' ? settings.fileCategoryColor : settings.phraseCategoryColor) || defaultCategoryColor} disabled={saving || !category} onChange={color => void categoryColor(color)} /></Row>
+    <Row label="单个分类背景色"><select aria-label="背景色所属分类" value={colorCategory} disabled={saving} onChange={e => setColorCategory(e.target.value)}>{library.categories.filter(c => !c.readOnly).map(c => {
+      const parent = library.categories.find(item => item.id === c.parentId);
+      return <option value={c.id} key={c.id}>{parent && categoryLabel(parent, library.categories) + ' / '}{categoryLabel(c, library.categories)}{c.kind === 'file' ? '（文件）' : ''}</option>;
+    })}</select><CategoryColorPicker key={colorCategory} label={category?.name || '分类'} value={usingDefault ? '' : category?.background || ''} defaultColor={(category?.parentId ? '' : category?.kind === 'file' ? settings.fileCategoryColor : settings.phraseCategoryColor) || defaultCategoryColor} disabled={saving || !category} onChange={color => void categoryColor(color)} />
+      {usingDefault && category && <Button variant="text" disabled={saving} onClick={() => void categoryColor()}>还原旧色</Button>}
+    </Row>
+    {reviewable.length > 0 && <Row label="整理分类配色">
+      {reviewable.some(c => c.kind === 'phrase') && <Button onClick={() => reviewColors('phrase')}>个人话术</Button>}
+      {reviewable.some(c => c.kind === 'file') && <Button onClick={() => reviewColors('file')}>文件</Button>}
+    </Row>}
+    <Row label="新增二级分类">{checkbox('autoGroupColor', '自动配色', '新增二级分类时自动配色')}</Row>
+    <Row label="新增话术">{checkbox('autoPhraseBackground', '自动设置标题背景色', '新增话术自动设置标题背景色')}</Row>
     <Row label="话术显示模式">{([[true, true, '显示标题和内容'], [true, false, '只显示标题'], [false, true, '只显示内容']] as const).map(([showTitle, showPreview, text]) => <label key={text}><input type="radio" name="display-mode" checked={settings.showTitle === showTitle && settings.showPreview === showPreview} data-setting="showTitle" disabled={busy('showTitle', 'showPreview')} onChange={() => void change({ showTitle, showPreview })} />{text}</label>)}</Row>
     <Row label="二级分类下的话术">{radio('expand', true, '默认展开')}{radio('expand', false, '默认收起')}</Row>
     </section><section className="settings-section"><h2 className="settings-section-title">区域高度<HelpPopover name="区域高度说明"><p>分类区域自动换行，超出高度可滚动查看。底部短语超出所选行数时可滚动。</p></HelpPopover></h2>
     <Row label="话术分类（像素）">{number('categoryHeight', '一级分类区域高度', 31, 200)}</Row>
     <Row label="文件分类（像素）">{number('fileCategoryHeight', '文件分类区域高度', 31, 200)}</Row>
-    <Row label="短语上限（像素）">{number('commonHeight', '侧边短语区域最大高度', 28, 300)}</Row>
+    <Row label="主窗口短语行数"><select aria-label="主窗口短语最多显示行数" value={settings.commonHeight < 70 ? 1 : 2} disabled={busy('commonHeight')} onChange={e => void change({ commonHeight: e.target.value === '1' ? 40 : 70 })}><option value="1">最多一行</option><option value="2">最多两行</option></select></Row>
     <Row label="底部短语行数">{radio('dockCommonRows', 1, '一行')}{radio('dockCommonRows', 2, '两行')}{radio('dockCommonRows', 3, '三行')}{radio('dockCommonRows', 0, '自适应')}</Row></section>
   </div>;
   else if (tab === '吸附设置') content = <><Row label="跟随位置">{radio('dockSide', 'left', '聊天窗口左侧')}{radio('dockSide', 'right', '聊天窗口右侧')}</Row><Row label="吸附软件">{checkbox('dock', '企业微信')}</Row><DockIllustration settings={settings} /></>;
   else if (tab === '导入数据' || tab === '导出数据') content = <DataTransfer key={`${tab}:${transferTeam}:${transferCategory}`} mode={tab === '导入数据' ? 'import' : 'export'} library={library} initialTeamId={transferTeam} initialCategoryId={transferCategory} />;
   else if (tab === '快捷键') content = <div className="hotkey-settings">
-    <div className="settings-section-heading"><p className="settings-hint">修改后自动保存并生效。</p><HelpPopover name="键盘操作说明"><p>搜索结果用上下键选择，Enter 添加到输入区，Esc 退出。</p><p>侧栏用左右键选择分类，上下键选择内容，Enter 添加到输入区。</p><p>常用短语用方向键选择，Enter 直接发送。</p></HelpPopover></div>
+    <div className="settings-section-heading"><HelpPopover name="键盘操作说明" text><p>搜索结果用上下键选择，Enter 添加到输入框，Esc 退出。</p><p>侧栏用左右键选择分类，上下键选择内容，Enter 添加到输入框。</p><p>常用短语用方向键选择，Enter 直接发送。</p></HelpPopover></div>
     {([['主窗口搜索', 'searchHotkey'], ['快捷搜索', 'quickSearchHotkey']] as const).map(([label, key]) => <Row key={key} label={<>{label}<HelpPopover name={`${label}说明`}><p>{key === 'searchHotkey' ? '显示主窗口并聚焦搜索，支持 F 键及组合键。' : '在当前输入位置上方打开，选择话术后按 Enter 提交发送。支持 F 键、标点单键及组合键。'}</p><p>点击录入框直接按键，Esc 退出录入；清除表示停用。</p></HelpPopover></>}><SearchShortcutInput label={label} setting={key} contextual={key === 'quickSearchHotkey'} value={settings[key] ?? (key === 'quickSearchHotkey' ? 'Slash' : 'Q')} disabled={busy(key)} save={value => change({ [key]: value })} /></Row>)}
     {([['显示／隐藏侧栏', 'windowHotkey'], ['定位到常用短语', 'commonHotkey']] as const).map(([label, key]) => <Row key={key} label={label}><div className="alt-shortcut-control"><strong>Alt</strong><span>＋</span><SettingInput data-setting={key} type="text" maxLength={1} value={settings[key]} label={`${label}快捷键`} onFocus={e => e.target.select()} validate={value => /^[a-z0-9]$/i.test(value) ? '' : '请输入一个字母或数字。'} save={value => change({ [key]: value.toUpperCase() })} /></div></Row>)}
-    <div className="sequence-settings"><div className="hotkey-section-title sequence-heading"><strong>序号话术快捷键</strong><div>{checkbox('sequenceHotkeys', '开启', '开启序号快捷键')}{checkbox('sequenceDirectSend', '直接发送')}<HelpPopover name="序号发送说明"><p>未勾选“直接发送”时，仅添加到输入区；勾选后将按发送按键提交输入区全部内容（含草稿）。</p></HelpPopover></div></div>
+    <div className="sequence-settings"><div className="hotkey-section-title sequence-heading"><strong>序号话术快捷键</strong><div>{checkbox('sequenceHotkeys', '开启', '开启序号快捷键')}{checkbox('sequenceDirectSend', '直接发送')}<HelpPopover name="序号发送说明"><p>未勾选“直接发送”时，仅添加到输入框；勾选后按发送按键提交，输入框已有内容时按草稿保护设置处理。</p></HelpPopover></div></div>
       <div className="sequence-bindings">{(settings.sequenceBindings || Array.from({ length: 10 }, (_, i) => `Ctrl+${(i + 1) % 10}`)).map((binding, index) => <SequenceBinding key={index} index={index} value={binding} disabled={busy('sequenceBindings')} error={setMessage} save={value => { const bindings = [...settings.sequenceBindings]; bindings[index] = value; return change({ sequenceBindings: bindings }); }} />)}</div>
     </div>
     <div className="custom-hotkey-settings"><div className="hotkey-section-title"><strong>自定义话术快捷键</strong>{checkbox('customHotkeys', '开启', '开启自定义快捷键')}</div>
@@ -205,18 +285,16 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     </div>
 
   </div>;
-  else if (tab === '缓存管理') content = <div className="cache-settings">
-    <section className="setting-block"><div className="settings-section-heading"><h2 className="settings-heading">本地缓存</h2><span className="settings-hint">{(cache / 1024 / 1024).toFixed(2)} MB</span></div><div className="setting-buttons"><Button onClick={() => void clear('thumbnails')}>清理缩略图</Button><Button onClick={() => void clear('temp')}>清理临时文件</Button><Button variant="text" onClick={() => folder('cache')}>打开缓存文件夹</Button></div><p className="settings-hint">清理缓存会保留话术、图片素材和关联的原文件。</p></section>
+  else if (tab === '数据管理') content = <div className="cache-settings">
+    <section className="setting-block"><div className="settings-section-heading"><h2 className="settings-heading">本地数据目录</h2><div className="setting-buttons"><Button variant="text" onClick={() => folder('data')}>打开数据文件夹</Button><Button disabled={!dataDirectory?.path || choosingDirectory || saving || pending} onClick={() => void chooseDataDirectory()}>{choosingDirectory ? '选择中…' : '更换目录'}</Button></div></div><p className="data-path" title={dataDirectory?.path}>{dataDirectory?.path || '正在读取…'}</p>{dataDirectory?.message && <p role="status">{dataDirectory.message}</p>}</section>
+    <section className="setting-block"><div className="settings-section-heading"><h2 className="settings-heading">本地缓存</h2><span className="settings-hint">{(cache / 1024 / 1024).toFixed(2)} MB</span></div><div className="setting-buttons"><Button onClick={() => void clear('thumbnails')}>清理缩略图</Button><Button onClick={() => void clear('temp')}>清理临时文件</Button><Button variant="text" onClick={() => folder('cache')}>打开缓存文件夹</Button></div></section>
     <section className="setting-block"><h2 className="settings-heading">删除内容</h2><div className="setting-buttons"><Button danger disabled={(!!onCacheActive && !library.deletionIds) || (!(library.deletionIds ?? library.phrases).length && !phraseCategories.length)} onClick={() => deleteLocal('phrase')}>删除个人话术</Button><Button danger disabled={!library.commonPhrases.length} onClick={() => deleteLocal('common')}>删除常用短语</Button></div></section>
   </div>;
   else content = <>
     <div className="about-brand"><img src="/shanyu.png" width="40" height="40" alt="" draggable={false} /><h2 className="settings-heading">闪语 QuickPhrase</h2>{appVersion && <span>v{appVersion}</span>}</div>
-    <UpdateSettings>
-      <section className="setting-block"><div className="settings-section-heading"><h2 className="settings-heading">本地数据目录</h2><div className="setting-buttons"><Button variant="text" onClick={() => folder('data')}>打开数据文件夹</Button><Button disabled={!dataDirectory?.path || choosingDirectory || saving || pending} onClick={() => void chooseDataDirectory()}>{choosingDirectory ? '选择中…' : '更换目录'}</Button></div></div><p className="data-path">{dataDirectory?.path || '正在读取…'}</p>{dataDirectory?.message && <p role="status">{dataDirectory.message}</p>}<p className="settings-hint">升级与卸载会保留本地数据。</p></section>
-    </UpdateSettings>
+    <UpdateSettings />
   </>;
   if (tab === '账号与团队') content = <TeamSettings />;
   if (tab === 'AI 连接') content = <McpSettings library={library} />;
-  if (tab === '问题诊断') content = <Diagnostics />;
-  return <FieldErrors.Provider value={errors}><section className="client-window settings-window"><Titlebar title="设置" minimize /><div className="settings-layout"><aside className="settings-sidebar"><nav>{tabs.map(t => <Button variant="ghost" key={t} className={tab === t ? 'active' : ''} onClick={() => { if (tab !== t) void navigate(t); }}>{t}</Button>)}</nav><div className="settings-brand"><span>闪语</span>{appVersion && <small>{appVersion}</small>}</div></aside><div key={`${tab}:${library.libraryId || ''}`} className="settings-content">{content}{[...new Set(Object.entries(errors).filter(([key]) => ['sequenceBindings', 'sequenceDirectSend', 'sequenceHotkeys', 'customHotkeys', 'globalPhraseHotkeys'].includes(key)).map(([, error]) => error))].map(error => <p key={error} role="alert" className="validation-error">{error}</p>)}</div></div>{dialog && <FormDialog spec={dialog} close={() => setDialog(null)} />}<Feedback message={notices.current?.message || ''} kind={notices.current?.kind} title={notices.current?.title} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} /></section></FieldErrors.Provider>;
+  return <FieldErrors.Provider value={errors}><section className="client-window settings-window"><Titlebar title="设置" minimize /><div className="settings-layout"><aside className="settings-sidebar"><nav>{tabs.map(t => <Button variant="ghost" key={t} className={tab === t ? 'active' : ''} onClick={() => { if (tab !== t) void navigate(t); }}><Icon name={tabIcons[t]} />{t}</Button>)}</nav><div className="settings-brand"><span>闪语</span>{appVersion && <small>{appVersion}</small>}</div></aside><div key={`${tab}:${library.libraryId || ''}`} className="settings-content">{content}{[...new Set(Object.entries(errors).filter(([key]) => ['sequenceBindings', 'sequenceDirectSend', 'sequenceHotkeys', 'customHotkeys', 'globalPhraseHotkeys'].includes(key)).map(([, error]) => error))].map(error => <p key={error} role="alert" className="validation-error">{error}</p>)}</div></div>{dialog && <FormDialog spec={dialog} close={() => setDialog(null)} />}<Feedback message={notices.current?.message || ''} kind={notices.current?.kind} title={notices.current?.title} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} /></section></FieldErrors.Provider>;
 }

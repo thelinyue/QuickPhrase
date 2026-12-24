@@ -20,25 +20,26 @@
 .team-connection .password-field { margin: 0; }
 .settings-window { background: var(--theme-surface); display: flex; flex-direction: column; }
 .settings-layout { display: flex; flex: 1; min-height: 0; }
-.settings-sidebar { background: var(--theme-panel); width: 112px; flex-shrink: 0; display: flex; flex-direction: column; padding: 10px 7px 0; border-right: 1px solid var(--line); }
+.settings-sidebar { background: var(--theme-panel); width: 134px; flex-shrink: 0; display: flex; flex-direction: column; padding: 12px 7px 0; border-right: 1px solid var(--line); }
 .settings-sidebar nav { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; scrollbar-width: thin; margin-bottom: 12px; }
+.color-review-actions { display: flex; gap: 16px; margin-bottom: 4px; }
+.color-review-list { max-height: min(38vh, 360px); overflow: auto; }
+.color-review-list label { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 0; padding: 7px 4px; overflow-wrap: anywhere; }
+.color-review-list label span { flex: 0 0 16px; height: 16px; border-radius: 3px; }
+.color-review-list small { flex: none; margin-left: auto; color: var(--theme-muted); }
 .settings-sidebar nav button { background: transparent; border: 0; padding: 0 10px; height: 36px; flex-shrink: 0; white-space: nowrap; text-align: left; color: var(--theme-muted); justify-content: flex-start; }
-.settings-sidebar nav button.active { color: var(--blue); background: var(--theme-selection); font-weight: 600; }
-.diagnostics-heading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
-.diagnostics-heading .settings-heading { flex: none; margin: 0; }
-.diagnostics-heading .settings-hint { width: auto; max-width: 100%; }
-.diagnostics-options { border: 0; margin: var(--space-3) 0; padding: 0; min-width: 0; width: 100%; }
-.diagnostics-options legend { padding: 0; margin-bottom: var(--space-2); line-height: 20px; }
-/* fieldset 的 legend 使用浏览器专用布局，选项放在内部以保持标题间距，并按实际宽度换行。 */
-.diagnostics-option-grid { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
-.diagnostics-options label { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; min-height: 24px; max-width: 100%; line-height: 20px; cursor: pointer; }
-.diagnostics-options input { flex: 0 0 15px; margin: 0; }
-.diagnostics-settings > p { line-height: 1.6; }
-.diagnostics-status { display: flex; align-items: baseline; gap: var(--space-3); flex-wrap: wrap; margin: 0; }
-.diagnostics-status .settings-hint { margin: 0; width: auto; }
-.diagnostics-details { margin-top: var(--space-3); color: var(--theme-muted); font-size: var(--font-small); line-height: 1.6; }
-.diagnostics-details summary { cursor: pointer; width: fit-content; }
+.settings-sidebar nav button svg { width: 16px; height: 16px; margin-right: 4px; }
+@media (max-width: 610px) {
+  .settings-sidebar { width: 112px; padding-inline: 4px; }
+  .settings-sidebar nav button { gap: 3px; padding-inline: 4px; }
+  .settings-sidebar nav button svg { margin-right: 0; }
+}
+.settings-sidebar nav button.active { color: var(--selected-ink); background: var(--selected-surface); font-weight: 600; }
 .settings-brand { margin-top: auto; text-align: center; padding: 0 0 25px; display: flex; flex-direction: column; gap: 5px; }
+@media (max-height: 530px) {
+  .settings-sidebar nav button { height: 32px; }
+  .settings-brand { padding-bottom: 12px; }
+}
 .settings-brand small { color: var(--theme-muted); font-size: var(--font-caption); }
 .about-brand { display: flex; align-items: center; gap: var(--space-4); margin: 4px 0 14px; }
 .about-brand img { width: 40px; height: 40px; flex-shrink: 0; }
@@ -87,6 +88,7 @@
 .settings-options label { display: inline-flex; align-items: center; }
 .settings-hint { width: 100%; margin: 0; line-height: 1.7; color: var(--theme-muted); font-size: var(--font-caption); }
 .settings-row select { width: 145px; max-width: 100%; text-align: left; }
+.settings-row select[data-setting="theme"] { width: 174px; }
 .settings-row input[type="number"] { width: 145px; max-width: 100%; text-align: left; }
 .settings-row input[type="text"] { width: 145px; max-width: 100%; text-align: left; }
 .settings-heading { display: flex; align-items: center; gap: var(--space-1); margin: 0 0 8px; font-size: var(--font-group); font-weight: 600; }
@@ -103,15 +105,25 @@
 .guide-note { border-left: 3px solid var(--orange); padding: 8px 12px; background: var(--theme-gold-soft); }
 .guide-footer { flex-shrink: 0; border-top: 1px solid var(--line); padding: 12px 18px; display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); background: var(--theme-panel); }
 .guide-footer span { font-size: var(--font-small); color: var(--theme-muted); }
-.startup-grid { display: flex; flex-wrap: wrap; width: 100%; gap: 7px 10px; }
-.startup-grid label { white-space: nowrap; }
-.general-settings .settings-options { gap: var(--space-2) 14px; }
-.general-settings .settings-options label:has(input[aria-label="自定义分段间隔"]) { gap: 6px; }
+.general-settings .account-switch { min-height: 32px; cursor: pointer; }
+.general-settings .account-switch i { width: 34px; height: 20px; background: var(--theme-muted); }
+.general-settings .account-switch i::after { width: 14px; height: 14px; top: 3px; left: 3px; }
+.general-settings .account-switch input:checked + i::after { left: 17px; }
+.general-settings .settings-row { align-items: center; margin-top: 4px; }
+.general-settings .settings-options { justify-content: flex-end; gap: 6px; }
+/* 保留原生 radio 和方向键切换，按钮组随设置窗口宽度自然换行。 */
+.settings-options:has(> label > input[type="radio"]), .general-settings .interval-presets {
+  width: fit-content; max-width: 100%; background: var(--theme-panel); border-radius: var(--radius-popover); padding: 3px; gap: 2px;
+}
+.general-settings .settings-options:has(input[type="radio"]) { justify-self: end; }
+.settings-options label:has(input[type="radio"]) { position: relative; padding: 0 7px; min-height: 26px; border-radius: var(--theme-radius); cursor: pointer; color: var(--theme-muted); }
+.settings-options label:has(input[type="radio"]:checked) { background: var(--selected-surface); color: var(--selected-ink); font-weight: 600; }
+.settings-options label:has(input[type="radio"]:focus-visible) { box-shadow: inset 0 0 0 1px var(--theme-control-line); }
+.settings-options label:has(input[type="radio"]:disabled) { opacity: .6; cursor: default; }
+.settings-options label input[type="radio"] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
 
-.general-settings .interval-presets { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.general-settings .interval-presets label { align-items: flex-start; font-size: var(--font-small); }
-.general-settings .interval-presets input { margin: 2px 3px 0 0; }
-.setting-tab-order { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-1); width: 145px; height: 32px; }
+.general-settings .interval-presets { display: flex; flex-wrap: wrap; font-size: var(--font-small); }
+.setting-tab-order { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1); width: 216px; max-width: 100%; height: 32px; }
 .settings-row .setting-tab-order select { appearance: none; width: 100%; min-width: 0; padding: 0; text-align: center; text-align-last: center; cursor: pointer; }
 .setting-tab-order select:hover:not(:disabled) { background: var(--theme-hover); }
 .setting-block { padding: 0; margin-top: var(--space-4); }
@@ -137,7 +149,6 @@
 .settings-options > .validation-error, .setting-input-error { flex-basis: 100%; min-width: 0; margin: 0; }
 .default-team-setting > .setting-input-error, .update-config > label > .setting-input-error { grid-column: 2; }
 .settings-content input, .settings-content select { max-width: 100%; }
-.hotkey-settings .settings-hint { color: var(--theme-muted); }
 .hotkey-section-title { display: flex; align-items: center; gap: 8px; min-height: 32px; margin: 8px 0; }
 .hotkey-section-title > strong { width: 112px; flex-shrink: 0; font-size: var(--font-small); }
 .hotkey-section-title > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; flex: 1; min-width: 0; }
@@ -154,7 +165,7 @@
 .custom-hotkey-settings > .settings-hint { margin-top: 8px; }
 .settings-options input[type="number"] { width: 78px; margin: 0 4px; }
 .interface-settings .settings-options input[type="number"] { width: 145px; margin: 0; }
-.data-path { overflow-wrap: anywhere; color: var(--theme-muted); }
+.data-path { user-select: text; overflow-wrap: anywhere; color: var(--theme-muted); }
 
 
 .private-preview { margin-top: 14px; padding: 12px; border: 1px solid var(--theme-line); border-radius: var(--radius-popover); max-height: 380px; overflow: auto; }
@@ -193,11 +204,12 @@
 .update-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: min(240px, 38vh); overflow-y: auto; line-height: 1.6; }
 .update-notes p, .update-notes ul { margin: 4px 0 8px; }
 .update-notes ul { padding-inline-start: 1.35em; }
-.settings-sidebar nav button:hover:not(:disabled) { background: var(--theme-hover); }
+.settings-sidebar nav button:not(.active):is(:hover:not(:disabled), :focus-visible) { background: var(--theme-hover); }
+.settings-sidebar nav button.active:is(:hover, :focus-visible) { background: #3d556a; color: var(--selected-ink); }
 .settings-section + .settings-section { margin-top: var(--space-4); }
 .settings-section-title { display: flex; align-items: center; margin: 0 0 8px; color: var(--theme-title); font-size: var(--font-group); font-weight: 600; }
 @media (max-width: 520px) { .settings-content { padding: 16px; } }
-.member-source { margin-left: 6px; font-size: 10px; opacity: .75; }
+.member-source { margin-left: 6px; font-size: var(--font-small); font-weight: 400; }
 .member-root-choices { display: grid; gap: 9px; max-height: 220px; overflow: auto; }
 .member-root-choices label { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); margin: 0; }
 .member-root-choices input { width: auto; flex-shrink: 0; }

@@ -1,16 +1,36 @@
 import { Button } from './ui';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { openWindow } from './api';
 import { teamRoleLabel, type TeamStatus } from './types';
 
 /** 共享话术名称和选择入口合为一个控件；键盘、搜索和当前标记共享同一份授权列表。 */
-export function TeamSelector({ status, teamId, onChange, onError, disabled = false, showManagement = true, defaultTeamId }: { status: TeamStatus; teamId: string; onChange: (id: string) => void; onError: (message: string) => void; disabled?: boolean; showManagement?: boolean; defaultTeamId?: string }) {
+export function TeamSelector({ status, teamId, active = !!teamId, onChange, onError, disabled = false, showManagement = true, defaultTeamId }: { status: TeamStatus; teamId: string; active?: boolean; onChange: (id: string) => void; onError: (message: string) => void; disabled?: boolean; showManagement?: boolean; defaultTeamId?: string }) {
   const [open, setOpen] = useState(false); const [query, setQuery] = useState('');
   const root = useRef<HTMLDivElement>(null); const trigger = useRef<HTMLButtonElement>(null); const search = useRef<HTMLInputElement>(null);
   const current = status.teams.find(t => t.teamId === teamId);
   const manage = !!status.user && !status.user.mustChangePassword && !status.offline;
   const teams = status.teams.filter(t => t.name.toLowerCase().includes(query.trim().toLowerCase()));
   function close(focus = false) { setOpen(false); setQuery(''); if (focus) trigger.current?.focus(); }
+  useLayoutEffect(() => {
+    const anchor = root.current;
+    const menu = anchor?.querySelector<HTMLElement>('.team-dropdown');
+    if (!open || !anchor || !menu || !anchor.closest('.main-scope-tabs')) return;
+    // 入口可拖到任意位置。优先左对齐，右侧放不下时靠右对齐，再将菜单限制在窗口内。
+    const place = () => {
+      const { left, right, bottom } = anchor.getBoundingClientRect();
+      const width = menu.offsetWidth;
+      const limit = window.innerWidth - 6 - width;
+      const x = left <= limit ? left : right - width;
+      menu.style.left = Math.max(6, Math.min(limit, x)) - left + 'px';
+      menu.style.maxHeight = window.innerHeight - bottom - 10 + 'px';
+    };
+    place();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
+    observer?.observe(menu);
+    observer?.observe(anchor);
+    window.addEventListener('resize', place);
+    return () => { observer?.disconnect(); window.removeEventListener('resize', place); };
+  });
   useEffect(() => {
     if (!open) return;
     const outside = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) close(); };
@@ -27,7 +47,7 @@ export function TeamSelector({ status, teamId, onChange, onError, disabled = fal
         else { setOpen(v => !v); if (defaultTeamId) onError('默认共享话术已不可访问，请重新设置。'); }
       }}><span>{current ? `共享话术：${current.name}` : '共享话术'}</span>{status.offline && current && <small>离线</small>}</Button>
       <Button variant="ghost" ref={trigger} className="scope-name team-arrow" aria-label="选择共享话术" disabled={disabled} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(v => !v)}>▾</Button>
-    </div> : <Button variant="ghost" ref={trigger} className={`scope-name${teamId ? ' active' : ''}`} aria-label="共享话术" aria-pressed={!!teamId} disabled={disabled} aria-haspopup="menu" aria-expanded={open} title={current?.name || '共享话术'} onClick={() => setOpen(v => !v)}><span>{current ? `共享话术：${current.name}` : '共享话术'}</span>{status.offline && current && <small>离线</small>}<span aria-hidden="true">▾</span></Button>}
+    </div> : <Button variant="ghost" ref={trigger} className={`scope-name${active ? ' active' : ''}`} aria-label="共享话术" aria-pressed={active} disabled={disabled} aria-haspopup="menu" aria-expanded={open} title={current?.name || '共享话术'} onClick={() => setOpen(v => !v)}><span>{current ? `共享话术：${current.name}` : '共享话术'}</span>{status.offline && current && <small>离线</small>}<span aria-hidden="true">▾</span></Button>}
     {open && <div className="team-dropdown" role="menu" aria-label="选择共享话术" onKeyDown={e => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); return; }
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;

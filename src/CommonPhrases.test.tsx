@@ -7,7 +7,11 @@ import type { Library, Settings } from './types';
 
 vi.mock('./api', () => ({ call: vi.fn(), closeWindow: vi.fn(), openWindow: vi.fn(), useTeams: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
-beforeEach(() => { const status = { server: '', username: '', user: null, teams: [], offline: false }; vi.mocked(useTeams).mockReturnValue({ status, version: 0, loaded: true }); });
+beforeEach(() => {
+  const status = { server: '', username: '', user: null, teams: [], offline: false };
+  vi.mocked(useTeams).mockReturnValue({ status, version: 0, loaded: true });
+  vi.mocked(call).mockImplementation(async name => name === 'get_target' ? { hwnd: 1, focus: 2, pid: 3 } : undefined);
+});
 afterEach(() => { cleanup(); Reflect.deleteProperty(document, 'hidden'); vi.useRealTimers(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 function bar(mode: Settings['commonSingleClick'] = 'select', compact = false, busy = false) {
   const onDeliver = vi.fn();
@@ -15,7 +19,7 @@ function bar(mode: Settings['commonSingleClick'] = 'select', compact = false, bu
   render(<CommonPhraseBar library={library} compact={compact} busy={busy} onDeliver={onDeliver} onError={vi.fn()} />);
   return onDeliver;
 }
-describe('常用短语统一单击插入', () => {
+describe('常用短语单击插入和双击发送', () => {
   it.each([false, true])('左右邻项和上下最近项导航，Enter发送防长按，横条=%s', compact => {
     const onDeliver=vi.fn(); const library={commonPhrases:[{id:'A',text:'第一项',position:0},{id:'B',text:'第二项',position:1},{id:'C',text:'下一行',position:2}],settings:{commonSingleClick:'select',commonHeight:144,dockCommonRows:0}} as Library;
     render(<CommonPhraseBar library={library} compact={compact} busy={false} onDeliver={onDeliver} onError={vi.fn()} />);
@@ -45,16 +49,27 @@ describe('常用短语统一单击插入', () => {
     fireEvent.focus(phrase); fireEvent.blur(window);
     expect(phrase.getAttribute('aria-selected')).toBe('false');
   });
-  it('默认单击插入且不保留选中态，双击不追加重复投递', async () => {
+  it('单击只插入一次，等待期间离开短语栏会取消', async () => {
+    vi.useFakeTimers();
+    const target = { hwnd: 1, focus: 2, pid: 3 };
+    vi.mocked(call).mockImplementation(async name => name === 'get_target' ? target : undefined);
     const action = bar(); const phrase = screen.getByRole('option', { name: '谢谢' });
-    await userEvent.click(phrase); expect(action.mock.calls).toEqual([['B', 'insert']]); action.mockClear();
+    fireEvent.click(phrase, { detail: 1 });
+    expect(action).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(action.mock.calls).toEqual([['B', 'insert', undefined, target]]);
     expect(phrase.getAttribute('aria-selected')).toBe('false');
-    await userEvent.dblClick(phrase); expect(action.mock.calls).toEqual([['B', 'insert']]);
+    fireEvent.click(phrase, { detail: 1 });
+    fireEvent.click(document.body);
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(action).toHaveBeenCalledTimes(1);
   });
-  it.each(['select', 'insert', 'send'] as const)('两处面板旧配置为%s时，双击仍只插入一次', async mode => {
+  it.each(['select', 'insert', 'send'] as const)('两处面板旧配置为%s时，双击只发送一次', async mode => {
+    const target = { hwnd: 1, focus: 2, pid: 3 };
+    vi.mocked(call).mockImplementation(async name => name === 'get_target' ? target : undefined);
     for (const compact of [false, true]) {
       const action = bar(mode, compact); await userEvent.dblClick(screen.getByRole('option', { name: '谢谢' }));
-      expect(action.mock.calls).toEqual([['B', 'insert']]); cleanup();
+      expect(action.mock.calls).toEqual([['B', 'send', undefined, target]]); cleanup();
     }
   });
   it('键盘Enter直接发送，发送期间不接受重复双击', async () => {

@@ -36,7 +36,7 @@ const control = async (command, fields = {}) => {
 let host, app, browser, page, info, clientVersion;
 const checks = [], samples = [];
 const invoke = async (cmd, args = {}) => page.evaluate(({ cmd, args }) => window.__TAURI_INTERNALS__.invoke(cmd, args), { cmd, args });
-const settings = async patch => { const library = await invoke('get_library'); await invoke('save_settings', { settings: { ...library.settings, ...patch } }); };
+const settings = async patch => { const library = await invoke('get_library'); await invoke('save_settings', { settings: { ...library.settings, draftPolicy: 'append', ...patch } }); };
 const key = (code, extra = []) => native(['-Action', 'key', '-Handle', String(info.hwnd), '-Key', String(code), ...extra]);
 const sequence = (keys, extra = []) => key(0, ['-Keys', keys, ...extra]);
 const status = async label => { await control('ime-status'); const value = await receipt(); samples.push({ label, ...value }); await fs.writeFile(path.join(evidence, 'samples.json'), JSON.stringify(samples, null, 2)); return value.events.filter(e => e.kind === 'ime-status').at(-1)?.value; };
@@ -67,7 +67,6 @@ try {
     await native(['-Action', 'move', '-Handle', String(info.hwnd), '-X', String(original.workArea.left + 100), '-Y', String(original.workArea.top + 380), '-Width', '600', '-Height', '450']);
     await control('selection-caret-end', { enabled: keyboard });
     const timings = [];
-    await invoke('diagnostics_start', {categories:['input']});
     await page.evaluate(async () => {
       const api = window.__TAURI_INTERNALS__;
       await api.invoke('plugin:event|listen', {event:'delivery-busy',target:{kind:'Any'},handler:api.transformCallback(e=>{if(e.payload)window.__acceptedAt=Date.now();})});
@@ -103,7 +102,7 @@ try {
       console.log(`耗时采样 ${round + 1}/30：${timings.at(-1).sent}ms`);
     }
     const summarize = key => { const sorted = timings.map(t => t[key]).sort((a, b) => a - b); return { median: (sorted[14] + sorted[15]) / 2, p95: sorted[28], min: sorted[0], max: sorted[29] }; };
-    await capturePreparation({invoke,evidence}, timings);
+    await capturePreparation({evidence}, timings);
     await fs.writeFile(path.join(evidence, 'send-timings.json'), JSON.stringify({ timings, summary: Object.fromEntries(['accepted','ready','hidden', 'focus', 'cleared', 'pasted', 'imeRestored', 'sent'].map(key => [key, summarize(key)])) }, null, 2));
     await settings({ searchHotkey: '8', quickSearchHotkey: '' });
     await control('buffer-events', { enabled: false });

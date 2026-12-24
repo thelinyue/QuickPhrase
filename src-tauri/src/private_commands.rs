@@ -15,7 +15,19 @@ use tauri::State;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PhraseColor {
+    id: String,
+    root_id: String,
+    group_id: Option<String>,
+    background: String,
+    position: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClientLibrary {
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub category_color_sources: HashMap<String, String>,
     pub settings_revision: u64,
     #[serde(flatten)]
     pub library: Library,
@@ -25,6 +37,8 @@ pub struct ClientLibrary {
     pub owner_label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deletion_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phrase_colors: Option<Vec<PhraseColor>>,
 }
 pub fn combined_settings(store: &Store, device: &Store) -> Result<Settings> {
     if store.dir == device.dir {
@@ -77,6 +91,7 @@ fn window_library(
     };
     let mut revisions = HashMap::new();
     let mut deletion_ids = None;
+    let mut phrase_colors = None;
     if matches!(
         route,
         "settings" | "settings-cache" | "category-sort" | "delete-confirm"
@@ -98,6 +113,26 @@ fn window_library(
     }
     match route {
         "editor" if team.is_empty() => {
+            if id.is_empty() && library.settings.auto_phrase_background {
+                // 配色只取分类、顺序和颜色，不解码正文或检查素材。
+                let mut stmt = store.conn.prepare(
+                    "SELECT id,root_id,group_id,background,position FROM phrases WHERE trim(title)<>''",
+                ).map_err(db_error)?;
+                phrase_colors = Some(
+                    stmt.query_map([], |row| {
+                        Ok(PhraseColor {
+                            id: row.get(0)?,
+                            root_id: row.get(1)?,
+                            group_id: row.get(2)?,
+                            background: row.get(3)?,
+                            position: row.get(4)?,
+                        })
+                    })
+                    .map_err(db_error)?
+                    .collect::<rusqlite::Result<_>>()
+                    .map_err(db_error)?,
+                );
+            }
             let target = if id.is_empty() { after } else { id };
             if !target.is_empty() {
                 library.phrases.push(store.phrase(target)?);
@@ -138,10 +173,17 @@ fn window_library(
         }
         _ => {}
     }
+    let mut category_color_sources = HashMap::new();
+    if matches!(route, "settings" | "settings-cache") {
+        category_color_sources = store.category_color_sources("phrase")?;
+        category_color_sources.extend(device.category_color_sources("file")?);
+    }
     Ok(ClientLibrary {
+        category_color_sources,
         settings_revision: crate::settings_commands::revision(),
         library,
         deletion_ids,
+        phrase_colors,
         library_id: local::identity(&store)?,
         private_revisions: revisions,
         private_ready: HashMap::new(),
@@ -167,8 +209,13 @@ pub fn library(state: &AppState) -> Result<ClientLibrary> {
         .iter()
         .map(|p| (p.id.clone(), local::materials_ready(&store, p)))
         .collect();
+    let mut category_color_sources = store.category_color_sources("phrase")?;
+    category_color_sources.extend(device.category_color_sources("file")?);
+    category_color_sources.retain(|_, source| source == "default");
     Ok(ClientLibrary {
+        category_color_sources,
         deletion_ids: None,
+        phrase_colors: None,
         settings_revision: crate::settings_commands::revision(),
         library,
         library_id: local::identity(&store)?,
@@ -553,9 +600,10 @@ pub fn category_store<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::MainTab;
     use serde_json::json;
 
-    /// 旧设置仍按原顺序打开；账号库与云端设置不能覆盖本机的个人话术／共享话术入口布局。
+    /// 账号库与云端设置不能覆盖本机的新版入口布局，重新打开设备库仍使用已保存的顺序。
     #[test]
     fn scope_order_remains_device_local_when_combining_account_settings() {
         let legacy: Settings = serde_json::from_str(r#"{"filesFirst":true}"#).unwrap();
@@ -563,9 +611,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let device = Store::open(&dir.path().join("device")).unwrap();
         let account = Store::open(&dir.path().join("account")).unwrap();
+        let main_tab_order = Some([MainTab::Shared, MainTab::File, MainTab::Personal]);
         device
             .save_settings(&Settings {
                 teams_first: true,
+                main_tab_order,
                 ..Settings::default()
             })
             .unwrap();
@@ -573,9 +623,20 @@ mod tests {
         let settings = combined_settings(&account, &device).unwrap();
         assert!(settings.teams_first);
         assert!(settings.files_first);
+        assert_eq!(settings.main_tab_order, main_tab_order);
         let reopened = Store::open(&device.dir).unwrap();
-        assert!(combined_settings(&account, &reopened).unwrap().teams_first);
-        assert!(combined_settings(&reopened, &reopened).unwrap().teams_first);
+        assert_eq!(
+            combined_settings(&account, &reopened)
+                .unwrap()
+                .main_tab_order,
+            main_tab_order
+        );
+        assert_eq!(
+            combined_settings(&reopened, &reopened)
+                .unwrap()
+                .main_tab_order,
+            main_tab_order
+        );
     }
 
     /// 服务端删分类与本机编辑冲突：三种取舍都要整树处理，且不触碰其他分类的待同步草稿。

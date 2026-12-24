@@ -3,7 +3,7 @@ import { call } from './api';
 import { listen } from '@tauri-apps/api/event';
 import type { TargetContext } from './types';
 
-interface NativeClick { version: number; index: number; x: number; y: number; target: TargetContext; ticket: number }
+interface NativeClick { version: number; index: number; x: number; y: number; target: TargetContext; ticket: number; mode?: 'insert' | 'send' | null }
 let current: NativeClick | undefined;
 // click() 同步分发，只给这一次处理函数传递原生凭据。不能在异步回调中取下一次的目标。
 export function deliveryClick() { return current; }
@@ -34,21 +34,23 @@ export function useDeliveryButtons(scope: string) {
         const clip = owner.getBoundingClientRect();
         rects.push([Math.ceil(left * scale), Math.ceil(Math.max(top, clip.top) * scale), Math.floor(right * scale), Math.floor(Math.min(bottom, clip.bottom) * scale)]);
       }
-      const dragIndices = visible.flatMap((button, index) => button.classList.contains('row-grip') ? [index] : []);
-      const map = { width: Math.round(innerWidth * scale), height: Math.round(innerHeight * scale), rects, dragIndices };
+      const dragIndices = visible.flatMap((button, index) => button.dataset.canReorder === 'true' ? [index] : []);
+      const commonIndices = visible.flatMap((button, index) => button.hasAttribute('data-common') ? [index] : []);
+      const map = { width: Math.round(innerWidth * scale), height: Math.round(innerHeight * scale), rects, dragIndices, commonIndices };
       const identities = visible.map(button => button.dataset.deliveryKey);
-      const signature = JSON.stringify([map, identities]);
+      const visibleMaterials = visible.flatMap(button => button.dataset.material ? [button.dataset.material] : []);
+      const signature = JSON.stringify([map, identities, visibleMaterials]);
       if (signature === last && visible.every((el, i) => el === buttons[i])) return;
       buttons = visible;
       keys = identities;
       last = signature;
       version = ++generation.current;
-      void call('set_delivery_buttons', { map: { ...map, version } }).catch(() => { last = ''; });
+      void call('set_delivery_buttons', { map: { ...map, version }, visibleMaterials }).catch(() => { last = ''; });
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
     const resize = new ResizeObserver(schedule), changes = new MutationObserver(schedule);
     resize.observe(document.body);
-    changes.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'open', 'data-delivery-key'] });
+    changes.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'open', 'data-delivery-key', 'data-can-reorder', 'data-material'] });
     document.addEventListener('scroll', schedule, true);
     window.addEventListener('resize', schedule);
     const off = listen<NativeClick>('delivery-click', ({payload}) => {

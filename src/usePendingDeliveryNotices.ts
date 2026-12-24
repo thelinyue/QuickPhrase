@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { call } from './api';
 
-export interface PendingDeliveryNotice { id: number; recipient: 'main' | 'common-dock'; status: 'failed' | 'interrupted'; message: string }
+export interface PendingDeliveryNotice { remaining?: number; id: number; recipient: 'main' | 'common-dock'; status: 'failed' | 'interrupted'; message: string }
 
 /** 原生层保留当前会话回执；订阅后取快照，并拒绝换库或较旧读取的迟到结果。 */
 export function usePendingDeliveryNotices(scope: string, recipient: 'main' | 'common-dock') {

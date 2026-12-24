@@ -22,8 +22,8 @@
 .company-list th { padding: 5px 8px; border-bottom: 1px solid var(--theme-line); vertical-align: middle; text-align: left; overflow-wrap: anywhere; position: sticky; top: 0; z-index: 1; background: var(--theme-panel); color: var(--theme-muted); font-weight: 500; height: 36px; border-right: 0; }
 .company-list td { padding: 5px 8px; border-bottom: 1px solid var(--theme-line); vertical-align: middle; text-align: left; overflow-wrap: anywhere; }
 .company-list th:last-child { border-right: 0; }
-.company-list tr.selected td { background: var(--theme-selection); }
-.company-list tr:hover td { background: var(--theme-hover); }
+.company-list tr.selected td { background: var(--selected-surface); color: var(--selected-ink); --theme-muted: var(--selected-muted); }
+.company-list tr:not(.selected):hover td { background: var(--theme-hover); }
 .company-list th.company-check { width: 36px; text-align: center; }
 .company-list td.company-check { width: 36px; text-align: center; }
 .company-window input[type="checkbox"] { accent-color: var(--theme-accent); width: 14px; height: 14px; vertical-align: middle; margin: 0; }
@@ -45,6 +45,7 @@
 .company-picker .row-system-icon { width: 20px; height: 20px; flex-shrink: 0; object-fit: contain; }
 .company-dialog-file .row-system-icon { width: 20px; height: 20px; flex-shrink: 0; object-fit: contain; }
 .company-file-details > span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.company-list tr.selected .company-file-details > span, .company-table tr.selected .cloud-file-name > span > span { background: #fff; color: #17212b; border-radius: 4px; padding-inline: 3px; }
 .company-cache-status { display: block; margin: 2px 0 0; color: var(--theme-muted); font-size: var(--font-caption); line-height: 12px; }
 .company-date { color: var(--theme-muted); font-size: var(--font-caption); }
 .company-actions { display: flex; gap: 9px; align-items: center; }
@@ -69,7 +70,7 @@
 .company-transfer-table small.company-transfer-error { display: block; color: var(--theme-danger); line-height: 1.5; margin-top: 4px; }
 .company-pagination { display: flex; flex-shrink: 0; align-items: center; justify-content: flex-end; gap: 7px; min-height: 52px; padding: 10px 0; color: var(--theme-muted); font-size: var(--font-small); flex-wrap: wrap; }
 .company-pagination > button { font-size: var(--font-page); }
-.company-page-number { display: grid; place-items: center; min-width: 32px; height: 32px; border-radius: var(--theme-radius); color: white; background: var(--theme-accent); }
+.company-page-number { display: grid; place-items: center; min-width: 32px; height: 32px; border-radius: var(--theme-radius); color: var(--selected-ink); background: var(--selected-surface); }
 .company-pagination form { display: flex; align-items: center; gap: 6px; }
 .company-pagination label { display: flex; align-items: center; gap: 6px; }
 .company-pagination input { width: 38px; text-align: center; }
@@ -107,7 +108,7 @@
 .association-category > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--theme-muted); }
 .association-sources { flex: 0 0 132px; padding: 12px 6px; background: var(--theme-panel); border-right: 1px solid var(--theme-line); }
 .association-sources button { display: block; width: 100%; border: 0; background: transparent; padding: 12px 6px; text-align: left; height: auto; }
-.association-sources button.active { color: var(--theme-accent); background: var(--theme-selection); }
+.association-sources button.active { color: var(--selected-ink); background: var(--selected-surface); }
 .cloud-selection .company-toolbar input { flex: 1; min-width: 100px; max-width: 340px; }
 .company-table-wrap { flex: 1; min-height: 0; overflow-y: auto; }
 .local-selection-list { flex: 1; min-height: 0; overflow-y: auto; }
@@ -119,7 +120,7 @@
 .company-table th:nth-child(4) { width: 128px; }
 .company-table th:nth-child(5) { width: 90px; }
 .company-table th button { padding: 0; }
-.company-table tr.selected { background: var(--theme-selection); }
+.company-table tr.selected { background: var(--selected-surface); color: var(--selected-ink); --theme-muted: var(--selected-muted); }
 .cloud-file-name { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .cloud-file-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cloud-file-name small { display: block; color: var(--theme-muted); font-size: var(--font-caption); overflow: hidden; text-overflow: ellipsis; }

@@ -6,7 +6,6 @@ mod data_directory;
 mod delivery;
 mod delivery_feedback;
 mod delivery_notice;
-mod diagnostics;
 mod file_library;
 mod linked_files;
 mod material_cache;
@@ -37,6 +36,7 @@ mod updater;
 mod wecom_replies;
 mod window_sessions;
 mod window_size;
+mod windows_theme;
 
 use delivery::{DeliveryReport, Mode};
 use model::*;
@@ -60,6 +60,7 @@ struct AppState {
     device_store: Mutex<Store>,
     private_sync: Arc<private_sync::PrivateSync>,
     material_cache: tokio::sync::Notify,
+    cache_priority: Mutex<material_cache::Priority>,
     transfer: transfer::TransferState,
     delivery: Arc<delivery::DeliveryState>,
     delivery_notices: delivery_notice::DeliveryNotices,
@@ -471,6 +472,7 @@ fn show_phrase_preview(
     window: tauri::Window,
     id: String,
     anchor: native::PreviewAnchor,
+    source: Option<String>,
 ) -> Result<()> {
     if !["main", "common-dock", "quick-search"].contains(&window.label()) {
         return Err("当前窗口不能打开话术预览。".into());
@@ -480,6 +482,7 @@ fn show_phrase_preview(
         if window.label() == "quick-search" {
             quick_search::check_preview_source(&state, &window)?;
         }
+        let mut source = source;
         let phrase = if id.starts_with("member:") {
             state.teams.member_phrase(&id, false)?
         } else if shanyu_team_model::ContentRef::from_key(&id).is_some() {
@@ -487,9 +490,14 @@ fn show_phrase_preview(
         } else {
             let store = state.store.lock().unwrap();
             let id = private_local::resolve_key(&store, &id, "phrase")?;
-            store.phrase(&id)?
+            let phrase = store.phrase(&id)?;
+            if source.is_some() {
+                source = Some(phrase.preview_source("个人话术", store.categories()?.iter()));
+            }
+            phrase
         };
-        state.native.show_preview(&window, phrase, anchor)
+        state.cache_priority.lock().unwrap().preview = Some(id);
+        state.native.show_preview(&window, phrase, anchor, source)
     }
     #[cfg(not(windows))]
     Err("话术预览仅支持 Windows。".into())
@@ -512,13 +520,14 @@ fn resize_phrase_preview(
     state: State<AppState>,
     window: tauri::Window,
     id: String,
+    width: f64,
     height: f64,
 ) -> Result<()> {
     if window.label() != "phrase-preview" {
         return Err("当前窗口不能调整话术预览。".into());
     }
     #[cfg(windows)]
-    return state.native.resize_preview(&id, height);
+    return state.native.resize_preview(&id, width, height);
     #[cfg(not(windows))]
     Ok(())
 }
@@ -584,14 +593,40 @@ fn save_category(
     state: State<AppState>,
     category: Category,
     library_id: Option<String>,
+    color_source: Option<String>,
 ) -> Result<String> {
     let id = if category.kind == "file" {
-        state.device_store.lock().unwrap().save_category(category)?
+        state
+            .device_store
+            .lock()
+            .unwrap()
+            .save_category_with_color(category, color_source.as_deref())?
     } else {
-        private_commands::active_store(&state, library_id.as_deref())?.save_category(category)?
+        private_commands::active_store(&state, library_id.as_deref())?
+            .save_category_with_color(category, color_source.as_deref())?
     };
     changed(&app, &state)?;
     Ok(id)
+}
+#[tauri::command]
+fn review_category_colors(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    library_id: String,
+    kind: String,
+    items: Vec<store::ColorReview>,
+) -> Result<()> {
+    match kind.as_str() {
+        "file" => state
+            .device_store
+            .lock()
+            .unwrap()
+            .review_category_colors(&kind, &items)?,
+        "phrase" => private_commands::active_store(&state, Some(&library_id))?
+            .review_category_colors(&kind, &items)?,
+        _ => return Err("请选择个人话术或文件分类。".into()),
+    }
+    changed(&app, &state)
 }
 #[tauri::command]
 fn save_common_phrase(
@@ -1051,30 +1086,38 @@ fn get_file_icon(state: State<AppState>, path: String) -> Result<String> {
     native::file_icon(&path, &state.store.lock().unwrap().dir)
 }
 #[tauri::command]
+fn delivery_target_status(state: State<AppState>) -> String {
+    state.native.delivery_target_status()
+}
+#[tauri::command]
 fn get_target(state: State<AppState>) -> Option<TargetContext> {
     resolve_delivery_target(&state)
 }
 
+#[tauri::command]
+fn double_click_time() -> u32 {
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }
+}
+
 fn resolve_delivery_target(state: &AppState) -> Option<TargetContext> {
-    let started = std::time::Instant::now();
-    let target = state.native.delivery_target();
-    diagnostics::record(diagnostics::Event::DeliveryTarget {
-        ok: target.is_some(),
-        elapsed_ms: started.elapsed().as_millis() as u64,
-    });
-    target
+    state.native.delivery_target()
 }
 #[tauri::command]
 fn set_delivery_buttons(
     window: tauri::Window,
     state: State<AppState>,
     map: native::DeliveryButtons,
+    visible_materials: Option<Vec<String>>,
 ) -> Result<()> {
     let index = match window.label() {
         "main" => 0,
         "common-dock" => 1,
         _ => return Err("此窗口没有投递按钮。".into()),
     };
+    if index == 0 {
+        state.cache_priority.lock().unwrap().visible =
+            visible_materials.unwrap_or_default().into_iter().collect();
+    }
     *state.native.delivery_buttons[index].write().unwrap() = map;
     Ok(())
 }
@@ -1131,9 +1174,17 @@ async fn deliver_content(
 }
 enum DeliveryOrigin<'a> {
     Window(&'a str),
+    Recovery {
+        label: &'a str,
+        notice: u64,
+        indices: &'a [usize],
+    },
     Button(&'a str, u64),
     MainDock(Option<u64>),
-    QuickSearch { session: &'a str, library: &'a str },
+    QuickSearch {
+        session: &'a str,
+        library: &'a str,
+    },
 }
 
 /// 内部候选携带触发时的账号；普通点击沿用既有接口，投递仍统一取得发送锁并核验目标。
@@ -1152,7 +1203,7 @@ async fn deliver_content_checked(
     ),
 ) -> Result<DeliveryReport> {
     let (trigger_key, member_epoch, replacement, origin) = trigger;
-    use delivery_feedback::{Entry, Phase, Progress, Session};
+    use delivery_feedback::{Phase, Progress, Session};
     use std::time::Instant;
     let started = Instant::now();
     let docked = matches!(origin, DeliveryOrigin::MainDock(_));
@@ -1171,23 +1222,30 @@ async fn deliver_content_checked(
         native::delivery_click::invalidate();
     }
     let operation = guard.operation();
-    let (label, entry) = match &origin {
-        DeliveryOrigin::MainDock(_) => ("main", if button { Entry::Button } else { Entry::Main }),
-        DeliveryOrigin::QuickSearch { .. } => (quick_search::LABEL, Entry::Search),
-        DeliveryOrigin::Window("shortcut") => ("shortcut", Entry::Shortcut),
-        DeliveryOrigin::Window("sequence") => ("sequence", Entry::Sequence),
-        DeliveryOrigin::Window(label) | DeliveryOrigin::Button(label, _) => (
-            *label,
-            match (*label, kind.as_str()) {
-                ("common-dock", _) => Entry::Dock,
-                (_, "common") => Entry::Common,
-                (_, "file") => Entry::File,
-                _ if button => Entry::Button,
-                _ => Entry::Main,
-            },
-        ),
+    let recovery = match &origin {
+        DeliveryOrigin::Recovery {
+            notice, indices, ..
+        } => {
+            let rest = remaining_for(&state, *notice)?;
+            if rest.key != id
+                || indices.is_empty()
+                || !indices.windows(2).all(|pair| pair[0] < pair[1])
+                || !indices.iter().all(|index| rest.indices.contains(index))
+            {
+                return Err("部分段落已经处理，请重新查看回执。".into());
+            }
+            Some((*notice, *indices))
+        }
+        _ => None,
     };
-    let session = Session(Progress::new(&app, label, entry, operation, mode));
+    let label = match &origin {
+        DeliveryOrigin::MainDock(_) => "main",
+        DeliveryOrigin::QuickSearch { .. } => quick_search::LABEL,
+        DeliveryOrigin::Recovery { label, .. }
+        | DeliveryOrigin::Window(label)
+        | DeliveryOrigin::Button(label, _) => *label,
+    };
+    let session = Session(Progress::new(&app, operation, mode));
     let progress = &session.0;
     progress.stage(Phase::Target, 0, 0);
     let _ = app.emit("delivery-busy", true);
@@ -1199,7 +1257,6 @@ async fn deliver_content_checked(
     let quick = matches!(origin, DeliveryOrigin::QuickSearch { .. });
     if !quick && !docked && !button && state.native.target.lock().unwrap().as_ref() != Some(&target)
     {
-        progress.timing(Phase::Target, started, false);
         return Err("目标上下文已变化，请重新聚焦输入区后返回闪语。".into());
     }
     let owner = app
@@ -1222,7 +1279,9 @@ async fn deliver_content_checked(
     );
     let accepted = (|| -> Result<String> {
         Ok(match origin {
-            DeliveryOrigin::Window(_) | DeliveryOrigin::MainDock(None) => label,
+            DeliveryOrigin::Window(_)
+            | DeliveryOrigin::MainDock(None)
+            | DeliveryOrigin::Recovery { .. } => label,
             DeliveryOrigin::Button(_, ticket) | DeliveryOrigin::MainDock(Some(ticket)) => {
                 driver.bind_click(native::delivery_click::consume(
                     ticket,
@@ -1230,6 +1289,7 @@ async fn deliver_content_checked(
                     &state.native,
                     &target,
                     docked,
+                    mode,
                 )?)?;
                 label
             }
@@ -1244,14 +1304,13 @@ async fn deliver_content_checked(
         }
         .to_owned())
     })();
-    progress.timing(Phase::Target, started, accepted.is_ok());
-    let origin = accepted.inspect_err(|error| progress.outcome(started, Some(error)))?;
+    let origin = accepted?;
     let remote = id.starts_with("member:") || id.starts_with("team:");
     if remote {
         progress.stage(Phase::Authorization, 0, 0);
     }
     let prepared = delivery::await_preparation(
-        async {
+        delivery_feedback::ACTIVE_DOWNLOAD.scope(progress.download_feedback(), async {
             let phrase = if kind == "phrase" {
                 Some(prepare_phrase_delivery(&app, &state, &id, member_epoch, progress).await?)
             } else {
@@ -1270,9 +1329,20 @@ async fn deliver_content_checked(
                 state.teams.begin_company_delivery(notice_epoch)?;
             }
             let store = state.store.lock().unwrap();
-            let settings = store.settings()?;
+            let mut settings = store.settings()?;
+            settings.draft_policy = state.native.settings.read().unwrap().draft_policy;
             let segments = match kind.as_str() {
-                "phrase" => phrase.ok_or("话术已不存在。")?.segments,
+                "phrase" => {
+                    let segments = phrase.ok_or("话术已不存在。")?.segments;
+                    if let Some((_, indices)) = recovery {
+                        indices
+                            .iter()
+                            .map(|&index| segments.get(index).cloned().ok_or("原话术已变更。"))
+                            .collect::<std::result::Result<Vec<_>, _>>()?
+                    } else {
+                        segments
+                    }
+                }
                 "common" => {
                     let id = private_local::resolve_key(&store, &id, "common")?;
                     let phrase = store
@@ -1296,7 +1366,7 @@ async fn deliver_content_checked(
                 _ => return Err("内容类型无效。".into()),
             };
             Ok((settings, segments))
-        },
+        }),
         || {
             if state.teams.session_epoch() != notice_epoch {
                 return Err("账号已变化，本次投递已停止，请重新选择话术。".into());
@@ -1312,11 +1382,10 @@ async fn deliver_content_checked(
         },
     )
     .await;
-    progress.finish_lookup(prepared.is_ok());
+    let downloaded = progress.waiting_for_download();
     // 复用发送锁直到阻塞工作线程完成，取消后不让旧任务与新操作共享剪贴板或进度。
     let prepared = match prepared {
         Ok((settings, segments)) => {
-            let preparing = Instant::now();
             let media = segments
                 .iter()
                 .flat_map(|s| &s.blocks)
@@ -1335,7 +1404,6 @@ async fn deliver_content_checked(
                     }
                     Err(_) => {
                         state.teams.end_delivery();
-                        progress.outcome(started, Some("素材准备失败"));
                         return Err("素材准备失败，已停止投递。".into());
                     }
                 }
@@ -1344,12 +1412,15 @@ async fn deliver_content_checked(
                     .prepare_assets(&segments)
                     .map(|()| (settings, segments))
             };
-            let checked = result.and_then(|content| {
+            result.and_then(|content| {
                 driver.check_preparation()?;
+                if downloaded || started.elapsed() >= std::time::Duration::from_secs(2) {
+                    driver.check_after_wait()?;
+                }
                 if state.teams.session_epoch() != notice_epoch {
                     return Err("账号已切换，投递已停止。".into());
                 }
-                if media {
+                if media || recovery.is_some() {
                     if id.starts_with("private:") {
                         private_local::resolve_key(&state.store.lock().unwrap(), &id, &kind)?;
                     } else if id.starts_with("member:") {
@@ -1359,9 +1430,7 @@ async fn deliver_content_checked(
                     }
                 }
                 Ok(content)
-            });
-            progress.timing(Phase::Assets, preparing, checked.is_ok());
-            checked
+            })
         }
         Err(error) => Err(error),
     };
@@ -1392,7 +1461,6 @@ async fn deliver_content_checked(
                 None => {
                     state.delivery.cancel(Some(guard.operation()));
                     state.teams.end_delivery();
-                    progress.outcome(started, Some("目标焦点恢复超时"));
                     return Err("无法请求切换目标焦点。".into());
                 }
             }
@@ -1403,7 +1471,6 @@ async fn deliver_content_checked(
         Ok(content) => content,
         Err(error) => {
             state.teams.end_delivery();
-            progress.outcome(started, Some(&error));
             if quick {
                 if let Some(library_id) = notice_library {
                     state.delivery_notices.push(delivery_notice::Pending {
@@ -1412,6 +1479,7 @@ async fn deliver_content_checked(
                         session_epoch: notice_epoch,
                         origin,
                         status: "failed".into(),
+                        remaining: None,
                         message: error.clone(),
                     });
                     let _ = app.emit("delivery-notices-changed", ());
@@ -1422,18 +1490,39 @@ async fn deliver_content_checked(
     };
     let event_app = app.clone();
     let mut result = tauri::async_runtime::spawn_blocking(move || {
+        // 隔离宿主的投递耗时测试只需要素材就绪时间，不采集内容或键盘事件。
+        #[cfg(debug_assertions)]
+        if std::env::var_os("SHANYU_TEST_DATA_DIR").is_some() {
+            if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+                log::info!("隔离投递就绪 {}", now.as_millis());
+            }
+        }
         delivery::execute(&segments, mode, &settings, &mut driver, &cancelled)
     })
     .await
     .map_err(|e| format!("发送任务无法完成：{e}"));
-    progress.outcome(
-        started,
-        match &result {
-            Ok(report) => report.error.as_deref(),
-            Err(error) => Some(error),
-        },
-    );
+
     state.teams.end_delivery();
+    if quick || origin == "shortcut" {
+        if let Ok(report) = &result {
+            if report.draft_protected && report.status == "submitted" {
+                let _ = event_app.emit_to("main", "shortcut-delivery", report);
+            }
+        }
+    }
+    if let Some((notice, indices)) = recovery {
+        let touched = result
+            .as_ref()
+            .map_or(indices.len(), |report| report.touched_segments);
+        state.delivery_notices.consume(
+            notice,
+            &indices[..touched.min(indices.len())],
+            result
+                .as_ref()
+                .map_or(0, |report| report.completed_segments),
+        );
+        let _ = event_app.emit("delivery-notices-changed", ());
+    }
     if let Some(library_id) = notice_library {
         let notice = match &mut result {
             Ok(report) if report.status != "submitted" => {
@@ -1460,7 +1549,19 @@ async fn deliver_content_checked(
             _ => None,
         };
         if let Some((status, message)) = notice {
+            let remaining = result.as_ref().ok().and_then(|report| {
+                (recovery.is_none()
+                    && kind == "phrase"
+                    && report.status == "interrupted"
+                    && (remote || id.starts_with("private:"))
+                    && report.touched_segments < report.total_segments)
+                    .then(|| delivery_notice::Remaining {
+                        key: id.clone(),
+                        indices: (report.touched_segments..report.total_segments).collect(),
+                    })
+            });
             state.delivery_notices.push(delivery_notice::Pending {
+                remaining,
                 id: operation,
                 library_id,
                 session_epoch: notice_epoch,
@@ -1472,26 +1573,28 @@ async fn deliver_content_checked(
         }
     }
     if let Ok(report) = &result {
-        if let Some(e) = &report.error {
-            log::error!("发送中断：{e}");
+        if report.error.is_some() {
+            log::error!("投递中断，已提交 {} 个内容块。", report.completed_blocks);
         }
     }
     result
 }
 
-/// 只在当前可见的来源窗口提示；均隐藏时保留主窗口为回退入口，不主动唤醒窗口。
-fn delivery_feedback_window(app: &tauri::AppHandle, origin: &str) -> &'static str {
-    let visible = |label| {
-        app.get_webview_window(label).is_some_and(|window| {
-            window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
-        })
-    };
-    delivery_recipient(origin, visible("main"), visible("common-dock"))
+/// 主窗口可见时统一使用其底栏，吸附短语栏只在主窗口收起时承接结果。
+fn delivery_feedback_window(app: &tauri::AppHandle) -> &'static str {
+    delivery_recipient(
+        feedback_window_visible(app, "main"),
+        feedback_window_visible(app, "common-dock"),
+    )
 }
-fn delivery_recipient(origin: &str, main_visible: bool, dock_visible: bool) -> &'static str {
-    if origin == "common-dock" && dock_visible {
-        "common-dock"
-    } else if main_visible {
+
+fn feedback_window_visible(app: &tauri::AppHandle, label: &str) -> bool {
+    app.get_webview_window(label).is_some_and(|window| {
+        window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
+    })
+}
+fn delivery_recipient(main_visible: bool, dock_visible: bool) -> &'static str {
+    if main_visible {
         "main"
     } else if dock_visible {
         "common-dock"
@@ -1505,18 +1608,43 @@ mod delivery_feedback_tests {
     use super::delivery_recipient;
 
     #[test]
-    fn source_window_is_preferred_with_visible_fallback_and_no_forced_show() {
-        assert_eq!(delivery_recipient("common-dock", true, true), "common-dock");
-        assert_eq!(delivery_recipient("main", true, true), "main");
-        assert_eq!(delivery_recipient("shortcut", false, true), "common-dock");
-        assert_eq!(delivery_recipient("common-dock", true, false), "main");
-        assert_eq!(delivery_recipient("shortcut", false, false), "main");
+    fn visible_main_window_owns_feedback_with_dock_fallback() {
+        assert_eq!(delivery_recipient(true, true), "main");
+        assert_eq!(delivery_recipient(true, false), "main");
+        assert_eq!(delivery_recipient(false, true), "common-dock");
+        assert_eq!(delivery_recipient(false, false), "main");
     }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct CommonDeliveryFeedback {
+    scope: String,
+    kind: String,
+    message: String,
+    title: Option<String>,
+}
+
+#[tauri::command]
+fn show_common_delivery_feedback(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    feedback: CommonDeliveryFeedback,
+) -> Result<bool> {
+    if window.label() != "common-dock"
+        || !matches!(feedback.kind.as_str(), "success" | "warning" | "error")
+    {
+        return Err("当前窗口无法转交短语操作提示。".into());
+    }
+    Ok(feedback_window_visible(&app, "main")
+        && app
+            .emit_to("main", "common-delivery-feedback", feedback)
+            .is_ok())
 }
 
 #[derive(serde::Serialize)]
 struct VisibleDeliveryNotice {
     id: u64,
+    remaining: usize,
     recipient: &'static str,
     status: String,
     message: String,
@@ -1529,17 +1657,93 @@ fn pending_delivery_notices(
 ) -> Result<Vec<VisibleDeliveryNotice>> {
     let library = private_local::identity(&state.store.lock().unwrap())?;
     let epoch = state.teams.status().session_epoch;
+    let recipient = delivery_feedback_window(&app);
     Ok(state
         .delivery_notices
         .list(&library, epoch)
         .into_iter()
         .map(|item| VisibleDeliveryNotice {
             id: item.id,
-            recipient: delivery_feedback_window(&app, &item.origin),
+            remaining: item.remaining.as_ref().map_or(0, |r| r.indices.len()),
+            recipient,
             status: item.status,
             message: item.message,
         })
         .collect())
+}
+
+fn remaining_for(state: &AppState, notice: u64) -> Result<delivery_notice::Remaining> {
+    let library = private_local::identity(&state.store.lock().unwrap())?;
+    state
+        .delivery_notices
+        .remaining(notice, &library, state.teams.session_epoch())
+}
+
+#[tauri::command]
+fn preview_remaining(
+    state: State<AppState>,
+    window: tauri::Window,
+    notice: u64,
+) -> Result<Vec<(usize, Segment)>> {
+    if !matches!(window.label(), "main" | "common-dock") {
+        return Err("当前窗口无法查看回执。".into());
+    }
+    let rest = remaining_for(&state, notice)?;
+    let phrase = if rest.key.starts_with("member:") {
+        state.teams.member_phrase(&rest.key, false)?
+    } else if rest.key.starts_with("team:") {
+        state.teams.phrase(&rest.key, false)?
+    } else {
+        let store = state.store.lock().unwrap();
+        let id = private_local::resolve_key(&store, &rest.key, "phrase")?;
+        store.phrase(&id)?
+    };
+    remaining_for(&state, notice)?;
+    rest.indices
+        .into_iter()
+        .map(|i| {
+            phrase
+                .segments
+                .get(i)
+                .cloned()
+                .map(|segment| (i, segment))
+                .ok_or_else(|| "话术已变更，请重新选择。".into())
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn insert_remaining(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    notice: u64,
+    indices: Vec<usize>,
+) -> Result<DeliveryReport> {
+    let label = window.label();
+    if !matches!(label, "main" | "common-dock") {
+        return Err("当前窗口无法处理回执。".into());
+    }
+    let rest = remaining_for(&state, notice)?;
+    let target = resolve_delivery_target(&state).ok_or("请先聚焦目标输入框，再选择插入。")?;
+    deliver_content_checked(
+        window.app_handle().clone(),
+        state,
+        rest.key,
+        "phrase".into(),
+        Mode::Insert,
+        target,
+        (
+            None,
+            None,
+            None,
+            DeliveryOrigin::Recovery {
+                label,
+                notice,
+                indices: &indices,
+            },
+        ),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1556,7 +1760,7 @@ fn cancel_delivery(state: State<AppState>, operation_id: Option<u64>) {
 }
 #[tauri::command]
 async fn copy_phrase(app: tauri::AppHandle, state: State<'_, AppState>, id: String) -> Result<()> {
-    use delivery_feedback::{Entry, Phase, Progress, Session};
+    use delivery_feedback::{Phase, Progress, Session};
     let guard = state.delivery.acquire()?;
     let epoch = state.teams.session_epoch();
     let sequence = native::clipboard_sequence();
@@ -1579,13 +1783,7 @@ async fn copy_phrase(app: tauri::AppHandle, state: State<'_, AppState>, id: Stri
         .app_cache_dir()
         .map_err(|_| "无法确定剪贴板素材目录。")?
         .join("clipboard");
-    let session = Session(Progress::new(
-        &app,
-        "main",
-        Entry::Main,
-        guard.operation(),
-        Mode::Insert,
-    ));
+    let session = Session(Progress::new(&app, guard.operation(), Mode::Insert));
     let progress = &session.0;
     progress.stage(Phase::Authorization, 0, 0);
     let _ = app.emit("delivery-busy", true);
@@ -1798,8 +1996,9 @@ fn change_data_directory(
     Ok(())
 }
 #[tauri::command]
-fn get_minimized_float_theme(state: State<AppState>) -> String {
-    state.native.settings.read().unwrap().theme.clone()
+fn get_minimized_float_theme(state: State<AppState>) -> (String, model::Appearance) {
+    let settings = state.native.settings.read().unwrap();
+    (settings.effective_theme().to_owned(), settings.appearance)
 }
 /// 悬浮页不读取整份库。永久隐藏只修改设备设置，持锁读取最新值，避免覆盖并发设置。
 #[tauri::command]
@@ -1937,7 +2136,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .on_page_load(move |_webview, payload| {
             #[cfg(windows)]
-            native::square_window_corners(&_webview.window());
+            native::apply_window_corners(&_webview.window());
             if _webview.label() == "main"
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
             {
@@ -1946,6 +2145,8 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            #[cfg(windows)]
+            windows_theme::observe(app.handle());
             #[cfg(windows)]
             app.manage(wecom_replies::ReplySource(Arc::new(
                 wecom_replies::native::NativeReader,
@@ -1956,10 +2157,6 @@ pub fn run() {
                 .map(std::path::PathBuf::from)
                 .unwrap_or(dir);
             let window_size_dir = dir.clone();
-            // 诊断保存在固定应用目录，切换业务数据目录也能追踪启动失败；失败不阻止使用。
-            if let Err(error) = diagnostics::initialize(&dir) {
-                eprintln!("{error}");
-            }
             let mut data_directory =
                 data_directory::DataDirectory::startup(&dir).map_err(std::io::Error::other)?;
             let dir = data_directory.root();
@@ -2004,7 +2201,7 @@ pub fn run() {
                 .finish_cleanup()
                 .map_err(std::io::Error::other)?;
             let show_directory_result = data_directory.show_result;
-            let updater = updater::Updater::new(&device_store);
+            let updater = updater::Updater::new(&device_store, &app.package_info().version);
             app.manage(AppState {
                 mcp: mcp::Mcp::default(),
                 updater,
@@ -2013,6 +2210,7 @@ pub fn run() {
                 device_store: Mutex::new(device_store),
                 private_sync: private_sync.clone(),
                 material_cache: tokio::sync::Notify::new(),
+                cache_priority: Mutex::default(),
                 transfer: transfer::TransferState::default(),
                 delivery,
                 delivery_notices: delivery_notice::DeliveryNotices::default(),
@@ -2141,35 +2339,6 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if diagnostics::enabled(diagnostics::Category::Window)
-                && matches!(
-                    event,
-                    tauri::WindowEvent::Moved(_)
-                        | tauri::WindowEvent::Resized(_)
-                        | tauri::WindowEvent::ScaleFactorChanged { .. }
-                )
-            {
-                if let (Ok(position), Ok(size), Ok(scale)) = (
-                    window.outer_position(),
-                    window.outer_size(),
-                    window.scale_factor(),
-                ) {
-                    diagnostics::record(diagnostics::Event::Layout {
-                        window: match window.label() {
-                            "main" => 1,
-                            "shortcut-candidates" => 2,
-                            "search" => 3,
-                            "settings" => 4,
-                            _ => 0,
-                        },
-                        x: position.x,
-                        y: position.y,
-                        width: size.width as i32,
-                        height: size.height as i32,
-                        dpi: (scale * 96.0).round() as u32,
-                    });
-                }
-            }
             search_history_confirm::window_event(window, event);
             quick_search::window_event(window, event);
             let sessions = window.state::<window_sessions::Sessions>();
@@ -2340,12 +2509,6 @@ pub fn run() {
                 window_sessions::release_idle_window,
                 refresh_linked_files,
                 private_commands::get_window_library,
-                diagnostics::diagnostics_status,
-                diagnostics::diagnostics_start,
-                diagnostics::diagnostics_stop,
-                diagnostics::diagnostics_clear,
-                diagnostics::diagnostics_export,
-                diagnostics::diagnostics_frontend,
                 search_content,
                 save_phrase,
                 change_phrase_metadata,
@@ -2366,6 +2529,7 @@ pub fn run() {
                 resize_phrase_preview,
                 hide_phrase_preview,
                 save_category,
+                review_category_colors,
                 save_common_phrase,
                 reorder_common_phrases,
                 delete_category,
@@ -2393,12 +2557,17 @@ pub fn run() {
                 import_images,
                 import_pasted_images,
                 get_file_icon,
+                delivery_target_status,
                 get_target,
+                double_click_time,
                 set_delivery_buttons,
                 native_status,
                 deliver_content,
                 pending_delivery_notices,
+                show_common_delivery_feedback,
                 dismiss_delivery_notice,
+                preview_remaining,
+                insert_remaining,
                 cancel_delivery,
                 copy_phrase,
                 save_settings,
@@ -2427,6 +2596,7 @@ pub fn run() {
                 mcp::reset_mcp_token,
                 mcp::get_mcp_connection,
                 window_action,
+                windows_theme::apply_windows_theme,
                 report_error
             ];
             handler(invoke)
@@ -2439,9 +2609,6 @@ pub fn run() {
             std::process::exit(1);
         })
         .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                diagnostics::flush_on_exit();
-            }
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.native.remember_main_size(true);

@@ -47,6 +47,7 @@ pub struct Status {
     revision: u64,
     manual_install_available: bool,
     startup_release: bool,
+    manual_only: bool,
     check_source: String,
     check_error: String,
 }
@@ -65,7 +66,7 @@ struct Inner {
 /// 每次状态变化在同一把锁内递增序号，前端丢弃迟到的快照，避免进度倒退。
 pub struct Updater(Mutex<Inner>);
 impl Updater {
-    pub fn new(store: &Store) -> Self {
+    pub fn new(store: &Store, version: &semver::Version) -> Self {
         let loaded = private_local::meta(store, META)
             .and_then(|value| {
                 if value.is_empty() {
@@ -111,6 +112,7 @@ impl Updater {
                 revision: 0,
                 manual_install_available: false,
                 startup_release: false,
+                manual_only: !version.pre.is_empty(),
                 check_source: String::new(),
                 check_error: String::new(),
             },
@@ -294,7 +296,10 @@ pub fn check_update(app: tauri::AppHandle) -> Result<Status> {
 fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
     let state = app.state::<AppState>();
     let mut inner = state.updater.0.lock().unwrap();
-    if inner.busy() || (automatic && !inner.preferences.config.automatic) {
+    // 体验版只接受手动检查，沿用本机的正式版自动检查偏好。
+    if inner.busy()
+        || (automatic && (inner.status.manual_only || !inner.preferences.config.automatic))
+    {
         return Ok(inner.status.clone());
     }
     let previous = inner.preferences.last_check;
@@ -957,13 +962,13 @@ mod tests {
         }
         let installer = directory.join("ugreen_QuickPhrase-Setup-1.2.3-x64.exe");
         fs::write(&installer, b"installer").unwrap();
-        Updater::new(&store)
+        Updater::new(&store, &semver::Version::new(1, 0, 0))
             .0
             .lock()
             .unwrap()
             .set_cache(&store, Some(cached))
             .unwrap();
-        let reopened = Updater::new(&store);
+        let reopened = Updater::new(&store, &semver::Version::new(1, 0, 0));
         let saved = reopened
             .0
             .lock()
@@ -991,14 +996,14 @@ mod tests {
     fn preference_roundtrip_is_device_local_and_failed_package_cannot_execute() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        let updater = Updater::new(&store);
+        let updater = Updater::new(&store, &semver::Version::new(1, 0, 0));
         let mut inner = updater.0.lock().unwrap();
         inner.preferences.config.route = "direct".into();
         inner.preferences.config.automatic = false;
         inner.preferences.last_check = 123;
         inner.persist(&store).unwrap();
         drop(inner);
-        let reopened = Updater::new(&store);
+        let reopened = Updater::new(&store, &semver::Version::new(1, 0, 0));
         let loaded = reopened.0.lock().unwrap();
         assert_eq!(loaded.preferences.last_check, 123);
         assert!(!loaded.preferences.config.automatic);
@@ -1013,7 +1018,7 @@ mod tests {
             .conn
             .execute("UPDATE sync_meta SET value='broken' WHERE key=?1", [META])
             .unwrap();
-        let damaged = Updater::new(&store);
+        let damaged = Updater::new(&store, &semver::Version::new(1, 0, 0));
         assert!(!damaged.0.lock().unwrap().preferences.config.automatic);
     }
 }

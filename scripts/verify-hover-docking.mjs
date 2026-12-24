@@ -9,7 +9,7 @@ import { chromium } from 'playwright';
 // 真实 WebView 和 Win32 窗口使用隔离数据库。宿主不访问剪贴板，发送回调仅记录身份。
 const repo = process.cwd(), evidence = path.join(repo, '.build', 'hover-docking-' + Date.now());
 const dpiTest = process.argv.includes('--dpi');
-const previewOnly = process.argv.includes('--preview-only');
+const previewOnly = process.argv.includes('--preview-only') || process.argv.includes('--filter=preview');
 await fs.mkdir(evidence, { recursive: true });
 const run = promisify(execFile), results = [], snapshots = [];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -43,7 +43,7 @@ const assertDockOrder = state => {
   assert.ok(windowOf(state, mainHandle).zOrder < windowOf(state, barHandle).zOrder, '侧栏先于底栏显示');
 };
 const invoke = (cmd, args = {}, view = page) => view.evaluate(({ cmd, args }) => window.__TAURI_INTERNALS__.invoke(cmd, args), { cmd, args });
-const check = async (name, fn) => { if (previewOnly && !['首次短文预览', '快速掠过', '鼠标进入浮层', '屏幕右下边缘'].some(prefix => name.startsWith(prefix))) return; await fn(); results.push({ name, passed: true }); console.log('通过：' + name); };
+const check = async (name, fn) => { if (previewOnly && !['重新开启吸附', '首次短文预览', '快速掠过', '鼠标进入浮层', '屏幕右下边缘'].some(prefix => name.startsWith(prefix))) return; await fn(); results.push({ name, passed: true }); console.log('通过：' + name); };
 const row = id => page.locator('[data-row="' + id + '"]').first();
 async function hover(locator, view = page, handle = mainHandle) {
   const box = await locator.boundingBox(), state = windowOf(await inspect(), handle), scale = state.dpi / 96;
@@ -83,18 +83,21 @@ try {
   mainHandle = await nativeHandle('闪语'); previewHandle = await nativeHandle('话术预览 · 闪语');
   const initial = await invoke('get_library'); assert.equal(initial.dataDir, path.join(evidence, 'data'));
   // 点击分类的原生验收也需要真实分类，必须在几何专项开始前准备，避免点到新增按钮。
+  await invoke('mark_usage_guide_shown');
+  await invoke('window_action', { action: 'show' });
   const phraseRoot = initial.categories.find(category => category.kind === 'phrase' && !category.parentId)?.id
     ?? await invoke('save_category', { category: { id: '', name: '常用', kind: 'phrase', parentId: null, position: 0, background: '' } });
   await page.locator('.category-tabs button:not(.add-category)').first().waitFor();
-  const settings = { ...initial.settings, startup: false, dock: false, autoHide: false, pinned: false, dockCommon: false, dockSearch: false, customHotkeys: false, searchHotkey: '8', windowHotkey: '9', commonHotkey: '0' };
+  const settings = { ...initial.settings, windowsTheme: true, appearance: 'light', startup: false, dock: false, autoHide: false, pinned: false, dockCommon: false, dockSearch: false, customHotkeys: false, searchHotkey: '8', quickSearchHotkey: '', windowHotkey: '9', commonHotkey: '0' };
   await poll(async () => { try { await invoke('save_settings', { settings }); return true; } catch (error) { if (!String(error).includes('服务尚未启动')) throw error; return false; } }, '原生设置服务');
   await check('Alt导航松键后上下键导航搜索结果，不误唤起Windows系统菜单', async () => {
-    const nativeKey = async (key, args = []) => JSON.parse((await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(repo, 'tests/native-driver.ps1'), '-Action', 'key', '-Handle', String(mainHandle), '-Key', String(key), ...args], { windowsHide: true, encoding: 'utf8' })).stdout);
+    const nativeKey = async (key, args = [], target = mainHandle) => JSON.parse((await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(repo, 'tests/native-driver.ps1'), '-Action', 'key', '-Handle', String(target), '-Key', String(key), ...args], { windowsHide: true, encoding: 'utf8' })).stdout);
     // 沿用隔离验收绑定，避免用户安装版占用默认 Alt+Q 导致几何专项无法运行。
     await invoke('save_settings', { settings: { ...settings, dock: true, showSearch: true } });
     await focusHost(); await delay(180);
     for (const from of ['host', 'main']) {
-      await nativeKey(56, ['-Alt', '-HoldMilliseconds', '350']);
+      await nativeKey(56, ['-Alt', '-HoldMilliseconds', '350'], from === 'host' ? hostHandle : mainHandle);
+      await poll(async () => (await inspect()).foreground === mainHandle, 'Alt+8 激活主窗口');
       if (from === 'main') await control('alt-menu', { handle: mainHandle });
       for (const key of [40, 38]) {
         const native = await nativeKey(key); snapshots.push({ name: 'alt-search-' + from + '-arrow-' + key, native });
@@ -142,8 +145,8 @@ try {
         assert.ok(Math.abs(viewport.width * scale - after.clientRect.right) <= 1, '内容宽度与吸附窗口一致');
         assert.ok(Math.abs(viewport.height * scale - after.clientRect.bottom) <= 1, '内容高度与吸附窗口一致');
         await control('cancel-move', { handle: mainHandle }); await delay(80);
-        await page.getByRole('button', { name: '文件', exact: true }).click();
-        await page.getByRole('button', { name: '话术', exact: true }).click();
+        await page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true }).click();
+        await page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true }).click();
       }
     }
     await invoke('save_settings', { settings }); await delay(180);
@@ -219,7 +222,7 @@ try {
   await check('主窗口最大化限制不影响独立排序窗口的最大化和还原', async () => {
     await invoke('save_category', { category: { id: '', name: '最大化验收', kind: 'file', parentId: null, position: 1, background: '' } });
     await invoke('save_category', { category: { id: '', name: '排序验收', kind: 'file', parentId: null, position: 2, background: '' } });
-    await page.getByRole('button', { name: '文件', exact: true }).click();
+    await page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true }).click();
     await page.getByRole('button', { name: '最大化验收', exact: true }).click({ button: 'right' });
     await page.getByRole('menuitem', { name: '快速排序', exact: true }).click();
     const sort = await poll(() => context.pages().find(p => p.url().includes('#category-sort')), '独立排序窗口');
@@ -230,7 +233,7 @@ try {
     await sort.screenshot({ path: path.join(evidence, 'sort-maximized.png') });
     await maximize.click(); await poll(async () => !await invoke('plugin:window|is_maximized', {}, sort), '独立排序窗口还原');
     await sort.getByRole('button', { name: '关闭窗口', exact: true }).click();
-    await page.getByRole('button', { name: '话术', exact: true }).click();
+    await page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true }).click();
     await focusHost();
   });
   await check('吸附侧栏和底栏跟随目标层级，任务栏遮挡关系与目标一致', async () => {
@@ -247,25 +250,28 @@ try {
       assert.equal(main.frame.left, target.frame.right, '侧栏固定贴在目标外侧');
       assert.equal(bar.frame.top, target.frame.bottom, '底栏不会向内回挪');
       assertDockOrder(state);
-      assert.ok(taskbar.visible && taskbar.frame.bottom > taskbar.frame.top, '读取实际可见系统任务栏');
-      const pointY = taskbar.frame.top + 4;
-      assert.ok(pointY < main.frame.bottom && pointY < target.frame.bottom, '目标和侧栏都延伸到任务栏下面');
-      // Windows 可让普通超高目标覆盖任务栏；以目标实际遮挡结果检查侧栏和底栏，
-      // 不能假设任务栏始终覆盖目标，也不能允许面板单独改变层级。
-      const targetProbe = await control('probe', { pointX: target.frame.left + 40, pointY });
-      assert.ok([taskbar.handle, target.handle].includes(targetProbe.probedWindow), '目标探测点不能被其他窗口覆盖');
-      const targetCoversTaskbar = targetProbe.probedWindow === target.handle;
-      for (const [pointX, expected] of [[target.frame.left + 40, targetCoversTaskbar ? target.handle : taskbar.handle], [main.frame.left + 12, targetCoversTaskbar ? mainHandle : taskbar.handle]]) {
-        const probed = await control('probe', { pointX, pointY });
-        snapshots.push({ name: 'taskbar-covers-' + pointX, pointX, pointY, state: probed });
-        assert.equal(probed.probedWindow, expected, '任务栏对目标和侧栏保持相同遮挡关系');
+      if (taskbar.visible && taskbar.frame.bottom > taskbar.frame.top) {
+        const pointY = taskbar.frame.top + 4;
+        assert.ok(pointY < main.frame.bottom && pointY < target.frame.bottom, '目标和侧栏都延伸到任务栏下面');
+        // Windows 可让普通超高目标覆盖任务栏；以目标实际遮挡结果检查侧栏和底栏，
+        // 不能假设任务栏始终覆盖目标，也不能允许面板单独改变层级。
+        const targetProbe = await control('probe', { pointX: target.frame.left + 40, pointY });
+        assert.ok([taskbar.handle, target.handle].includes(targetProbe.probedWindow), '目标探测点不能被其他窗口覆盖');
+        const targetCoversTaskbar = targetProbe.probedWindow === target.handle;
+        for (const [pointX, expected] of [[target.frame.left + 40, targetCoversTaskbar ? target.handle : taskbar.handle], [main.frame.left + 12, targetCoversTaskbar ? mainHandle : taskbar.handle]]) {
+          const probed = await control('probe', { pointX, pointY });
+          snapshots.push({ name: 'taskbar-covers-' + pointX, pointX, pointY, state: probed });
+          assert.equal(probed.probedWindow, expected, '任务栏对目标和侧栏保持相同遮挡关系');
+        }
+        await control('move', { x: work.left + 600, y: work.bottom - 540 + 4, width: 640, height: 540 }); await delay(180);
+        const nearTaskbar = await inspect(), bottom = windowOf(nearTaskbar, barHandle);
+        assert.equal(bottom.frame.top, windowOf(nearTaskbar, hostHandle).frame.bottom);
+        const bottomProbe = await control('probe', { pointX: bottom.frame.left + 40, pointY });
+        assert.equal(bottomProbe.probedWindow, targetCoversTaskbar ? barHandle : taskbar.handle, '底栏与目标保持相同任务栏遮挡关系');
+        snapshots.push({ name: 'taskbar-covers-bottom-' + pinned, state: bottomProbe });
+      } else {
+        results.push({ name: '系统任务栏遮挡关系', skipped: true, reason: '当前隔离桌面没有可见任务栏' });
       }
-      await control('move', { x: work.left + 600, y: work.bottom - 540 + 4, width: 640, height: 540 }); await delay(180);
-      const nearTaskbar = await inspect(), bottom = windowOf(nearTaskbar, barHandle);
-      assert.equal(bottom.frame.top, windowOf(nearTaskbar, hostHandle).frame.bottom);
-      const bottomProbe = await control('probe', { pointX: bottom.frame.left + 40, pointY });
-      assert.equal(bottomProbe.probedWindow, targetCoversTaskbar ? barHandle : taskbar.handle, '底栏与目标保持相同任务栏遮挡关系');
-      snapshots.push({ name: 'taskbar-covers-bottom-' + pinned, state: bottomProbe });
       await invoke('save_settings', { settings: { ...settings, dock: false, pinned, dockCommon: true } }); await delay(180);
       assert.equal(windowOf(await inspect(), mainHandle).topmost, pinned, '退出吸附后恢复用户独立窗口的置顶选择');
       assert.equal((await invoke('get_library')).settings.pinned, pinned, '自动跟随不改写置顶设置');
@@ -393,32 +399,64 @@ try {
   const images = await invoke('import_images', { paths: [path.join(repo, 'public/shanyu.png')] });
   const steps = '1、创建临时管理员账户，保留现有账户和数据。\n2、打开SSH服务，记录问题发生时间。\n3、提供识别码，保持网络连接。\n4、处理完成后删除临时账户并关闭SSH。\n';
   const savePhrase = (title, segments) => invoke('save_phrase', { phrase: { id: '', rootId: phraseRoot, groupId: null, title, color: '', background: '', shortcut: '', position: 0, segments }, afterId: null });
-  const longId = await savePhrase('PRO-远程排查', [{ blocks: [{ kind: 'text', text: '您好，请按以下步骤准备远程排查：\n' }, ...images, { kind: 'text', text: steps.repeat(7) }, { kind: 'file', path: 'C:/仅作预览.txt', name: '排查说明.txt' }] }, { blocks: [{ kind: 'text', text: '第二段：问题处理完成后，请及时关闭临时访问。' }] }]);
+  const attachment = path.join(evidence, '排查说明.txt');
+  await fs.writeFile(attachment, '隔离预览测试');
+  const longId = await savePhrase('PRO-远程排查', [{ blocks: [{ kind: 'text', text: '您好，请按以下步骤准备远程排查：\n' }, ...images, { kind: 'text', text: steps.repeat(7) }, { kind: 'file', path: attachment, name: '排查说明.txt' }] }, { blocks: [{ kind: 'text', text: '第二段：问题处理完成后，请及时关闭临时访问。' }] }]);
   const shortId = await savePhrase('简短回复', [{ blocks: [{ kind: 'text', text: '您好，已收到您的反馈。\n我们会继续跟进。' }] }]);
   await row(shortId).waitFor(); await invoke('window_action', { action: 'show' });
+  // 为主窗一侧留出完整预览宽度，避免隔离宿主的输入框触发避让分支。
+  const previewWork = windowOf(await inspect(), hostHandle).work;
+  await control('move', { x: previewWork.right - 620, y: previewWork.top + 120, width: 600, height: 540 });
   await control('move', { handle: mainHandle, x: 80, y: 120, width: 330, height: 600 }); await delay(160);
   await invoke('save_settings', { settings: { ...settings, pinned: true } }); await focusHost();
+  await check('重新开启吸附时闪语保持前台，跟随已打开的聊天窗口', async () => {
+    const hostRect = windowOf(await inspect(), hostHandle).rect;
+    const original = windowOf(await inspect(), mainHandle).rect;
+    const checkFollowing = async () => {
+      const state = await inspect(), main = windowOf(state, mainHandle), target = windowOf(state, hostHandle);
+      return main.visible && main.frame.right === target.frame.left && main.frame.top === target.frame.top && main.frame.bottom === target.frame.bottom;
+    };
+    const follow = dock => invoke('save_settings', { settings: { ...settings, dock, dockSide: 'left' } });
+    await follow(true); await poll(checkFollowing, '首次吸附');
+    for (const offset of [40, 80]) {
+      await follow(false); await poll(async () => !await checkFollowing(), '取消吸附');
+      await invoke('window_action', { action: 'show' });
+      await poll(async () => (await inspect()).foreground === mainHandle, '闪语保持前台');
+      await control('move', { x: hostRect.left - offset, y: hostRect.top, width: 600, height: 540 });
+      await follow(true); await poll(checkFollowing, '直接重新吸附');
+      const state = await inspect(); assert.equal(state.foreground, mainHandle);
+      snapshots.push({ name: 'redock-' + offset, main: windowOf(state, mainHandle), target: windowOf(state, hostHandle) });
+    }
+    await invoke('save_settings', { settings: { ...settings, pinned: true } });
+    await poll(async () => !await checkFollowing(), '恢复独立窗口');
+    await control('move', { x: hostRect.left, y: hostRect.top, width: 600, height: 540 });
+    await control('move', { handle: mainHandle, x: original.left, y: original.top, width: original.right - original.left, height: original.bottom - original.top });
+    await focusHost(); await delay(160);
+  });
   await check('首次短文预览按客户区测量，正文没有空白膨胀或多余滚动条', async () => {
     await hover(row(shortId)); await poll(popupVisible, '首次短文预览');
     assert.ok(await preview.locator('.phrase-preview-body').evaluate(el => Math.abs(el.clientHeight - el.firstElementChild.scrollHeight) <= 2));
     await page.keyboard.press('Escape'); await poll(async () => !await popupVisible(), '关闭首次预览');
   });
-  await check('快速掠过不弹出；停留后在鼠标右下显示轻量图文提示且不激活窗口', async () => {
+  await check('快速掠过不弹出；停留后在指针旁显示图文提示且不激活窗口', async () => {
     await hover(row(longId)); await delay(100); await control('pointer', { x: 40, y: 40 }); await page.mouse.move(-20, -20); await delay(450); assert.equal(await popupVisible(), false);
     await focusHost(); const foreground = (await inspect()).foreground;
     await hover(row(longId)); await poll(popupVisible, '长文预览');
     await preview.getByRole('region', { name: '话术正文预览' }).waitFor(); await preview.waitForFunction(() => [...document.images].every(img => img.naturalWidth > 0));
     const state = await inspect(), popup = windowOf(state, previewHandle), main = windowOf(state, mainHandle);
     assert.equal(state.foreground, foreground); assert.equal(popup.noActivate, true);
-    const gap = Math.round(12 * popup.dpi / 96);
-    assert.equal(popup.rect.left - state.cursor.x, gap, '按实际鼠标定位，而非整行右侧');
-    assert.equal(popup.rect.top - state.cursor.y, gap);
-    assert.equal(await preview.evaluate(() => innerWidth), 300);
-    const appearance = await preview.locator('.phrase-preview-window').evaluate(el => ({ border: getComputedStyle(el).borderColor, header: getComputedStyle(el.querySelector('header')).backgroundColor, buttons: el.querySelectorAll('button').length, footers: el.querySelectorAll('footer').length }));
-    assert.equal(appearance.border, 'rgb(75, 100, 121)'); assert.ok(!['rgba(0, 0, 0, 0)', 'rgb(255, 255, 255)'].includes(appearance.header), '预览辅助区域使用主题浅底'); assert.equal(appearance.buttons, 0); assert.equal(appearance.footers, 0);
+    const scale = popup.dpi / 96;
+    assert.equal(popup.rect.left - state.cursor.x, Math.round(12 * scale));
+    const anchor = await row(longId).boundingBox();
+    const below = Math.max(state.cursor.y + Math.round(16 * scale), main.client.y + (anchor.y + anchor.height) * scale + 1);
+    assert.ok(Math.abs(popup.rect.top - below) <= 1);
+    assert.ok(await preview.evaluate(() => innerWidth > 300 && innerWidth <= 360 && document.documentElement.scrollWidth <= innerWidth));
+    const appearance = await preview.locator('.phrase-preview-window').evaluate(el => ({ border: getComputedStyle(el).borderColor, dark: document.documentElement.dataset.appearance === 'dark', header: getComputedStyle(el.querySelector('header')).backgroundColor, buttons: el.querySelectorAll('button').length, footers: el.querySelectorAll('footer').length }));
+    assert.equal(appearance.border, appearance.dark ? 'rgb(64, 64, 64)' : 'rgb(229, 229, 229)');
+    assert.equal(appearance.header, 'rgba(0, 0, 0, 0)'); assert.equal(appearance.buttons, 0); assert.equal(appearance.footers, 0);
     assert.ok(popup.rect.right <= popup.work.right && popup.rect.bottom <= popup.work.bottom);
-    assert.ok(Math.abs(popup.rect.bottom - (popup.work.bottom - Math.round(8 * popup.dpi / 96))) <= 1, '长文使用鼠标下方全部可用高度');
-    assert.equal(await preview.getByText('第 2 段', { exact: true }).count(), 1); assert.equal(await preview.getByText('排查说明.txt', { exact: true }).count(), 1);
+    assert.ok(await preview.locator('.phrase-preview-body').evaluate(el => el.scrollHeight > el.clientHeight), '长文在正文内滚动');
+    assert.equal(await preview.getByText('第 2 段', { exact: true }).count(), 1); assert.equal(await preview.getByText(/^排查说明\.txt · \d+ KB$/).count(), 1);
     await preview.screenshot({ path: path.join(evidence, 'long-preview.png') }); snapshots.push({ name: 'long-preview', main, popup, foreground: state.foreground, foregroundPid: state.foregroundPid });
   });
   await check('鼠标进入浮层可滚动查看末尾；短文自适应高度，Esc关闭且不改变选择', async () => {
@@ -429,6 +467,7 @@ try {
     await hover(row(shortId)); await poll(async () => (await preview.locator('header').textContent()).includes('简短回复') && await popupVisible(), '短文预览');
     const popup = windowOf(await inspect(), previewHandle); assert.ok(popup.rect.bottom - popup.rect.top < height);
     assert.equal(await preview.locator('.phrase-preview-body').evaluate(el => el.scrollHeight > el.clientHeight), false, '短文无需多余滚动条');
+    assert.ok(await preview.evaluate(() => innerWidth >= 160 && innerWidth < 360));
     assert.equal(await row(shortId).getAttribute('aria-selected'), 'false'); await preview.screenshot({ path: path.join(evidence, 'short-preview.png') });
     await page.keyboard.press('Escape'); await poll(async () => !await popupVisible(), 'Esc关闭');
     await hover(row(longId)); await poll(async () => (await preview.locator('header').textContent()).includes('PRO-远程排查') && await popupVisible(), '再次打开长文');
@@ -438,11 +477,12 @@ try {
   await check('屏幕右下边缘自动向左上展开，预览完整可见且长文可滚动到底', async () => {
     const original = windowOf(await inspect(), mainHandle).rect;
     const work = windowOf(await inspect(), mainHandle).work;
+    await control('move', { x: work.left + 20, y: work.top + 120, width: 600, height: 540 });
     await control('move', { handle: mainHandle, x: work.right - 330, y: work.bottom - 400, width: 330, height: 400 }); await delay(160); await focusHost();
     await hover(row(longId)); await poll(popupVisible, '边缘预览');
     const state = await inspect(), popup = windowOf(state, previewHandle), gap = Math.round(12 * popup.dpi / 96);
     assert.equal(state.cursor.x - popup.rect.right, gap);
-    assert.equal(state.cursor.y - popup.rect.bottom, gap);
+    assert.ok(popup.rect.bottom <= state.cursor.y - Math.round(16 * popup.dpi / 96));
     assert.ok(popup.rect.left >= work.left && popup.rect.right <= work.right && popup.rect.top >= work.top && popup.rect.bottom <= work.bottom, '预览外框完整保留在可用屏幕内');
     assert.equal(popup.noActivate, true); assert.equal(state.foreground, hostHandle);
     await control('pointer', { x: popup.client.x + 40, y: popup.client.y + 90 });

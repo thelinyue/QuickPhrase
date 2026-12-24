@@ -69,7 +69,7 @@ input:is([type="checkbox"], [type="radio"], [type="range"]):focus-visible { filt
 .account-notice.error { color: var(--theme-danger); background: var(--theme-danger-soft); }
 .account-notice span { flex: 1; overflow-wrap: anywhere; }
 .account-notice button { padding: 0 4px; }
-.standard-titlebar { height: var(--titlebar-height); flex-shrink: 0; display: flex; align-items: center; background: var(--blue); color: #fff; border-bottom: 1px solid var(--blue); padding: 0 6px 0 10px; font-size: var(--font-body); gap: 7px; }
+.standard-titlebar { height: var(--titlebar-height); flex-shrink: 0; display: flex; align-items: center; background: var(--theme-brand); color: #fff; border-bottom: 1px solid var(--theme-brand); padding: 0 6px 0 10px; font-size: var(--font-body); gap: 7px; }
 .app-symbol { width: 24px; height: 24px; object-fit: contain; flex-shrink: 0; display: block; }
 .category-color-picker { position: relative; width: 145px; max-width: 100%; }
 .category-color-trigger { width: 100%; padding: 0 9px; display: flex; align-items: center; justify-content: space-between; gap: 5px; }
@@ -82,12 +82,20 @@ input:is([type="checkbox"], [type="radio"], [type="range"]):focus-visible { filt
 .category-color-grid button svg { width: 16px; height: 16px; stroke-width: 2.5; }
 .category-color-grid button:focus-visible { opacity: .65; }
 .restore-category-color { margin-top: 8px; padding: 3px 0; width: 100%; }
+.phrase-background-palette { display: grid; gap: 8px; min-width: 0; }
+.phrase-background-colors { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.phrase-background-colors button { display: grid; grid-template-rows: 22px 16px; gap: 2px; height: auto; padding: 0; font-size: var(--font-small); color: var(--theme-text); }
+.phrase-background-colors button > span { height: 22px; display: grid; place-items: center; border: 1px solid var(--theme-line); border-radius: 4px; }
+.phrase-background-colors button[aria-pressed="true"] > span { border-color: currentColor; }
+.phrase-background-preview { min-width: 0; overflow: hidden; padding: 4px; background: var(--theme-panel); border-radius: 4px; }
+.phrase-background-preview strong { display: inline-block; vertical-align: top; max-width: 100%; padding: 0 5px; line-height: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 4px; }
+.phrase-background-palette > button { justify-self: start; }
 .small-dialog:has(.category-color-picker) { overflow: visible; }
 .small-dialog .cache-delete-confirm label { display: flex; flex-direction: row; align-items: center; margin: 16px 0 8px; }
-.context-menu { position: fixed; min-width: 172px; background: var(--theme-panel); border: 1px solid var(--theme-line); z-index: 60; padding: 2px 0; font-size: var(--font-small); max-height: calc(100vh - 4px); overflow-y: auto; border-radius: var(--radius-popover); box-shadow: var(--shadow-popover); }
+.context-menu { position: fixed; min-width: 172px; background: var(--theme-surface); border: 1px solid var(--theme-line); z-index: 60; padding: 2px 0; font-size: var(--font-small); max-height: calc(100vh - 4px); overflow-y: auto; border-radius: var(--radius-popover); box-shadow: var(--shadow-popover); }
 .context-menu button { display: block; width: 100%; text-align: left; border: none; background: transparent; padding: 8px 23px; height: 32px; color: var(--theme-text); white-space: nowrap; }
 .context-menu button:hover:not(:disabled) { background: var(--theme-hover); }
-.context-menu button:focus { background: var(--theme-hover); }
+.context-menu button:focus-visible { background: var(--theme-hover); }
 .context-menu button:disabled { color: var(--theme-muted); }
 .context-menu .menu-separator { height: 1px; background: var(--theme-line); margin: 3px 5px; }
 /* 一级分类菜单按参考图固定宽度与32像素行高；边缘位置在弹出前钳制，直角且可滚动。 */
@@ -98,7 +106,11 @@ input:is([type="checkbox"], [type="radio"], [type="range"]):focus-visible { filt
 .category-menu-back span { position: absolute; left: 9px; }
 .category-context-menu button.ui-button--danger:not(:disabled) { color: var(--theme-danger); }
 .category-context-menu button:disabled { color: var(--theme-muted); }
-.category-context-menu button:focus-visible { background: var(--theme-hover); }
+.category-menu-colors { border-top: 1px solid var(--theme-line); padding: 8px 8px 2px; }
+.category-menu-colors .category-color-grid { grid-template-columns: repeat(4, 26px); padding: 0 4px; gap: 4px; }
+.category-menu-colors .category-color-grid button { width: 26px; height: 24px; color: #000; border: 1px solid #0002; padding: 0; display: grid; place-items: center; }
+.category-menu-colors .category-color-grid button:focus-visible { border-color: #000; opacity: 1; }
+.category-menu-colors > button { padding: 0 4px; }
 .small-dialog { border: 1px solid var(--theme-line); padding: 18px; background: var(--theme-surface); width: min(350px, calc(100vw - 16px)); max-height: calc(100vh - 30px); color: var(--theme-text); border-radius: var(--radius-popover); box-shadow: var(--shadow-popover); }
 .small-dialog::backdrop { background: var(--modal-backdrop); }
 .small-dialog h2 { font-size: var(--font-dialog); margin: 0 0 14px; font-weight: 500; }
@@ -111,7 +123,7 @@ input:is([type="checkbox"], [type="radio"], [type="range"]):focus-visible { filt
 .small-dialog input[type="text"] { width: 100%; }
 .small-dialog select { width: 100%; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
-.review-toast { position: fixed; left: 50%; bottom: 36px; transform: translateX(-50%); background: var(--theme-accent); color: white; border: 1px solid var(--theme-line); padding: 9px 12px; z-index: 50; width: max-content; max-width: 90vw; line-height: 1.7; }
+.review-toast { position: fixed; left: 50%; bottom: 36px; transform: translateX(-50%); background: var(--theme-accent); color: var(--theme-on-accent); border: 1px solid var(--theme-line); padding: 9px 12px; z-index: 50; width: max-content; max-width: 90vw; line-height: 1.7; }
 .feedback { position: fixed; left: 50%; bottom: 38px; transform: translateX(-50%); z-index: 50; display: flex; align-items: flex-start; gap: 6px; width: max-content; max-width: min(380px, 90vw); max-height: min(40vh, 220px); overflow: hidden; padding: 7px 8px; border: 1px solid var(--theme-line); border-left: 3px solid var(--theme-accent); background: var(--theme-surface); color: var(--theme-text); box-shadow: 0 3px 14px #163c5924; line-height: 1.5; }
 .feedback-error { border-left-color: var(--theme-danger); }
 .feedback-warning { background: var(--theme-gold-soft); border-left-color: var(--theme-gold-text); }
@@ -130,8 +142,10 @@ input:is([type="checkbox"], [type="radio"], [type="range"]):focus-visible { filt
 .feedback-actions .feedback-close { width: 24px; padding: 0; color: inherit; font-size: var(--font-page); }
 .feedback-actions button:is(:hover:not(:disabled), :focus-visible) { background: var(--theme-hover); }
 .standard-titlebar .titlebar-spacer { height: 100%; }
-.dialog-window-close { position: fixed; top: 4px; right: 4px; width: 32px; height: 32px; padding: 0; border: 0; display: grid; place-items: center; background: var(--blue); color: #fff; }
-.dialog-window-close:hover { background: var(--theme-accent-hover); }
+/* 原生模态会阻断宿主标题栏。保留同位置的关闭热区，静止时直接透出遮罩下的原图标，避免重复绘制。 */
+.dialog-window-close { position: fixed; top: 4px; right: 3px; width: 32px; height: 32px; padding: 0; border: 0; display: grid; place-items: center; background: transparent; color: var(--theme-text); }
+.client-window:has(> .standard-titlebar) .dialog-window-close:not(:enabled:hover, :focus-visible) svg { visibility: hidden; }
+.dialog-window-close:is(:enabled:hover, :focus-visible) { background: var(--theme-hover); }
 .small-dialog:has(.import-preview) { width: min(550px, calc(100vw - 24px)); }
 
 /* 账号弹窗保留固定标题和按钮，只有字段正文滚动。 */
@@ -152,10 +166,9 @@ input:is([type="checkbox"], [type="radio"], [type="range"]):focus-visible { filt
 .account-panel .setting-buttons { gap: var(--space-2); }
 /* 菜单保持方向键聚焦时的浅色反馈，不叠加普通按钮的明暗效果。 */
 button[role="menuitem"]:focus { filter: none; }
-.dialog-window-close:focus-visible { background: var(--theme-accent-hover); }
 
 /* 实色标题栏中的图标随文字用白色；浮层与辅助导航共用主题浅底。 */
-.standard-titlebar button:is(:hover:not(:disabled), :focus-visible) { background: var(--theme-accent-hover); }
+.standard-titlebar button:is(:hover:not(:disabled), :focus-visible) { background: color-mix(in srgb, var(--theme-brand) 85%, white); }
 .account-dialog .member-root-choices input { width: 15px; height: 15px; padding: 0; flex: 0 0 15px; }
 .account-panel-body { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 .account-panel-body > .dialog-fields { overflow: visible; }

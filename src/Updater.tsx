@@ -9,7 +9,7 @@ import { SettingInput, useSettingsCommit, useSettingsPreparation } from './setti
 
 export interface UpdateConfig { automatic: boolean; route: 'default' | 'backup' | 'custom' | 'direct'; customProxy: string; storeUrl?: string }
 export interface UpdateStatus {
-  manualInstallAvailable?: boolean; startupRelease?: boolean; checkSource?: string; checkError?: string;
+  manualInstallAvailable?: boolean; startupRelease?: boolean; manualOnly?: boolean; checkSource?: string; checkError?: string;
   config: UpdateConfig; phase: 'idle' | 'checking' | 'available' | 'current' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error';
   release: { version: string; notes: string } | null; downloaded: number; total: number | null; message: string; lastCheck: number; revision: number;
 }
@@ -61,7 +61,7 @@ function UpdateNotes({ notes }: { notes: string }) {
 }
 
 /** 配置自动保存；手动检查先提交配置，发现新版后交给独立窗口。 */
-export function UpdateSettings({ children }: { children?: React.ReactNode }) {
+export function UpdateSettings() {
   const { status, accept, error, setError } = useUpdateStatus();
   const [draft, setDraft] = useState<UpdateConfig | null>(null);
   const candidate = useRef<UpdateConfig | null>(null), configVersion = useRef(0), failedVersion = useRef(-1);
@@ -129,10 +129,10 @@ export function UpdateSettings({ children }: { children?: React.ReactNode }) {
   const checking = phase === 'checking';
   return <><section className="setting-block update-settings" aria-label="软件更新">
     <div className="settings-section-heading">
-      <h2 className="settings-heading">软件更新</h2>
+      <h2 className="settings-heading">软件更新{status?.manualOnly ? ' · 体验版' : ''}</h2>
       <div className="setting-buttons">
         {status?.release && <Button disabled={!!draft || pending} onClick={() => void run(() => openWindow('update'))}>查看更新</Button>}
-        {status && <Button disabled={busy} onClick={() => void check()}>{checking ? '检查中…' : phase === 'error' && !status.release ? '重试检查' : '检查更新'}</Button>}
+        {status && <Button disabled={busy} onClick={() => void check()}>{checking ? '检查中…' : status.manualOnly ? '检查正式版' : phase === 'error' && !status.release ? '重试检查' : '检查更新'}</Button>}
       </div>
     </div>
     {!status && !error && <p>正在读取更新状态…</p>}
@@ -145,11 +145,10 @@ export function UpdateSettings({ children }: { children?: React.ReactNode }) {
     }}>打开更新设置</Button>}
     {error && <p role="alert" className="validation-error">{error}</p>}
   </section>
-  {children}
   {config && <section id="update-preferences" className="setting-block">
     <div className="settings-section-heading">
       <Button variant="text" aria-expanded={showConfig} aria-controls="update-config" onClick={() => setShowConfig(!showConfig)}>更新设置</Button>
-      <label><input type="checkbox" disabled={busy} checked={config.automatic} onChange={e => { void edit({ automatic: e.target.checked }); }} />启动时自动检查更新</label>
+      {status?.manualOnly ? <span>体验版仅手动检查</span> : <label><input type="checkbox" disabled={busy} checked={config.automatic} onChange={e => { void edit({ automatic: e.target.checked }); }} />启动时自动检查更新</label>}
     </div>
     <fieldset id="update-config" hidden={!showConfig} disabled={busy} className="update-config">
       <label>工具商店<SettingInput type="url" label="工具商店" value={config.storeUrl ?? ''} placeholder="http://192.168.101.104:9863" onEdit={value => { void mark({ storeUrl: value }); }} save={value => edit({ storeUrl: value })}/></label>
@@ -224,13 +223,13 @@ export function UpdateWindow() {
   </section>;
 }
 
-/** 主窗口共享版本快照。启动提示只消费一次，底栏角标提供后续查看入口。 */
+/** 主窗口共享版本快照。启动提示只消费一次，标题栏角标提供后续查看入口。 */
 export function UpdateBadge({ allowStartupPrompt = false }: { allowStartupPrompt?: boolean }) {
   const { status } = useUpdateStatus();
   const current = useCurrentVersion();
   const [error, setError] = useState('');
   const prompted = useRef(false);
-  const canPrompt = allowStartupPrompt && status?.startupRelease && ['available', 'ready'].includes(status.phase) && !!status.release;
+  const canPrompt = allowStartupPrompt && !status?.manualOnly && status?.startupRelease && ['available', 'ready'].includes(status.phase) && !!status.release;
   useEffect(() => {
     if (!canPrompt || prompted.current) return;
     const main = getCurrentWindow();
@@ -270,7 +269,8 @@ export function UpdateBadge({ allowStartupPrompt = false }: { allowStartupPrompt
       document.removeEventListener('visibilitychange', show);
     };
   }, [canPrompt]);
-  if (!status?.release) return <span className="brand-name">闪语</span>;
+  const version = current.startsWith('v') ? current : '';
+  if (!status?.release || status.manualOnly) return <span className="main-brand" data-tauri-drag-region><strong data-tauri-drag-region>闪语</strong>{version && <span className="brand-version" data-tauri-drag-region>{version}</span>}</span>;
   const hint = `当前版本 ${current}\n最新版本 v${status.release.version}\n点击查看并升级`;
-  return <span className="brand-update" role="status"><Button variant="ghost" className="brand-name brand-update-button" title={error || hint} aria-label={hint} onClick={() => { setError(''); void openWindow('update').then(() => { prompted.current = true; }).catch(e => setError(String(e))); }}>闪语<span className="brand-update-badge" aria-hidden="true">新</span></Button></span>;
+  return <span className="brand-update" role="status"><Button variant="ghost" className="main-brand brand-update-button" title={error || hint} aria-label={hint} onClick={() => { setError(''); void openWindow('update').then(() => { prompted.current = true; }).catch(e => setError(String(e))); }}><strong>闪语</strong>{version && <span className="brand-version">{version}</span>}<span className="brand-update-badge" aria-hidden="true">新</span></Button></span>;
 }

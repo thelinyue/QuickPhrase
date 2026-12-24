@@ -59,6 +59,8 @@ it('待确认批次只核对，不自动重发，核对后沿用原预览编号'
   vi.mocked(call).mockImplementation(async command => command === 'get_import_pending' ? { ...preview, state: 'pending' } : command === 'check_import_result' ? { state: 'ready', message: '尚未提交，可重试。' } : undefined);
   render(<DataTransfer mode="import" library={library} />);
   await screen.findByText('结果待确认');
+  expect(call).toHaveBeenCalledWith('get_import_pending', { target, pendingOnly: true });
+  expect(commands('discard_import')).toHaveLength(0);
   expect(commands('confirm_import')).toHaveLength(0);
   expect((screen.getByRole('button', { name: '选择文件' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: '核对结果' }));
@@ -324,7 +326,7 @@ it('企微全部不可用仍显示问题报告，禁止空批次且无保留选�
   fireEvent.submit(screen.getByRole('dialog').querySelector('form')!); expect(commands('confirm_import')).toHaveLength(0);
 });
 
-it('企微重读失败保留部分导入选择，新快照与重启恢复默认跳过', async () => {
+it('企微重读失败保留部分导入选择，新快照重置选择，重开页面清除普通预览', async () => {
   mockPartial(); const base = vi.mocked(call).getMockImplementation()!; let reads = 0;
   vi.mocked(call).mockImplementation(async (command, args) => {
     if (command === 'preview_wecom_replies') {
@@ -346,6 +348,8 @@ it('企微重读失败保留部分导入选择，新快照与重启恢复默认�
   fireEvent.click(screen.getByLabelText('保留不完整话术的可用内容')); rendered.unmount();
   vi.mocked(call).mockImplementation(async command => command === 'get_import_pending' ? partialPreview : command === 'has_wecom_reply_source' ? true : null);
   render(<DataTransfer mode="import" library={library} />);
-  fireEvent.click(await screen.findByRole('button', { name: '查看预览' })); await screen.findByRole('dialog');
-  expect(screen.getByLabelText('保留不完整话术的可用内容')).toHaveProperty('checked', false);
+  await waitFor(() => expect(call).toHaveBeenCalledWith('discard_import', { target: partialPreview.target, previewId: partialPreview.id }));
+  expect(screen.queryByRole('button', { name: '查看预览' })).toBeNull();
+  expect(screen.queryByText('已恢复上次预览')).toBeNull();
+  expect(screen.getByRole('button', { name: '预览导入' })).toHaveProperty('disabled', true);
 });

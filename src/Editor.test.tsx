@@ -13,7 +13,7 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); document.execCommand = original
 const image: Block = { kind: 'image', path: 'C:/images/示例.png', name: '示例.png' };
 const phrase = (blocks: Block[]): Phrase => ({ id: 'P', rootId: 'root', groupId: null, title: '图文', color: '', background: '', shortcut: '', position: 0, segments: [{ blocks }] });
 function editor(blocks: Block[], creating = false) {
-  const library = { categories: [{ id: 'root', name: '分类', kind: 'phrase', parentId: null, position: 0, background: '' }], phrases: [phrase(blocks)] } as Library;
+  const library = { settings: { titleColor: '' }, categories: [{ id: 'root', name: '分类', kind: 'phrase', parentId: null, position: 0, background: '' }], phrases: [phrase(blocks)] } as Library;
   render(<Editor library={library} id={creating ? '' : 'P'} afterId="" categoryId="root" groupId="" />);
   return screen.getByRole('textbox', { name: '第1段文字' });
 }
@@ -24,12 +24,59 @@ function select(input: HTMLElement, start: number, end = start) {
 const saved = () => vi.mocked(call).mock.calls.find(([cmd]) => cmd === 'save_phrase')?.[1]?.phrase as Phrase;
 const clipboardImage = () => Object.assign(new File([new Uint8Array([1, 2, 3])], '截图.png', { type: 'image/png' }), { arrayBuffer: vi.fn(async () => new Uint8Array([1, 2, 3]).buffer) });
 
+describe('标题背景色', () => {
+  const paletteLibrary = (autoPhraseBackground?: boolean) => ({
+    settings: { titleColor: '', autoPhraseBackground },
+    categories: [
+      { id: 'root', kind: 'phrase', name: '一级', parentId: null },
+      { id: 'child', kind: 'phrase', name: '二级', parentId: 'root' },
+    ],
+    phrases: [{ ...phrase([{ kind: 'text', text: '正文' }]), background: '#ce3540' }],
+    phraseColors: [{ id: 'child-title', rootId: 'root', groupId: 'child', background: '#f18138', position: 0 }],
+  }) as unknown as Library;
+  const swatch = () => document.querySelector<HTMLElement>('.editor-background-swatch')!.style.backgroundColor;
+  const titleInput = () => screen.getByLabelText('话术标题（可不填）');
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: '确定' }));
+
+  it('旧设置默认关闭，且编辑已有话术保留原背景', async () => {
+    const view = render(<Editor library={paletteLibrary()} id="" afterId="" categoryId="root" groupId="" />);
+    fireEvent.change(titleInput(), { target: { value: '新话术' } });
+    expect(swatch()).toBe('');
+    submit(); await waitFor(() => expect(saved()?.background).toBe(''));
+    view.unmount(); vi.mocked(call).mockClear();
+    render(<Editor library={paletteLibrary(true)} id="P" afterId="" categoryId="root" groupId="" />);
+    expect(swatch()).toBe('rgb(206, 53, 64)');
+    submit(); await waitFor(() => expect(saved()?.background).toBe('#ce3540'));
+  });
+
+  it('自动配色随目标分组变化，手动选无背景后保持为空', async () => {
+    render(<Editor library={paletteLibrary(true)} id="" afterId="" categoryId="root" groupId="child" />);
+    expect(swatch()).toBe('');
+    fireEvent.change(titleInput(), { target: { value: '新话术' } });
+    expect(swatch()).toBe('rgb(247, 200, 67)');
+    const group = screen.getByLabelText('请选择二级分类（可不选）');
+    fireEvent.change(group, { target: { value: '' } });
+    expect(swatch()).toBe('rgb(241, 129, 56)');
+    fireEvent.click(screen.getByText('标题背景色', { selector: 'summary' }));
+    fireEvent.click(screen.getByRole('button', { name: '无背景' }));
+    fireEvent.change(group, { target: { value: 'child' } });
+    expect(swatch()).toBe('');
+    submit(); await waitFor(() => expect(saved()?.background).toBe(''));
+  });
+
+  it.each([['已填标题', '#f7c843'], ['只写正文', '']])('开启后持久化有效标题色块：%s', async (mode, expected) => {
+    render(<Editor library={paletteLibrary(true)} id="" afterId="" categoryId="root" groupId="child" />);
+    if (mode === '已填标题') fireEvent.change(titleInput(), { target: { value: '新话术' } });
+    submit(); await waitFor(() => expect(saved()?.background).toBe(expected));
+  });
+});
+
 it.each(['个人', '共享'])('%s新增话术预选并保存传入的二级分类，切换一级分类清除它', async scope => {
   const library = { categories: [
     { id: 'root', name: '分类', kind: 'phrase', parentId: null },
     { id: 'child', name: '子分类', kind: 'phrase', parentId: 'root' },
     { id: 'other', name: '其他', kind: 'phrase', parentId: null },
-  ], phrases: [] } as unknown as Library;
+  ], settings: { titleColor: '' }, phrases: [] } as unknown as Library;
   render(<Editor library={library} id="" afterId="" categoryId="root" groupId="child" team={scope === '共享' ? { teamId: 'team', name: '小组', version: 1, lifecycleVersion: 1, editable: true } as import('./types').TeamInfo : undefined} />);
   expect((screen.getByLabelText('请选择二级分类（可不选）') as HTMLSelectElement).value).toBe('child');
   fireEvent.click(screen.getByRole('button', { name: '确定' }));
@@ -116,7 +163,7 @@ it('云文件解析完成前不能保存，完成后保留目标分类和附件�
   const previousHash = location.hash; location.hash = '#editor?tab=cloud:7:asset';
   let resolve!: (view: unknown) => void;
   vi.mocked(call).mockImplementation(async command => command === 'get_company_files' ? new Promise(done => { resolve = done; }) : command === 'save_company_private_phrase' ? Promise.reject(new Error('云文件已回收')) : undefined);
-  const library = { libraryId: 'private', categories: [{ id: 'root', name: '分类', kind: 'phrase', parentId: null }, { id: 'group', name: '分组', kind: 'phrase', parentId: 'root' }], phrases: [] } as unknown as Library;
+  const library = { libraryId: 'private', settings: { titleColor: '' }, categories: [{ id: 'root', name: '分类', kind: 'phrase', parentId: null }, { id: 'group', name: '分组', kind: 'phrase', parentId: 'root' }], phrases: [] } as unknown as Library;
   try {
     render(<Editor library={library} id="" afterId="" categoryId="root" groupId="group" />);
     expect((screen.getByRole('button', { name: '确定' }) as HTMLButtonElement).disabled).toBe(true);

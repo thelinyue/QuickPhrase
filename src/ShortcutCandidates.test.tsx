@@ -36,15 +36,15 @@ describe('原生候选快照绘制', () => {
       expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
     } finally { scroll.mockRestore(); }
   });
-  it('候选标题保留单条、全局、主题的颜色优先级', async () => {
+  it('未选中候选保留单条和全局自定义色，当前候选使用统一选中色', async () => {
     const phrases = payload.phrases.slice(0, 2).map((phrase, i) => ({ ...phrase, color: i ? '#ff5100' : '#123456' }));
     vi.mocked(call).mockImplementation(async name => name === 'get_shortcut_candidates' ? { ...payload, phrases } : null);
     const view = render(<ShortcutCandidatesWindow titleColor="#652f7b" />);
     await screen.findAllByRole('option');
     const labels = () => [...document.querySelectorAll<HTMLElement>('.candidate-label')].map(el => el.style.color);
-    expect(labels()).toEqual(['rgb(18, 52, 86)', 'rgb(101, 47, 123)']);
+    expect(labels()).toEqual(['', 'rgb(101, 47, 123)']);
     view.rerender(<ShortcutCandidatesWindow titleColor="#ff5100" />);
-    expect(labels()).toEqual(['rgb(18, 52, 86)', '']);
+    expect(labels()).toEqual(['', '']);
   });
   it('显示正文摘要、合并空白并保留完整提示，空标题和重复正文不重复显示', async () => {
     const phrases = [

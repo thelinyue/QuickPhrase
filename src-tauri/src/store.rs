@@ -6,6 +6,22 @@ use std::{
     time::Duration,
 };
 
+// 和界面的分类色板使用同一组保存值，话术标题的鲜明色板另行管理。
+const CATEGORY_BACKGROUNDS: [&str; 8] = [
+    "#dbe9f7", "#d6eee8", "#eee4f7", "#fce6d5", "#f4e1e9", "#f6edcf", "#e5eed6", "#e3e8ef",
+];
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorReview {
+    id: String,
+    name: String,
+    parent_id: Option<String>,
+    background: String,
+    source: String,
+    reset: bool,
+}
+
 pub(crate) fn db_error(e: impl std::fmt::Display) -> String {
     format!("数据库操作失败：{e}")
 }
@@ -126,6 +142,8 @@ impl Store {
         // 迁移只在持有写事务时读取和固化，避免重开账号库覆盖并发保存的设置。
         let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)
             .map_err(db_error)?;
+        Self::init_category_colors(&tx)?;
+        store.restore_old_category_defaults(&tx, &settings)?;
         let raw: Option<String> = tx
             .query_row("SELECT content FROM settings WHERE id=1", [], |r| r.get(0))
             .optional()
@@ -191,6 +209,145 @@ impl Store {
             .map_err(db_error)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(db_error)
+    }
+    // 旧库只保存最终颜色。色板中的手选色与自动色可能完全相同，首次打开仅登记待确认项。
+    // 来源只属于本库，不将备份、同步或后续手选的颜色重新推断成自动色。
+    fn init_category_colors(tx: &Transaction<'_>) -> Result<()> {
+        if tx
+            .table_exists(None, "category_color_sources")
+            .map_err(db_error)?
+        {
+            return Ok(());
+        }
+        tx.execute_batch(
+            "CREATE TABLE category_color_sources(
+            id TEXT PRIMARY KEY REFERENCES categories(id) ON DELETE CASCADE,
+            source TEXT NOT NULL CHECK(source IN ('legacy','auto')));
+            CREATE TRIGGER clear_category_color_source AFTER UPDATE OF background ON categories
+            WHEN OLD.background <> NEW.background BEGIN
+                DELETE FROM category_color_sources WHERE id=NEW.id;
+            END;",
+        )
+        .map_err(db_error)?;
+        for color in CATEGORY_BACKGROUNDS {
+            tx.execute("INSERT INTO category_color_sources SELECT id,'legacy' FROM categories WHERE background=?1 COLLATE NOCASE", [color]).map_err(db_error)?;
+        }
+        Ok(())
+    }
+    // 只在升级时识别一次。旧色留在原记录中，默认显示和撤销只在本机生效，避免推断结果同步到其他设备。
+    fn restore_old_category_defaults(
+        &self,
+        tx: &Transaction<'_>,
+        settings: &Settings,
+    ) -> Result<()> {
+        if tx
+            .table_exists(None, "category_default_overrides")
+            .map_err(db_error)?
+        {
+            return Ok(());
+        }
+        tx.execute_batch(
+            "CREATE TABLE category_default_overrides(
+            id TEXT PRIMARY KEY REFERENCES category_color_sources(id) ON DELETE CASCADE);",
+        )
+        .map_err(db_error)?;
+        let categories = self.categories()?;
+        for (kind, root_color) in [
+            ("phrase", &settings.phrase_category_color),
+            ("file", &settings.file_category_color),
+        ] {
+            let sources = self.category_color_sources(kind)?;
+            let marked =
+                crate::private_local::meta(self, &format!("categoryBackgroundsV1:{kind}"))? == "1";
+            let mut siblings = HashMap::<_, Vec<_>>::new();
+            for category in categories.iter().filter(|c| c.kind == kind) {
+                if sources
+                    .get(&category.id)
+                    .is_some_and(|source| source == "auto")
+                {
+                    tx.execute(
+                        "INSERT INTO category_default_overrides VALUES(?1)",
+                        [&category.id],
+                    )
+                    .map_err(db_error)?;
+                }
+                if marked && (category.parent_id.is_some() || root_color.is_empty()) {
+                    siblings
+                        .entry(category.parent_id.as_deref())
+                        .or_default()
+                        .push(category);
+                }
+            }
+            for group in siblings.values_mut() {
+                // V1 按同级排序，从主键派生起点，避开相邻色并优先选使用次数少的颜色。
+                // 只接纳整组可重现的旧批次，手选、冲突、缺色或顺序不吻合时保留该组。
+                group.sort_by_key(|c| (c.position, &c.id));
+                let mut usage = [0usize; CATEGORY_BACKGROUNDS.len()];
+                let mut previous = None;
+                let matches = group.iter().all(|category| {
+                    if !sources
+                        .get(&category.id)
+                        .is_some_and(|source| source == "legacy")
+                    {
+                        return false;
+                    }
+                    let start = category.id.bytes().map(usize::from).sum::<usize>() % usage.len();
+                    let color = (0..usage.len())
+                        .map(|i| (start + i) % usage.len())
+                        .min_by_key(|&i| (previous == Some(i), usage[i]))
+                        .expect("分类色板非空");
+                    previous = Some(color);
+                    usage[color] += 1;
+                    category.background == CATEGORY_BACKGROUNDS[color]
+                });
+                if matches {
+                    for category in group {
+                        tx.execute(
+                            "INSERT INTO category_default_overrides VALUES(?1)",
+                            [&category.id],
+                        )
+                        .map_err(db_error)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn category_color_sources(&self, kind: &str) -> Result<HashMap<String, String>> {
+        let mut stmt = self.conn.prepare("SELECT c.id,CASE WHEN d.id IS NULL THEN s.source ELSE 'default' END
+            FROM categories c JOIN category_color_sources s USING(id) LEFT JOIN category_default_overrides d USING(id)
+            WHERE c.kind=?1 AND NOT EXISTS(SELECT 1 FROM sync_records WHERE kind='category' AND id=c.id AND conflict=1)").map_err(db_error)?;
+        let rows = stmt
+            .query_map([kind], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(db_error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+    }
+    pub fn review_category_colors(&self, kind: &str, items: &[ColorReview]) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        writable_ids(items.iter().map(|item| item.id.as_str()))?;
+        let mut sources = self.category_color_sources(kind)?;
+        for item in items {
+            // 表单打开期间可能有其他窗口改色、重命名或发生同步冲突，整批核对并原子提交。
+            let valid = sources.remove(&item.id).as_deref() == Some(&item.source) && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM categories WHERE id=?1 AND background=?2 AND name=?3 AND parent_id IS ?4)",
+                params![item.id,item.background,item.name,item.parent_id], |row| row.get::<_,bool>(0)
+            ).map_err(db_error)?;
+            if !valid {
+                return Err("分类或配色已变化，请重新打开配色列表。".into());
+            }
+            if item.reset {
+                tx.execute(
+                    "UPDATE categories SET background='' WHERE id=?1",
+                    [&item.id],
+                )
+                .map_err(db_error)?;
+            } else {
+                tx.execute("DELETE FROM category_color_sources WHERE id=?1", [&item.id])
+                    .map_err(db_error)?;
+            }
+        }
+        tx.commit().map_err(db_error)
     }
     pub fn settings(&self) -> Result<Settings> {
         let text: Option<String> = self
@@ -501,7 +658,7 @@ impl Store {
     ) -> Result<Vec<SearchHit>> {
         let mut found = Vec::new();
         for p in self.phrases()? {
-            let mut content = format!("{} {}", p.title, p.text());
+            let mut content = format!("{} {} {}", p.title, p.text(), p.shortcut);
             for s in &p.segments {
                 for b in &s.blocks {
                     if let Block::File { name, .. } = b {
@@ -619,6 +776,38 @@ impl Store {
             }
         }
         Ok(())
+    }
+    pub fn save_category_with_color(
+        &self,
+        c: Category,
+        color_source: Option<&str>,
+    ) -> Result<String> {
+        let Some(source) = color_source else {
+            return self.save_category(c);
+        };
+        let automatic = source == "auto"
+            && c.id.is_empty()
+            && c.parent_id.is_some()
+            && CATEGORY_BACKGROUNDS.contains(&c.background.as_str());
+        if !automatic && source != "manual" {
+            return Err("分类配色方式无效。".into());
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let id = self.save_category(c)?;
+        if automatic {
+            tx.execute(
+                "INSERT INTO category_color_sources VALUES(?1,'auto')",
+                [&id],
+            )
+            .map_err(db_error)?;
+        } else {
+            // 再次手选同一色值也代表明确保留。
+            tx.execute("DELETE FROM category_color_sources WHERE id=?1", [&id])
+                .map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)?;
+        Ok(id)
     }
     pub fn save_category(&self, mut c: Category) -> Result<String> {
         writable_ids([c.id.as_str(), c.parent_id.as_deref().unwrap_or("")])?;
@@ -1733,6 +1922,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let library = store.library().unwrap();
+        assert!(library.settings.windows_theme);
+        assert_eq!(library.settings.appearance, Appearance::System);
         assert!(library.categories.is_empty());
         assert!(library.phrases.is_empty());
         assert!(library.files.is_empty());
@@ -2367,6 +2558,8 @@ mod tests {
             "freeResize",
             "rememberDock",
             "theme",
+            "windowsTheme",
+            "appearance",
             "titleColor",
             "phraseCategoryColor",
             "fileCategoryColor",
@@ -2396,6 +2589,8 @@ mod tests {
             .is_none());
         assert!(library.settings.free_resize && library.settings.remember_dock);
         assert_eq!(library.settings.theme, "default");
+        assert!(!library.settings.windows_theme);
+        assert_eq!(library.settings.appearance, Appearance::Light);
         assert_eq!(library.settings.common_height, 144);
         assert_eq!(library.settings.dock_common_rows, 0);
         assert!(!library.settings.sequence_hotkeys && !library.settings.sequence_direct_send);
@@ -2750,6 +2945,151 @@ mod tests {
                 background: String::new(),
             })
             .unwrap()
+    }
+    #[test]
+    fn old_colors_follow_defaults_once_without_changing_original_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        // 模拟 V1 旧库，a、i 的起点同为 1，后一项按相邻色规则选 2。
+        store.conn.execute_batch("DROP TABLE category_default_overrides;
+            DROP TRIGGER clear_category_color_source;
+            DROP TABLE category_color_sources;
+            INSERT INTO categories VALUES('a','一级','phrase',NULL,1,'#d6eee8'),('i','一级二','phrase',NULL,2,'#eee4f7'),
+            ('c','分组','phrase','a',3,'#dbe9f7'),('h','文件','file',NULL,1,'#dbe9f7');
+            INSERT INTO sync_meta VALUES('categoryBackgroundsV1:phrase','1'),('categoryBackgroundsV1:file','1');").unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        let sources = store.category_color_sources("phrase").unwrap();
+        assert_eq!(sources["a"], "default");
+        assert_eq!(sources["i"], "default");
+        assert_eq!(sources["c"], "legacy");
+        assert_eq!(
+            store.category_color_sources("file").unwrap()["h"],
+            "default"
+        );
+        let mut category = store.categories().unwrap().remove(0);
+        assert_eq!(category.background, "#d6eee8");
+        category.name = "改名".into();
+        store.save_category(category.clone()).unwrap();
+        assert_eq!(
+            store.category_color_sources("phrase").unwrap()["a"],
+            "default"
+        );
+        store
+            .save_category_with_color(category.clone(), Some("manual"))
+            .unwrap();
+        category.id.clear();
+        category.parent_id = Some("a".into());
+        let added = store
+            .save_category_with_color(category, Some("auto"))
+            .unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        let sources = store.category_color_sources("phrase").unwrap();
+        assert!(!sources.contains_key("a"));
+        assert_eq!(sources[&added], "auto");
+        store
+            .conn
+            .execute_batch("DROP TABLE category_default_overrides;")
+            .unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        let sources = store.category_color_sources("phrase").unwrap();
+        assert_eq!(sources[&added], "default");
+        assert_eq!(sources["i"], "legacy");
+    }
+    #[test]
+    fn review_legacy_colors_once_and_protect_manual_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = test_store(dir.path()).unwrap();
+        let root = category(&store, "分类", None);
+        let group = category(&store, "分组", Some(&root));
+        store
+            .conn
+            .execute_batch(
+                "DROP TABLE category_default_overrides; DROP TRIGGER clear_category_color_source; DROP TABLE category_color_sources;",
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE categories SET background=?1 WHERE id IN (?2,?3)",
+                params![CATEGORY_BACKGROUNDS[0], root, group],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE categories SET background='#123456' WHERE id='local-files'",
+                [],
+            )
+            .unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.category_color_sources("phrase").unwrap().len(), 2);
+        assert!(store.category_color_sources("file").unwrap().is_empty());
+        let review = |id: &str| ColorReview {
+            id: id.into(),
+            name: "分类".into(),
+            parent_id: None,
+            background: CATEGORY_BACKGROUNDS[0].into(),
+            source: "legacy".into(),
+            reset: true,
+        };
+        let mut item = store
+            .categories()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == group)
+            .unwrap();
+        item.name = "新分组".into();
+        store.save_category(item.clone()).unwrap();
+        assert_eq!(store.category_color_sources("phrase").unwrap().len(), 2);
+        store
+            .save_category_with_color(item.clone(), Some("manual"))
+            .unwrap();
+        assert!(store
+            .review_category_colors("phrase", &[review(&root), review(&group)])
+            .is_err());
+        assert_eq!(store.category_color_sources("phrase").unwrap().len(), 1);
+        store
+            .review_category_colors("phrase", &[review(&root)])
+            .unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.category_color_sources("phrase").unwrap().is_empty());
+        let colors: HashMap<_, _> = store
+            .categories()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.id, c.background))
+            .collect();
+        assert_eq!(colors[&root], "");
+        assert_eq!(colors[&group], CATEGORY_BACKGROUNDS[0]);
+        assert_eq!(colors["local-files"], "#123456");
+        item.id.clear();
+        let id = store.save_category_with_color(item, Some("auto")).unwrap();
+        assert_eq!(store.category_color_sources("phrase").unwrap()[&id], "auto");
+        store
+            .conn
+            .execute(
+                "INSERT INTO sync_records VALUES('category',?1,1,NULL,1)",
+                [&id],
+            )
+            .unwrap();
+        assert!(store.category_color_sources("phrase").unwrap().is_empty());
+        store
+            .conn
+            .execute(
+                "UPDATE categories SET background='#123456' WHERE id=?1",
+                [&id],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute("DELETE FROM sync_records WHERE id=?1", [&id])
+            .unwrap();
+        assert!(store.category_color_sources("phrase").unwrap().is_empty());
     }
     #[test]
     fn duplicate_category_names_keep_independent_ids_and_contents() {
@@ -3281,7 +3621,7 @@ mod tests {
         let before = serde_json::to_value(store.phrase(&id).unwrap()).unwrap();
         store
             .conn
-            .execute_batch("ALTER TABLE categories DROP COLUMN background; CREATE UNIQUE INDEX category_names ON categories(kind,coalesce(parent_id,''),name COLLATE NOCASE);")
+            .execute_batch("DROP TABLE category_default_overrides; DROP TRIGGER clear_category_color_source; DROP TABLE category_color_sources; ALTER TABLE categories DROP COLUMN background; CREATE UNIQUE INDEX category_names ON categories(kind,coalesce(parent_id,''),name COLLATE NOCASE);")
             .unwrap();
         drop(store);
         let upgraded = Store::open(dir.path()).unwrap();

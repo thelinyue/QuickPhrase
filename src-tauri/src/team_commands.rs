@@ -387,8 +387,13 @@ pub fn search_scoped_content(
         for hit in found {
             let id = hit.id;
             let revision = revisions.get(&format!("phrase:{id}")).copied().unwrap_or(0);
+            let (rank, snippet, matched) = hit
+                .phrase
+                .as_ref()
+                .map(|p| query.presentation(p))
+                .unwrap_or_default();
             if references {
-                hits.push(serde_json::json!([id, revision]));
+                hits.push(serde_json::json!([id, revision, snippet, rank, matched]));
                 continue;
             }
             let mut phrase = serde_json::to_value(hit.phrase).map_err(|e| e.to_string())?;
@@ -396,7 +401,7 @@ pub fn search_scoped_content(
                 "source": "private", "libraryId": library_id, "id": id, "revision": revision
             });
             let mut result = serde_json::json!({
-                "id": id, "kind": hit.kind, "file": null, "sourceLabel": "个人话术",
+                "rank": rank, "snippet": snippet, "matched": matched, "id": id, "kind": hit.kind, "file": null, "sourceLabel": "个人话术",
                 "privateKey": format!("private:{library_id}:phrase:{id}:{revision}")
             });
             result["phrase"] = phrase;
@@ -422,6 +427,12 @@ pub fn search_scoped_content(
     if state.teams.status().session_epoch != epoch {
         return Err("账号已变化，旧搜索结果已丢弃。".into());
     }
+    hits.sort_by_key(|hit| {
+        hit.get("rank")
+            .or_else(|| hit.get(3))
+            .and_then(|n| n.as_u64())
+            .unwrap_or(7)
+    });
     Ok(hits)
 }
 

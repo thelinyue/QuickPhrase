@@ -465,10 +465,6 @@ mod window {
         pub fn cancel_candidates(&self) {
             self.invalidate_trigger_input();
             if self.candidates.lock().unwrap().cancel() {
-                crate::diagnostics::record(crate::diagnostics::Event::Candidate {
-                    action: 2,
-                    count: 0,
-                });
                 self.publish_candidates();
             }
         }
@@ -491,10 +487,6 @@ mod window {
                     self.busy.load(Ordering::Acquire)
                 );
                 state.cancel();
-                crate::diagnostics::record(crate::diagnostics::Event::Candidate {
-                    action: 2,
-                    count: 0,
-                });
                 drop(state);
                 self.publish_candidates();
                 return;
@@ -505,10 +497,6 @@ mod window {
                     unsafe { layout_limits(hwnd(payload.target.hwnd), hwnd(*window)) }
                 {
                     if payload.layout_key != key {
-                        crate::diagnostics::record(crate::diagnostics::Event::Candidate {
-                            action: 3,
-                            count: payload.phrases.len(),
-                        });
                         payload.layout_key = key;
                         payload.max_width = width;
                         payload.max_height = height;
@@ -630,9 +618,7 @@ mod window {
                 selected_index: 0,
                 target,
             };
-            let count = payload.phrases.len();
             self.candidates.lock().unwrap().open(payload, context);
-            crate::diagnostics::record(crate::diagnostics::Event::Candidate { action: 1, count });
             self.publish_candidates();
         }
         pub fn resize_candidates(
@@ -731,14 +717,6 @@ mod window {
             SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         )
         .map_err(|e| format!("无法显示快捷键候选：{e}"))?;
-        crate::diagnostics::record(crate::diagnostics::Event::Layout {
-            window: 2,
-            x: rect.left,
-            y: rect.top,
-            width: rect.right - rect.left,
-            height: rect.bottom - rect.top,
-            dpi: (scale * 96.0).round() as u32,
-        });
         Ok(())
     }
     #[cfg(test)]

@@ -51,7 +51,11 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
   const currentStamp = useRef(stamp); currentStamp.current = stamp;
   const valid = !!session && session.libraryId === library.libraryId;
   const expanded = !!query.trim();
-  const expandedRef = useRef(expanded); expandedRef.current = expanded;
+  const pending = !valid || composing || snapshot?.stamp !== stamp;
+  const visible = valid && snapshot?.query === query && snapshot.scope === scope;
+  const hits = visible ? snapshot.hits : [];
+  const waiting = expanded && pending && failedStamp !== stamp;
+  const waitingRef = useRef(waiting); waitingRef.current = waiting;
   const measureWindow = useRef<() => void>(() => {});
   const history = useSearchHistory(valid ? session.libraryId : undefined, setMessage);
   const showHistory = !expanded && valid && history.items.length > 0;
@@ -62,14 +66,15 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
   useLayoutEffect(() => {
     if (!valid || !root.current) return;
     const header = root.current.querySelector('header')!, footer = root.current.querySelector('footer')!, historyRow = root.current.querySelector('.quick-search-history')!, notice = root.current.querySelector('.quick-search-notice')!;
+    const results = root.current.querySelector('.quick-search-content')!;
+    const parts = [header, historyRow, results, footer, notice];
     let disposed = false, frame = 0, shown = root.current.getBoundingClientRect().height || 48, target = shown, from = shown, started = 0, inFlight = false;
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    // 只在空态和搜索态之间变高；不能用异步结果的自然高度驱动窗口，否则每次改词都会先缩后涨。
-    // 展开后由原生按输入位置上方的可用空间钳制，结果独立滚动；只保留一个尺寸请求。
+    // 测量内层自然高度，避免把动画中的滚动视口当作内容高度，原生层再按输入区上方的空间限高。
     const step = (now: number) => {
       frame = 0;
       if (disposed || inFlight) return;
-      const progress = reduced?.matches ? 1 : Math.min(1, (now - started) / 120);
+      const progress = reduced?.matches ? 1 : Math.min(1, (now - started) / 100);
       const height = Math.round(from + (target - from) * (1 - (1 - progress) ** 3));
       if (height === shown) { if (progress < 1) frame = requestAnimationFrame(step); return; }
       inFlight = true; shown = height;
@@ -79,25 +84,25 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
     };
     const measure = () => {
       if (disposed) return;
-      const height = expandedRef.current ? 420 : Math.min(420, Math.max(48, Math.ceil(header.getBoundingClientRect().height + historyRow.getBoundingClientRect().height + notice.getBoundingClientRect().height + 2)));
+      // 改词等待时维持已有高度，首次输入只展开一行等待提示。
+      if (waitingRef.current && target > 48) return;
+      const natural = parts.reduce((sum, part) => sum + part.getBoundingClientRect().height, 2);
+      const height = Math.min(420, Math.max(48, Math.ceil(natural)));
       if (height === target) return;
       from = root.current?.getBoundingClientRect().height || shown; target = height; started = performance.now();
       cancelAnimationFrame(frame); frame = requestAnimationFrame(step);
     };
     const observer = new ResizeObserver(measure);
     measureWindow.current = measure;
-    [header, footer, historyRow, notice].forEach(element => observer.observe(element));
+    parts.forEach(element => observer.observe(element));
     reduced?.addEventListener('change', measure);
     void document.fonts?.ready.then(() => { if (!disposed) measure(); }); measure();
     return () => { disposed = true; measureWindow.current = () => {}; cancelAnimationFrame(frame); observer.disconnect(); reduced?.removeEventListener('change', measure); };
   }, [valid, sessionId]);
-  useLayoutEffect(() => { measureWindow.current(); }, [expanded]);
+  useLayoutEffect(() => { measureWindow.current(); }, [expanded, waiting, hits.length, showHistory, message]);
   // 改词、撤权和会话结束都撤销旧正文预览及尚未到期的悬停请求。
   useEffect(() => { dismissPhrasePreview(); return dismissPhrasePreview; }, [stamp, valid]);
   useLayoutEffect(() => { if (valid) input.current?.focus(); }, [valid]);
-  const pending = !valid || composing || snapshot?.stamp !== stamp;
-  const visible = valid && snapshot?.query === query && snapshot.scope === scope;
-  const hits = visible ? snapshot.hits : [];
   const selected = useRef<SearchHit | undefined>(undefined); selected.current = hits[index];
   const previousQuery = useRef('');
   const close = async (removeTrigger = false) => { dismissPhrasePreview(); try { await call('close_quick_search', { sessionId, ...(removeTrigger ? { removeTrigger: true } : {}) }); } catch (e) { setMessage(String(e)); } };
@@ -164,8 +169,11 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
     if ((event.target as HTMLElement).closest('button,[role="option"]')) return;
     if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); if (!event.repeat && !pending && failedStamp !== stamp && hits[index] && enterSubmit()) void send(hits[index], 13); }
   }
+  let emptyText = '没有匹配的话术';
+  if (failedStamp === stamp) emptyText = message ? '' : '搜索失败，请修改关键词重试';
+  else if (!visible && pending) emptyText = '正在搜索…';
   return <section ref={root} className={`quick-search-window${expanded ? ' is-expanded' : ''}`} onKeyDownCapture={keyDown}>
-    <header className="quick-search-bar"><Icon name="search" /><input ref={input} aria-label="搜索话术" aria-controls={showHistory ? 'quick-search-history' : undefined} aria-activedescendant={showHistory && historyIndex >= 0 ? `quick-history-${historyIndex}` : undefined} placeholder={showHistory ? '搜索话术，↓ 选历史' : '输入关键词或拼音'} value={query} disabled={!valid || busy} onChange={e => { setQuery(e.target.value); setIndex(0); setHistoryIndex(-1); setMessage(''); }}
+    <header className="quick-search-bar"><input ref={input} aria-label="搜索话术" aria-controls={showHistory ? 'quick-search-history' : undefined} aria-activedescendant={showHistory && historyIndex >= 0 ? `quick-history-${historyIndex}` : undefined} placeholder={showHistory ? '搜索话术，↓ 选历史' : '输入关键词或拼音'} value={query} disabled={!valid || busy} onChange={e => { setQuery(e.target.value); setIndex(0); setHistoryIndex(-1); setMessage(''); }}
       onCompositionStart={() => { composingRef.current = true; setComposing(true); }} onCompositionEnd={e => { composingRef.current = false; setComposing(false); setQuery(e.currentTarget.value); }} />
       <IconButton aria-label="关闭搜索" title="关闭（Esc）" onClick={() => void close()}><Icon name="close" /></IconButton></header>
     <div id="quick-search-history" hidden={!showHistory} className="quick-search-history" role="listbox" aria-label="历史搜索" title="↑↓←→ 选择历史词，Enter 搜索">
@@ -173,9 +181,10 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
     </div>
     <div hidden={!expanded} className="quick-search-results" role="listbox" aria-label="搜索结果" aria-busy={!!query.trim() && pending} data-quick-search-results>
       <div className="quick-search-content">
-      {!expanded ? null : hits.length ? <SearchResults selectedIndex={index} results={hits} renderRow={(hit, row) => <PhraseRow key={searchHitKey(hit)} phrase={hit.phrase || undefined} index={row} selected={row === index} busy={busy || pending || failedStamp === stamp} settings={library.settings} query={query} searchSendOnly onSelect={() => setIndex(row)} onDeliver={(_, triggerKey) => void send(hit, triggerKey)} onContext={event => event.preventDefault()} />} /> : failedStamp === stamp ? <p className="quick-search-empty">搜索失败，请修改关键词重试</p> : !visible && pending ? <p className="quick-search-empty">正在搜索…</p> : <p className="quick-search-empty">没有匹配的话术</p>}
+        {expanded && hits.length > 0 && <SearchResults selectedIndex={index} results={hits} renderRow={(hit, row) => <PhraseRow previewSource={hit.previewSource} source={hit.sourceLabel} snippet={hit.snippet} key={searchHitKey(hit)} phrase={hit.phrase || undefined} index={row} selected={row === index} busy={busy || pending || failedStamp === stamp} settings={library.settings} query={[query, hit.matched].filter(Boolean).join(' ')} searchSendOnly onSelect={() => setIndex(row)} onDeliver={(_, triggerKey) => void send(hit, triggerKey)} onContext={event => event.preventDefault()} />} />}
+        {expanded && !hits.length && emptyText && <p className="quick-search-empty">{emptyText}</p>}
       </div></div>
-    <footer hidden={!expanded} className="quick-search-footer"><span>{busy ? '正在提交 · Esc 停止' : '↑↓ 选择 · Enter 发送'}</span></footer>
+    <footer hidden={!busy && (!expanded || !hits.length || pending)} className="quick-search-footer"><span>{busy ? '正在提交 · Esc 停止' : '↑↓ 选择 · Enter 发送'}</span></footer>
     <div className="quick-search-notice"><Feedback message={message} clear={() => setMessage('')} /></div>
   </section>;
 }

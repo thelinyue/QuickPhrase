@@ -6,15 +6,19 @@
 .editor-categories { display: grid; grid-template-columns: 1fr 1fr; gap: 17px; margin-bottom: 17px; }
 .editor-categories label { display: flex; flex-direction: column; gap: var(--space-1); }
 .title-field { margin-bottom: 5px; }
-.title-and-colors { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
-#phrase-title { min-width: 0; width: 274px; }
-.color-palette { display: flex; gap: 3px; }
+.title-and-colors { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.editor-title-background { position: relative; flex: none; }
+.editor-title-background > summary { height: 30px; padding: 0 6px; }
+.editor-background-swatch { width: 16px; height: 16px; border: 1px solid var(--theme-control-line); border-radius: 3px; background: var(--theme-surface); }
+.editor-title-background .phrase-background-palette { position: absolute; z-index: 4; top: calc(100% + 4px); right: 0; width: 272px; padding: 8px; background: var(--theme-surface); border: 1px solid var(--theme-line); border-radius: var(--theme-radius); box-shadow: var(--shadow-popover); }
+#phrase-title { min-width: 0; flex: 1; }
+.color-palette { display: flex; gap: 3px; margin-bottom: 10px; }
 .color-palette button { border: 1px solid transparent; width: 22px; height: 24px; padding: 0; display: grid; place-items: center; }
 .color-palette button[aria-pressed="true"] { border-color: var(--theme-line); box-shadow: inset 0 0 0 1px white; }
 /* 固定尺寸的矢量勾避免字体基线偏移，色块仍保持原有大小与间距。 */
 .color-palette button svg { width: 18px; height: 18px; stroke-width: 2.5; }
 .editor-toolbar { display: flex; height: 28px; align-items: center; gap: 9px; margin-bottom: 2px; }
-.editor-tool-button { padding: 0; display: flex; align-items: center; gap: var(--space-1); text-decoration: underline; text-underline-offset: 3px; height: 25px; }
+.editor-tool-button { padding: 0; display: flex; align-items: center; gap: var(--space-1); height: 25px; }
 .editor-toolbar svg { width: 20px; height: 20px; color: var(--theme-muted); }
 .segment-editor { border: 1px solid var(--theme-control-line); border-radius: var(--theme-radius); background: var(--theme-surface); flex: 1; min-height: 112px; overflow: auto; }
 .segment { padding: 8px; min-height: 100%; display: flex; flex-direction: column; position: relative; }
@@ -53,14 +57,14 @@
 .shortcut-examples figcaption { color: var(--theme-title); margin-bottom: 7px; }
 .shortcut-sequence { display: flex; align-items: start; justify-content: center; gap: var(--space-2); }
 .shortcut-sequence > div { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); min-width: 0; }
-.shortcut-sequence kbd { min-width: 34px; height: 28px; line-height: 27px; padding: 0 8px; border: 1px solid var(--blue); box-shadow: 0 2px 0 var(--blue-light); background: var(--theme-panel); color: var(--theme-text); font: inherit; text-align: center; }
+.shortcut-sequence kbd { min-width: 34px; height: 28px; line-height: 27px; padding: 0 8px; border: 1px solid var(--blue); background: var(--theme-panel); color: var(--theme-text); font: inherit; text-align: center; }
 .shortcut-sequence > span { color: var(--blue); line-height: 28px; }
 .shortcut-sequence small { font-size: var(--font-caption); text-align: center; }
 .shortcut-timing { color: var(--theme-title); }
 @media (max-width: 420px) { .shortcut-fields { gap: 10px; } .shortcut-body { padding: 20px 10px 12px; } .shortcut-footer { flex-wrap: wrap; gap: 10px; } .shortcut-help-toggle { flex-basis: 100%; text-align: left; } .shortcut-footer .ui-button--secondary { margin-left: auto; } }
 /* 纯黑色块无法靠降低亮度显示焦点，用透明度兼顾黑白色块的键盘反馈。 */
 .color-palette button:focus-visible { opacity: .65; }
-@media (max-width: 520px) { .title-and-colors { flex-wrap: wrap; gap: var(--space-2); margin-bottom: 8px; } #phrase-title { width: 100%; } .editor-footer { flex-wrap: wrap; gap: var(--space-2); padding-top: 10px; } .editor-toolbar { gap: 7px; } }
+@media (max-width: 520px) { .editor-footer { flex-wrap: wrap; gap: var(--space-2); padding-top: 10px; } .editor-toolbar { gap: 7px; } }
 .editor-file-tool { position: relative; display: inline-flex; }
 .editor-file-tool .editor-file-menu { position: absolute; top: 100%; right: 0; z-index: 20; min-width: 120px; }
 .editor-file-menu button { display: block; width: 100%; text-align: left; }

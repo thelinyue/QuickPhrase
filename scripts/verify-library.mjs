@@ -1,4 +1,4 @@
-﻿import { sessionClosed, waitForSessionClose } from './window-session.mjs';
+import { sessionClosed, waitForSessionClose } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -92,20 +92,20 @@ try {
   await check('设置局部保存不重读整库，保留数值草稿、焦点、滚动和当前页签', async () => {
     await click(page.getByRole('button',{name:'设置',exact:true}));
     const settings=await view('settings','.settings-window');
-    await click(settings.getByRole('button',{name:'常用设置',exact:true}));
-    const input=settings.getByRole('spinbutton',{name:'自定义分段间隔'});
-    await input.fill('875');
-    const before=await settings.evaluate(()=>{window.__settingsDraft=document.querySelector('[aria-label="自定义分段间隔"]');document.querySelector('.settings-content').scrollTop=150;return document.querySelector('.settings-content').scrollTop;});
+    await click(settings.getByRole('button',{name:'界面设置',exact:true}));
+    const input=settings.getByRole('spinbutton',{name:'一级分类区域高度'});
+    await input.fill('115');
+    const before=await settings.evaluate(()=>{window.__settingsDraft=document.querySelector('[aria-label="一级分类区域高度"]');document.querySelector('.settings-content').scrollTop=150;return document.querySelector('.settings-content').scrollTop;});
     const requestCount=(await requests(settings)).filter(r=>r.cmd==='get_library').length;
-    await click(settings.getByRole('radio',{name:'精确匹配',exact:true}));
-    await settings.waitForFunction(()=>!document.querySelector('[data-setting="searchMode"]')?.disabled);
+    await click(settings.getByRole('checkbox',{name:'显示话术序号',exact:true}));
+    await settings.waitForFunction(()=>!document.querySelector('[data-setting="showNumbers"]')?.disabled);
     assert.equal((await requests(settings)).filter(r=>r.cmd==='get_library').length,requestCount);
-    assert.equal(await input.inputValue(),'875');
+    assert.equal(await input.inputValue(),'115');
     assert.equal(await input.evaluate(el=>el===window.__settingsDraft),true);
     assert.equal(await settings.locator('.settings-content').evaluate(el=>el.scrollTop),before);
-    assert.equal(await settings.locator('.settings-sidebar button.active').textContent(),'常用设置');
+    assert.equal(await settings.locator('.settings-sidebar button.active').textContent(),'界面设置');
     assert.equal(await input.evaluate(el=>el===document.activeElement),true);
-    await invoke('patch_settings',{libraryId:initial.libraryId,patch:{searchMode:initial.settings.searchMode}},settings);
+    await invoke('patch_settings',{libraryId:initial.libraryId,patch:{showNumbers:initial.settings.showNumbers}},settings);
     await invoke('plugin:window|close',{},settings).catch(e=>{if(!/closed|disposed|destroyed/.test(String(e)))throw e;});
   });
   await check('MCP 真实协议发现、授权、事务版本、素材副本、撤权和令牌失效', async () => {
@@ -241,7 +241,7 @@ try {
   });
   await check('图文话术图标随保存内容变化；重开能编辑行内图片，搜索复用图片图标', async () => {
     await page.locator('[data-row="' + imageId + '"] .row-icon[title="含图片话术"]').waitFor();
-    assert.equal(await row(textId).locator('.row-icon').getAttribute('title'), '文字话术');
+    assert.equal(await row(textId).locator('.row-icon').count(), 0);
     await page.screenshot({ path: path.join(evidence, 'phrase-image-icons.png') });
     await right(row(imageId)); await menu('编辑'); const editor = await view('editor', '.editor-window');
     await editor.waitForFunction(() => document.querySelector('.inline-image img')?.naturalWidth > 0);
@@ -321,7 +321,7 @@ try {
     await searchRecycle(recycle, '分页10'); if (!(await recycleIds(recycle)).length) await searchRecycle(recycle, '分页9');
     await click(recycle.getByRole('button', { name: '清空当前回收站', exact: true })); assert.ok((await recycle.locator('dialog').textContent()).includes('搜索结果之外')); await form(recycle); assert.equal((await invoke('get_recycle_bin')).length, 0);
   });
-  await click(page.getByRole('button', { name: '文件', exact: true })); await invoke('add_files', { categoryId: fileRoot, paths: sourceFiles });
+  await click(page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true })); await invoke('add_files', { categoryId: fileRoot, paths: sourceFiles });
   const targetCategory = await category('目标文件', 'file'); let files = (await invoke('get_library')).files; const fileIds = files.map(f => f.id);
   await check('本地文件和分类菜单完整，显示名修改保留源文件', async () => {
     await right(page.locator('.category-tabs button').first());
@@ -355,7 +355,9 @@ try {
   await check('文件分类新增、重命名和删除取消／确认均生效，删除只移除关联', async () => {
     await right(page.locator('.category-tabs button').first()); await menu('新增分类'); await page.locator('dialog input[name="name"]').fill('临时文件分类'); await form(page);
     const temp = (await invoke('get_library')).categories.find(c => c.kind === 'file' && c.name === '临时文件分类'); assert.ok(temp);
-    await right(page.getByRole('button', { name: '临时文件分类', exact: true })); await menu('重命名'); await page.locator('dialog input[name="name"]').fill('临时重命名'); await form(page);
+    await right(page.getByRole('button', { name: '临时文件分类', exact: true })); await menu('重命名');
+    const rename = page.getByRole('textbox', { name: '分类名称' });
+    await rename.fill('临时重命名'); await rename.press('Enter'); await rename.waitFor({ state: 'detached' });
     assert.equal((await invoke('get_library')).categories.find(c => c.id === temp.id).name, '临时重命名'); await invoke('add_files', { categoryId: temp.id, paths: [sourceFiles[2]] });
     await page.evaluate(() => window.__libraryQA.confirm = false); await right(page.getByRole('button', { name: '临时重命名', exact: true })); await menu('删除'); await delay(80); assert.ok((await invoke('get_library')).categories.some(c => c.id === temp.id));
     await page.evaluate(() => window.__libraryQA.confirm = true); await right(page.getByRole('button', { name: '临时重命名', exact: true })); await menu('删除'); await page.getByRole('button', { name: '临时重命名', exact: true }).waitFor({ state: 'detached' });
@@ -418,15 +420,15 @@ try {
     assert.ok(await page.locator('.context-menu').evaluate(el => { const b = el.getBoundingClientRect(); return !!document.elementFromPoint(b.x + b.width / 2, Math.min(b.bottom - 5, 340))?.closest('.context-menu'); }));
     for (const target of views) if (!sessionClosed(target)) assert.deepEqual(await target.locator('.client-window').evaluate(el => { const s = getComputedStyle(el); return [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomLeftRadius, s.borderBottomRightRadius]; }), ['0px', '0px', '0px', '0px']);
   });
-  // 缓存管理的批量删除只在本脚本独立库执行，素材与源文件逐项读取后核对保留。
+  // 数据管理的批量删除只在本脚本独立库执行，素材与源文件逐项读取后核对保留。
   await page.setViewportSize({ width: 330, height: 720 });
   const cacheRoot = (await invoke('get_library')).categories.find(c => c.kind === 'phrase' && !c.parentId).id;
   const cacheImages = await invoke('import_images', { paths: [sample] });
-  await phrase('缓存管理图文', cacheRoot, null, [...cacheImages, { kind: 'file', path: sourceFiles[0], name: '原文件 A.txt' }]);
+  await phrase('数据管理图文', cacheRoot, null, [...cacheImages, { kind: 'file', path: sourceFiles[0], name: '原文件 A.txt' }]);
   const oldDeleted = await phrase('保留旧回收记录', cacheRoot); await invoke('delete_item', { id: oldDeleted, kind: 'phrase', recycle: true });
-  for (const text of ['缓存管理短语一', '缓存管理短语二']) await invoke('save_common_phrase', { phrase: { id: '', text, position: 0 } });
+  for (const text of ['数据管理短语一', '数据管理短语二']) await invoke('save_common_phrase', { phrase: { id: '', text, position: 0 } });
   await click(page.getByRole('button', { name: '设置', exact: true })); const cacheView = await view('settings', '.settings-window');
-  await click(cacheView.getByRole('button', { name: '缓存管理', exact: true }));
+  await click(cacheView.getByRole('button', { name: '数据管理', exact: true }));
   const currentLibrary = () => invoke('get_library'); const currentRecycle = () => invoke('get_recycle_bin');
   const orderedPhrases = library => library.phrases.slice().sort((a, b) => a.id.localeCompare(b.id));
   const assetsDir = path.join(evidence, 'data', 'images');
