@@ -435,6 +435,9 @@ try {
   });
   await check('首次短文预览按客户区测量，正文没有空白膨胀或多余滚动条', async () => {
     await hover(row(shortId)); await poll(popupVisible, '首次短文预览');
+    const popup = windowOf(await inspect(), previewHandle);
+    snapshots.push({ name: 'preview-frame', popup, acrylic: await preview.evaluate(() => document.documentElement.hasAttribute('data-native-acrylic')) });
+    assert.equal(popup.captionStyles, 0, '悬停预览不能保留原生标题栏或关闭按钮样式');
     assert.ok(await preview.locator('.phrase-preview-body').evaluate(el => Math.abs(el.clientHeight - el.firstElementChild.scrollHeight) <= 2));
     await page.keyboard.press('Escape'); await poll(async () => !await popupVisible(), '关闭首次预览');
   });
@@ -451,8 +454,15 @@ try {
     const below = Math.max(state.cursor.y + Math.round(16 * scale), main.client.y + (anchor.y + anchor.height) * scale + 1);
     assert.ok(Math.abs(popup.rect.top - below) <= 1);
     assert.ok(await preview.evaluate(() => innerWidth > 300 && innerWidth <= 360 && document.documentElement.scrollWidth <= innerWidth));
-    const appearance = await preview.locator('.phrase-preview-window').evaluate(el => ({ border: getComputedStyle(el).borderColor, dark: document.documentElement.dataset.appearance === 'dark', header: getComputedStyle(el.querySelector('header')).backgroundColor, buttons: el.querySelectorAll('button').length, footers: el.querySelectorAll('footer').length }));
-    assert.equal(appearance.border, appearance.dark ? 'rgb(64, 64, 64)' : 'rgb(229, 229, 229)');
+    const appearance = await preview.locator('.phrase-preview-window').evaluate(el => {
+      const line = document.createElement('span');
+      line.style.color = 'var(--theme-line)';
+      el.append(line);
+      const expectedBorder = getComputedStyle(line).color;
+      line.remove();
+      return { border: getComputedStyle(el).borderColor, expectedBorder, header: getComputedStyle(el.querySelector('header')).backgroundColor, buttons: el.querySelectorAll('button').length, footers: el.querySelectorAll('footer').length };
+    });
+    assert.equal(appearance.border, appearance.expectedBorder);
     assert.equal(appearance.header, 'rgba(0, 0, 0, 0)'); assert.equal(appearance.buttons, 0); assert.equal(appearance.footers, 0);
     assert.ok(popup.rect.right <= popup.work.right && popup.rect.bottom <= popup.work.bottom);
     assert.ok(await preview.locator('.phrase-preview-body').evaluate(el => el.scrollHeight > el.clientHeight), '长文在正文内滚动');
@@ -460,6 +470,9 @@ try {
     await preview.screenshot({ path: path.join(evidence, 'long-preview.png') }); snapshots.push({ name: 'long-preview', main, popup, foreground: state.foreground, foregroundPid: state.foregroundPid });
   });
   await check('鼠标进入浮层可滚动查看末尾；短文自适应高度，Esc关闭且不改变选择', async () => {
+    const hovered = windowOf(await inspect(), previewHandle);
+    await control('pointer', { x: hovered.client.x + hovered.clientRect.right - Math.round(12 * hovered.dpi / 96), y: hovered.client.y + Math.round(12 * hovered.dpi / 96) });
+    assert.equal(await popupVisible(), true, '鼠标移到预览右上角时继续显示');
     await hover(preview.locator('.phrase-preview-body'), preview, previewHandle); await preview.mouse.wheel(0, 2000); await delay(800);
     assert.equal(await popupVisible(), true); assert.ok(await preview.locator('.phrase-preview-body').evaluate(el => el.scrollTop > 0));
     await preview.screenshot({ path: path.join(evidence, 'long-preview-end.png') });
@@ -472,7 +485,8 @@ try {
     await page.keyboard.press('Escape'); await poll(async () => !await popupVisible(), 'Esc关闭');
     await hover(row(longId)); await poll(async () => (await preview.locator('header').textContent()).includes('PRO-远程排查') && await popupVisible(), '再次打开长文');
     assert.equal(await preview.locator('.phrase-preview-body').evaluate(el => el.scrollTop), 0, '切换话术从正文开头阅读');
-    await page.keyboard.press('Escape'); await poll(async () => !await popupVisible(), '关闭长文');
+    await control('pointer', { x: previewWork.left + 4, y: previewWork.top + 4 });
+    await poll(async () => !await popupVisible(), '鼠标离开话术行与预览后自动收起');
   });
   await check('屏幕右下边缘自动向左上展开，预览完整可见且长文可滚动到底', async () => {
     const original = windowOf(await inspect(), mainHandle).rect;

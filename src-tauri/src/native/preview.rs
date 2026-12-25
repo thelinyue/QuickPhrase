@@ -38,7 +38,7 @@ mod platform {
     };
     use std::time::{Duration, Instant};
     use windows::Win32::{
-        Foundation::{HWND, POINT, RECT},
+        Foundation::{GetLastError, SetLastError, HWND, POINT, RECT, WIN32_ERROR},
         UI::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE},
             WindowsAndMessaging::*,
@@ -240,8 +240,23 @@ mod platform {
             }
             let settings = self.settings.read().unwrap().clone();
             let preview_handle = hwnd(self.windows.get().ok_or("Windows服务尚未启动。")?.2);
-            // 隐藏窗口首次布局可能仍保留系统标题栏尺寸，刷新非客户区后再测量实际边框。
             unsafe {
+                // Tauri 的无边框布局仍可能保留 Win32 标题栏标志，磨砂扩展时系统会绘制关闭按钮。
+                let style = GetWindowLongPtrW(preview_handle, GWL_STYLE);
+                let caption =
+                    (WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0 as isize;
+                if style & caption != 0 {
+                    SetLastError(WIN32_ERROR(0));
+                    if SetWindowLongPtrW(preview_handle, GWL_STYLE, style & !caption) == 0
+                        && GetLastError().0 != 0
+                    {
+                        return Err(format!(
+                            "无法移除话术预览的原生标题栏：{}",
+                            GetLastError().0
+                        ));
+                    }
+                }
+                // 刷新非客户区后再读取边框，避免沿用窗口隐藏期间的旧标题栏尺寸。
                 SetWindowPos(
                     preview_handle,
                     None,
