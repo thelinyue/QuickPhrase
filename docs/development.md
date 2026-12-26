@@ -11,6 +11,8 @@ npm.cmd run tauri -- dev
 
 单独运行 `npm.cmd run dev` 只启动 Vite，原生窗口及 IPC 需要通过 Tauri 启动。界面开发使用[共用控件与主题规范](theme.md)。
 
+Windows 客户端通过 `rlib` 链接到 `QuickPhrase.exe`。拼音搜索仅启用 `plain`，Excel 导入使用 Calamine 的 `Xlsx` 读取器。本机 MCP 服务使用 Axum 的 `http1` 和 `tokio` 功能，协议解析由 rmcp 处理。
+
 ## 常规检查
 
 ```powershell

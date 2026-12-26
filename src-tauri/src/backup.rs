@@ -1,5 +1,5 @@
 use crate::{model::*, store::Store};
-use calamine::{open_workbook_auto, Reader};
+use calamine::{open_workbook, Reader, Xlsx};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -966,7 +966,7 @@ fn read_excel(path: &Path) -> Result<Library> {
             return Err("Excel解压后超过128MB，请拆分后导入。".into());
         }
     }
-    let mut book = open_workbook_auto(path).map_err(|e| format!("Excel文件无法打开：{e}"))?;
+    let mut book: Xlsx<_> = open_workbook(path).map_err(|e| format!("Excel文件无法打开：{e}"))?;
     let range = book
         .worksheet_range_at(0)
         .ok_or("Excel文件没有工作表。")?
@@ -1908,13 +1908,21 @@ mod tests {
         );
     }
     #[test]
-    fn excel_template_can_be_previewed() {
+    fn excel_template_can_be_previewed_with_uppercase_extension() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("模板.xlsx");
+        let path = dir.path().join("模板.XLSX");
         excel_template(&path).unwrap();
         let p = preview(&path).unwrap();
         assert_eq!(p.preview.phrases, 1);
         assert_eq!(p.library.phrases[0].title, "欢迎语");
+    }
+    #[test]
+    fn excel_preview_rejects_zip_without_workbook() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("无效.xlsx");
+        let zip = ZipWriter::new(fs::File::create(&path).unwrap());
+        zip.finish().unwrap();
+        assert!(matches!(preview(&path), Err(error) if error.contains("Excel文件无法打开")));
     }
     #[test]
     fn prepared_batch_rolls_back_materials_and_retries_once_after_reopen() {
