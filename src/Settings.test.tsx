@@ -102,6 +102,8 @@ describe('常用设置贴边隐藏与发送间隔', () => {
     expect(screen.queryByText('将发送输入框内的全部内容（含草稿）。')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '发送按键说明' }));
     expect(screen.getByRole('region').textContent).toContain('需与目标软件的发送按键一致');
+    expect(screen.getByRole('region').textContent).toContain('企业微信和钉钉会一并发送');
+    expect(screen.queryByText('输入框有内容')).toBeNull();
     fireEvent.click(screen.getByRole('radio', { name: '直接发送' }));
     expect(await screen.findByText('将发送输入框内的全部内容（含草稿）。')).toBeTruthy();
   });
@@ -488,4 +490,25 @@ it('切换个人库清除上个库的失败输入草稿', async () => {
   await screen.findByRole('alert'); expect((input as HTMLInputElement).value).toBe('Alt+W');
   view.rerender(<SettingsWindow library={{ ...initial, libraryId: 'b', settings: { ...initial.settings, searchHotkey: 'E' } }} initialTab="快捷键" />);
   await waitFor(() => expect((screen.getByLabelText('主窗口搜索快捷键') as HTMLInputElement).value).toBe('Alt+E'));
+});
+
+it.each([['钉钉', true], ['企业微信', false]] as const)('允许取消最后一项%s并恢复吸附', async (name, ding) => {
+  const settings = { ...library.settings, dock: true, dockCommon: true, dockWecom: !ding, dockDingTalk: ding };
+  render(<SettingsWindow library={{ ...library, settings }} initialTab="吸附设置" />);
+  const target = screen.getByRole('checkbox', { name });
+  fireEvent.click(target);
+  await screen.findByText('已暂停吸附，勾选软件后恢复。');
+  expect(savedSettings).toMatchObject({ dock: true, dockCommon: true, dockWecom: false, dockDingTalk: false });
+  fireEvent.click(target);
+  await waitFor(() => expect(savedSettings).toEqual(settings));
+});
+
+it('双软件吸附沿用常用设置的发送按键，只保存本次修改的吸附软件', async () => {
+  const settings = { ...library.settings, enter: 'ctrl-enter' as const, dock: true, dockWecom: true, dockDingTalk: false };
+  render(<SettingsWindow library={{ ...library, settings }} initialTab="吸附设置" />);
+  fireEvent.click(screen.getByRole('checkbox', { name: '钉钉' }));
+  await waitFor(() => expect(savedSettings.dockDingTalk).toBe(true));
+  expect(savedSettings.enter).toBe('ctrl-enter');
+  expect(screen.queryByText(/发送按键/)).toBeNull();
+  expect(savedSettings.dockWecom).toBe(true);
 });

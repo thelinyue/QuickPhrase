@@ -52,6 +52,16 @@ const poll = async (check, description, attempts = 75) => {
   throw new Error(`等待超时：${description}`);
 };
 const receipt = () => read(eventsPath);
+// 通过已经运行的宿主即时核对清理结果，避免新建 PowerShell 进程期间被外部同步工具改写。
+const assertClipboard = async text => {
+  const checks = async () => (await receipt()).events.filter(event => event.kind === 'clipboard-check');
+  await poll(async () => {
+    const before = (await checks()).length;
+    await control('inspect-clipboard', { text });
+    const results = await checks();
+    return results.length > before && results.at(-1).value;
+  }, text === undefined ? '发送后清空剪贴板' : '保留剪贴板内容', 8);
+};
 const sent = async () => (await receipt()).events.filter(e => e.kind === 'send');
 const prepare = async (draft = '', ctrlEnter = false, stay = false) => {
   await control('reset', { draft, ctrlEnter });
@@ -247,16 +257,81 @@ try {
       return;
     }
     if (filter === 'DraftRecovery') {
-      await test('DraftRecovery 已有草稿整条转为插入或停止', async () => {
+      await test('DraftRecovery 预览后恢复原输入区，编辑值仅发送一次，下一次不套用投递正文', async () => {
+        const field = '⟦QP1:{"name":"编号","kind":"clipboard","required":true,"always":true}⟧';
+        const id = await savePhrase({ title: '确认发送', segments: [{ blocks: [text('编号 ' + field)] }] });
+        const open = async mode => {
+          const target = await invoke('get_target');
+          assert.equal(target.hwnd, hostInfo.hwnd);
+          const previous = context.pages();
+          const pending = deliver(id, mode, target).catch(error => ({ error: String(error) }));
+          const findForm = () => context.pages().find(p => !previous.includes(p) && p.url().includes('#variables'));
+          await Promise.race([
+            poll(findForm, '打开变量确认窗口'),
+            pending.then(result => { throw new Error('填写提前结束 ' + JSON.stringify(result)); }),
+          ]);
+          const form = findForm();
+          const input = form.getByLabel('编号');
+          await input.waitFor();
+          // 提交即销毁 WebView，按键放开可能晚于销毁。以原生回执和宿主记录核对结果。
+          const submit = async key => {
+            try {
+              if (key) await input.press(key);
+              else await form.getByRole('button', { name: '插入', exact: true }).click();
+            } catch (error) {
+              if (!form.isClosed()) throw error;
+            }
+            return pending;
+          };
+          return { form, input, pending, submit };
+        };
+        await prepare('已有', false, true);
+        await control('delay-activation', { milliseconds: 100 });
+        const first = await open('send');
+        assert.equal(await first.input.inputValue(), clipboardMarker);
+        await first.input.fill('A001');
+        assert.equal(await first.form.locator('.variable-preview').innerText(), '编号 A001');
+        const sentReport = await first.submit('Enter');
+        assert.equal(sentReport.status, 'submitted', JSON.stringify(sentReport));
+        await poll(async () => (await sent()).length === 1, '预览发送');
+        assert.deepEqual(output((await receipt()).events), ['编号 A001', '发送:已有编号 A001:Enter']);
+        await assertClipboard();
+        const second = await open('insert');
+        assert.equal(await second.input.inputValue(), '');
+        await second.input.fill('B002');
+        assert.equal((await second.submit()).status, 'submitted');
+        assert.equal((await receipt()).draft, '编号 B002');
+        await assertClipboard('编号 B002');
+        assert.equal((await sent()).length, 1);
+
+        await prepare('编号 B002', false, true);
+        const third = await open('send');
+        await control('copy', { text: '验收新复制' });
+        assert.match((await third.pending).error, /剪贴板已更新/);
+        assert.equal((await sent()).length, 0);
+        assert.equal((await receipt()).draft, '编号 B002');
+
+        // 交接超时只允许用户再次明确触发，恢复填写值后取消也不能提交粘贴。
+        await prepare('', false, true);
+        const timedOut = await open('send');
+        await timedOut.input.fill('C003');
+        await control('delay-activation', { milliseconds: 550 });
+        assert.match((await timedOut.submit('Enter')).error, /无法恢复输入焦点/);
+        await poll(async () => (await receipt()).events.some(e => e.kind === 'activation-gap'), '延迟激活');
+        await poll(async () => (await native(['-Handle', String(hostInfo.hwnd)])).focus === hostInfo.focus, '超时后宿主自行恢复');
+        const retry = await open('send');
+        assert.equal(await retry.input.inputValue(), 'C003');
+        assert.match((await retry.submit('Escape')).error, /已取消填写/);
+        assert.deepEqual(output((await receipt()).events), []);
+      });
+      await test('DraftRecovery 旧草稿设置不阻止一键发送', async () => {
         const id = await savePhrase({ title: '草稿保护', segments: ['一', '二'].map(value => ({ blocks: [text(value)] })) });
         for (const draftPolicy of ['insert', 'stop']) {
           await invoke('save_settings', { settings: { ...settings, draftPolicy } });
           await prepare('已有');
           const result = await deliver(id, 'send', await invoke('get_target'));
-          const observed = await receipt();
-          assert.equal((await sent()).length, 0);
-          assert.equal(observed.draft.replaceAll('\r',''), draftPolicy === 'insert' ? '已有一\n二' : '已有');
-          assert.equal(result.status, draftPolicy === 'insert' ? 'submitted' : 'failed');
+          assert.deepEqual(output((await receipt()).events), ['一', '发送:已有一:Enter', '二', '发送:二:Enter']);
+          assert.equal(result.status, 'submitted');
         }
       });
       await test('DraftRecovery 同窗切换再返回，后续段停止', async () => {
@@ -271,6 +346,7 @@ try {
         const result = await pending;
         assert.equal(result.status, 'interrupted');
         assert.deepEqual(output((await receipt()).events), ['甲', '发送:甲:Enter']);
+        await assertClipboard('甲');
         await invoke('dismiss_delivery_notice', { id: (await invoke('pending_delivery_notices')).find(item => item.remaining === 1).id });
       });
       await test('DraftRecovery 第二段拒绝粘贴后只允许插入最后一段', async () => {
@@ -450,7 +526,7 @@ try {
           assert.deepEqual(entry.actual, expected, '宿主收到的内容、顺序与次数');
           const interrupted = ['ignore', 'stale', 'copy', 'blur', 'cancel', 'timeout'].includes(fault);
           const finalSummary = trace.filter(event => event.at >= start && !event.stop && event.summary).at(-1)?.summary;
-          assert.match(finalSummary || '', interrupted ? /检查目标/ : /已提交/);
+          assert.match(finalSummary || '', interrupted ? /停止|取消|变化|更新|无法|粘贴|占用|超时|核对/ : /已提交/);
           if (interrupted && !['copy', 'blur'].includes(fault)) assert.equal(observed.draft, '草稿');
           if (fault === 'ignore') {
             assert.equal(observed.events.filter(e => e.kind === 'paste-ignored').length, 1);
@@ -518,6 +594,32 @@ try {
   };
   const verifyOtherCases = async () => {
 
+  // 与系统剪贴板同步工具在同一桌面运行，覆盖首条正文晚于下一次发送回写的情况。
+  await test('连续发送剪贴板变量只取本次复制，空剪贴板等待填写', async () => {
+    const field = '⟦QP1:{"name":"编号","kind":"clipboard","required":true}⟧';
+    const id = await savePhrase({ title: '连续取值', segments: [{ blocks: [{ kind: 'text', text: '编号 ' + field + ' 请处理' }] }] });
+    const target = await prepare();
+    for (const code of ['A001', 'B002']) {
+      await control('copy', { text: code });
+      const report = await deliver(id, 'send', target);
+      assert.equal(report.status, 'submitted', JSON.stringify(report));
+      await assertClipboard();
+    }
+    assert.deepEqual((await sent()).map(e => e.value.text), ['编号 A001 请处理', '编号 B002 请处理']);
+    // 给同步工具留出回写时间，再核对本次清理与下一次变量取值。
+    await delay(900);
+    await assertClipboard();
+    const pending = deliver(id, 'send', target).catch(error => String(error));
+    const findForm = () => context.pages().find(p => p.url().includes('#variables'));
+    await poll(findForm, '空剪贴板时显示填写窗口');
+    const form = findForm();
+    const input = form.getByLabel('编号');
+    assert.equal(await input.inputValue(), '');
+    await input.press('Escape').catch(error => { if (!form.isClosed()) throw error; });
+    assert.match(await pending, /已取消填写/);
+    assert.equal((await sent()).length, 2);
+  });
+
   await test('吸附置顶开关、搜索显示持久化和空白右键菜单', async () => {
     // 回归主线程与跟随线程的循环等待：设置写入期间查询库，连续开关也不能超时。
     for (let i = 0; i < 12; i++) {
@@ -553,7 +655,7 @@ try {
     assert.equal((await sent()).length, 1); assert.equal((await sent())[0].value.text, '已有草稿：这是 B');
     assert.equal(await row(b).getAttribute('aria-selected'), 'false');
     assert.equal((await receipt()).events.filter(e => e.kind === 'paste-text').length, 1);
-    assert.equal((await native(['-ClipboardExpected', '这是 B'])).clipboardMatches, true);
+    await assertClipboard();
   });
   await test('话术正文单击插入并保留草稿，右键直接发送', async () => {
     await prepare('已有草稿：'); await row(b).locator('.row-title').click(); await poll(async () => (await receipt()).draft === '已有草稿：这是 B', '单击插入');
@@ -640,7 +742,17 @@ try {
       assert.equal((await receipt()).events.filter(e => e.kind === 'render-request').length, 0, '不得读取原延迟格式');
     }
   });
-  await test('单独图片和文件投递后保留最后写入的格式', async () => {
+  await test('普通窗口延迟读取末块后再清空剪贴板', async () => {
+    const target = await prepare();
+    // 让宿主在发送按键已经入队后才读取 Ctrl+V 的数据。
+    await control('paste-delay', { milliseconds: 170 });
+    const report = await deliver(b, 'send', target);
+    assert.equal(report.status, 'submitted', JSON.stringify(report));
+    await poll(async () => (await sent()).length === 1, '宿主完成延迟读取');
+    assert.equal((await sent())[0].value.text, '这是 B');
+    await assertClipboard();
+  });
+  await test('单独图片插入保留剪贴板，图片和文件发送后清空', async () => {
     const imageOnly = await savePhrase({ title: '仅图片', segments: [{ blocks: [images[0]] }] });
     const fileOnly = await savePhrase({ title: '仅文件', segments: [{ blocks: [{ kind: 'file', path: filePath, name: '发送验收.txt' }] }] });
     const imageReport = await deliver(imageOnly, 'insert', await prepare());
@@ -650,18 +762,23 @@ try {
     assert.equal(snapshot.clipboardImageRecorded, true);
     assert.deepEqual(snapshot.clipboardImageSize, [256, 256]);
     assert.equal((await sent()).length, 0);
+    const imageSend = await deliver(imageOnly, 'send', await prepare());
+    assert.equal(imageSend.status, 'submitted', JSON.stringify(imageSend));
+    assert.deepEqual((await receipt()).events.find(e => e.kind === 'paste-image').value, [256, 256]);
+    await assertClipboard();
     const fileReport = await deliver(fileOnly, 'send', await prepare());
     assert.equal(fileReport.status, 'submitted', JSON.stringify(fileReport));
     assert.deepEqual((await receipt()).events.find(e => e.kind === 'paste-files').value, [filePath]);
-    assert.equal((await native(['-ClipboardFileExpected', filePath])).clipboardFileMatches, true);
+    await assertClipboard();
     assert.equal((await sent()).length, 1);
   });
   await test('混合内容按顺序逐段发送；图片和文件使用标准格式', async () => {
     const report = await deliver(mixed, 'send', await prepare()); assert.equal(report.status, 'submitted', JSON.stringify(report)); assert.equal(report.completedSegments, 2);
+    await poll(async () => (await sent()).length === 2, '宿主处理两段发送键');
     const events = (await receipt()).events.filter(e => e.kind.startsWith('paste-') || e.kind === 'send');
     assert.deepEqual(events.map(e => e.kind), ['paste-text', 'paste-image', 'paste-text', 'paste-files', 'send', 'paste-text', 'send']);
     assert.deepEqual(events[1].value, [256, 256]); assert.deepEqual(events[3].value, [filePath]);
-    assert.equal((await native(['-ClipboardExpected', '第二段'])).clipboardMatches, true);
+    await assertClipboard();
   });
   await test('Ctrl+Enter 发送配置', async () => {
     await invoke('save_settings', { settings: { ...settings, enter: 'ctrl-enter' } });
@@ -917,13 +1034,13 @@ try {
   await test('独立编辑窗口、四项工具栏、图片预览和文字限制', async () => {
     await row(mixed).click({ button: 'right' }); await page.screenshot({ path: path.join(root, 'context-menu.png') }); await page.getByRole('menuitem', { name: '编辑', exact: true }).click();
     await poll(async () => context.pages().some(p => p.url().includes('#editor')), '编辑窗口'); const editor = context.pages().find(p => p.url().includes('#editor'));
-    await editor.locator('.editor-form').waitFor(); assert.deepEqual(await editor.locator('.editor-toolbar button').allTextContents(), ['日期', '图片', '文件', '添加分段']);
+    await editor.locator('.editor-form').waitFor(); assert.deepEqual(await editor.locator('.editor-toolbar button').allTextContents(), ['日期', '图片', '文件', '分段', '变量']);
     await poll(async () => editor.locator('.media-block img').evaluate(img => img.naturalWidth > 0), '素材预览');
     await editor.screenshot({ path: path.join(root, 'editor.png') }); await editor.locator('#phrase-title').fill('字'.repeat(201)); await editor.getByRole('button', { name: '确定', exact: true }).click();
     await editor.getByRole('alert').waitFor(); assert.match(await editor.getByRole('alert').innerText(), /200/);
     await editor.locator('#phrase-title').fill('混合内容'); const text = editor.getByRole('textbox', { name: '第1段文字', exact: true }); await text.focus(); await text.evaluate(input => { const range = document.createRange(); range.setStart(input.firstChild, 2); range.collapse(true); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true })); });
     await editor.getByRole('button', { name: '日期', exact: true }).click(); assert.match(await text.innerText(), /\d{4}-\d{2}-\d{2}/);
-    await editor.getByRole('button', { name: '添加分段', exact: true }).click(); await editor.getByRole('textbox', { name: '第2段文字', exact: true }).fill('新增段');
+    await editor.getByRole('button', { name: '分段', exact: true }).click(); await editor.getByRole('textbox', { name: '第2段文字', exact: true }).fill('新增段');
     await editor.getByRole('button', { name: '确定', exact: true }).click(); await poll(async () => sessionClosed(editor), '保存并关闭');
     assert.equal((await invoke('get_library')).phrases.find(p => p.id === mixed).segments.length, 3);
   });

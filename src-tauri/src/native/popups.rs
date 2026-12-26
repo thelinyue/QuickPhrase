@@ -49,8 +49,11 @@ impl Rows {
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ");
-                let mut detail = phrase
-                    .text()
+                let mut detail = payload
+                    .previews
+                    .get(&phrase.id)
+                    .map(|p| p.text.clone())
+                    .unwrap_or_else(|| phrase.text())
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ");

@@ -56,6 +56,9 @@
 /* 示意始终保持底部面板与聊天窗口同宽，左右切换只交换侧栏与聊天区域。 */
 .dock-illustration { max-width: 360px; margin: 16px 0 0; padding: 0; border: 0; background: var(--theme-surface); color: var(--theme-muted); }
 .dock-illustration figcaption { display: flex; align-items: center; font-size: var(--font-group); margin-bottom: 12px; font-weight: 600; color: var(--theme-title); }
+.dock-illustration figcaption > .ui-button:last-child { margin-left: auto; }
+.dock-report { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; line-height: 1.6; }
+.dock-report > .ui-button { display: flex; margin: 4px 0 10px; }
 .dock-preview { display: grid; grid-template-columns: 68px minmax(0, 1fr); grid-template-rows: 148px auto; gap: var(--space-1) 0; }
 .dock-preview[data-side="right"] { grid-template-columns: minmax(0, 1fr) 68px; }
 .dock-preview-sidebar { grid-column: 1; grid-row: 1; border: 1px solid var(--blue); background: var(--theme-panel); }

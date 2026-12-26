@@ -58,27 +58,26 @@
 .scope-bar .team-dropdown-actions button { flex: 1; justify-content: center; padding: 0 6px; white-space: nowrap; }
 .team-dropdown > p { color: var(--theme-muted); margin: 12px; }
 #top-menu { width: 26px; padding: 0; display: grid; place-items: center; }
-.category-tabs { display: flex; height: 31px; gap: 4px; padding: 3px 8px; border-bottom: 1px solid transparent; flex-shrink: 0; align-items: start; background: var(--theme-surface); overflow-x: auto; scrollbar-width: none; }
+.category-tabs { display: flex; height: 31px; gap: 2px 5px; padding: 2px 8px; border-bottom: 1px solid transparent; flex-shrink: 0; align-items: start; background: var(--theme-surface); overflow-x: auto; scrollbar-width: none; }
 .category-tabs button { border: 0; border-radius: var(--theme-radius); color: #000; padding: 1px 8px; min-width: 24px; max-width: 100%; height: 24px; font-size: var(--font-body); font-weight: 400; line-height: 18px; white-space: nowrap; flex-shrink: 0; display: block; overflow: hidden; text-overflow: ellipsis; }
 .category-tabs button[data-category-id], .content-list .group-heading[data-group-id] {
   color: var(--category-ink, #000); background-color: var(--category-fill, #eef1f4);
 }
-/* 预留边框的像素，切换选中或焦点时保持文字位置和标签尺寸。 */
-.category-tabs button[data-category-id] { border: 1px solid var(--category-tab-stroke, transparent); padding: 0 7px; }
+/* 固定行高，一次裁出整个色块，避免亚克力窗口切换圆角时直边出现像素缺口。 */
+.category-tabs button[data-category-id] {
+  height: 26px; padding: 3px 5px 0; font-size: 13px; border-radius: 0;
+  clip-path: inset(3px 0 0 round 4px);
+}
+.category-tabs button[data-category-id].active { padding-top: 0; clip-path: inset(0 round 8px 8px 4px 4px); }
 .category-tabs button[data-category-id].active[data-default-color] { background-color: var(--category-tab-selection, var(--scope-selection)); color: var(--selected-ink); }
-.category-tabs button[data-category-id].active:not([data-drop], :focus-visible) {
-  --category-tab-stroke: color-mix(in srgb, currentColor 68%, transparent);
-}
-.category-tabs button[data-category-id].active[data-default-color]:not([data-drop], :focus-visible) {
-  --category-tab-stroke: color-mix(in srgb, currentColor 32%, transparent);
-}
 .category-tabs button[data-category-id]:hover:not(.active,[data-drop]) {
   --category-hover: color-mix(in srgb, currentColor 7%, transparent);
   background-image: linear-gradient(var(--category-hover), var(--category-hover));
 }
 .category-tabs button[data-category-id]:is(:hover, :active, :focus-visible) { filter: none; }
 .category-tabs button[data-category-id]:focus-visible:not([data-drop]) {
-  border-color: var(--theme-accent);
+  background-image: linear-gradient(var(--category-focus), var(--category-focus));
+  --category-focus: color-mix(in srgb, currentColor 16%, transparent);
 }
 .category-tabs .add-category { font-size: var(--font-detail); line-height: 20px; padding: 0 5px; background: transparent; color: var(--theme-muted); }
 .category-rename-tab { position: relative; display: inline-flex; flex: none; max-width: 100%; }
@@ -295,7 +294,10 @@
 /* 仅在行尾提示图片和附件，本地文件沿用系统图标。 */
 .content-row:not(.file-row) .row-icon { width: 16px; height: 16px; margin: 0 0 0 4px; }
 .content-row:not(.file-row) .row-icon svg { width: 16px; height: 16px; }
-.category-tabs.wrapping { flex-wrap: wrap; align-content: start; overflow: auto; row-gap: 4px; }
+.category-tabs.wrapping { flex-wrap: wrap; align-content: start; overflow: auto; align-items: flex-end; }
+.category-tabs.auto-wrapping button[data-category-id], .category-tabs.auto-wrapping .category-rename-tab { flex-grow: 1; max-width: min(100%, 156px); }
+/* 只在末行吸收余宽，抵消自身前面的列间距，避免刚好排满时多出一行。 */
+.category-tabs.auto-wrapping::after { content: ''; flex-grow: 1000; margin-inline-start: -5px; }
 .category-tabs.auto-wrapping { height: auto; max-height: 200px; }
 .category-tabs.wrapping button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .main-titlebar .titlebar-spacer { min-width: 20px; height: 100%; }
@@ -335,7 +337,6 @@ button[role="option"]:focus-visible:not([aria-selected="true"]) { background: va
 .category-wrap { flex: none; }
 .short-wrap { display: flex; flex-direction: column; }
 .short-wrap .common-phrases { position: relative; }
-.wrap-toggle { position: absolute; top: 3px; right: 8px; height: 24px; padding-inline: 5px; font-size: var(--font-small); color: var(--theme-accent); }
 .short-wrap:has([data-common]:focus-visible)::before { content: '单击插入 · 双击或 Enter 发送'; position: absolute; bottom: 100%; right: 0; background: var(--theme-surface); color: var(--theme-muted); padding: 4px 8px; font-size: var(--font-small); }
 .search-action { flex: none; color: var(--theme-muted); font-size: var(--font-small); }
 .footer-spacer { line-height: 33px; white-space: nowrap; overflow: hidden; font-size: var(--font-small); }

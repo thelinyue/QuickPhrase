@@ -2,17 +2,38 @@ import { useImperativeHandle, useLayoutEffect, useRef, type Ref } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import type { Block } from './types';
 import { iconPath } from './ui';
+import { parts, token, variableTitle, type Variable } from './variables';
 
 export interface SegmentHandle { capture: () => Range | null; insert: (blocks: Block[], at?: Range | null) => void; focus: () => void }
+
+// WebView2 的 insertHTML 有时把光标留在不可编辑标签的文本末尾。
+// 将端点移到标签外，避免下一次插入嵌套在变量内部，被 readBlocks 当成标签文字丢掉。
+function normalizeChipRange(range: Range) {
+  const chipAt = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest('[data-variable]');
+  const start = chipAt(range.startContainer);
+  if (range.collapsed) {
+    if (!start) return;
+    if (range.startOffset === 0) range.setStartBefore(start);
+    else range.setStartAfter(start);
+    range.collapse(true);
+    return;
+  }
+  const end = chipAt(range.endContainer);
+  if (start) range.setStartBefore(start);
+  if (end) range.setEndAfter(end);
+}
 
 /** 只编辑有序的文字、图片和附件，不保存任意 HTML。浏览器负责光标、换行、撤销和中文输入法；
  * 输入后转换回 Block，自己的状态更新不重建 DOM，避免中文组词和选区被打断。
  * 工具栏与图片粘贴先保存 Range，导入完成后仍在该位置插入，媒体是可整体删除的行内节点。 */
-export function RichSegment({ blocks, label, disabled, onChange, onFocus, onPasteImages, ref }: { blocks: Block[]; label: string; disabled: boolean; onChange: (blocks: Block[]) => void; onFocus: () => void; onPasteImages: (files: File[], at: Range | null) => void; ref: Ref<SegmentHandle> }) {
+export function RichSegment({ blocks, label, disabled, onChange, onFocus, onPasteImages, onVariable, ref }: { blocks: Block[]; label: string; disabled: boolean; onChange: (blocks: Block[]) => void; onFocus: () => void; onVariable: (field: Variable) => void; onPasteImages: (files: File[], at: Range | null) => void; ref: Ref<SegmentHandle> }) {
   const root = useRef<HTMLDivElement>(null); const selection = useRef<Range | null>(null); const current = useRef('');
   const capture = () => {
     const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null;
-    if (range && root.current?.contains(range.startContainer) && root.current.contains(range.endContainer)) selection.current = range.cloneRange();
+    if (range && root.current?.contains(range.startContainer) && root.current.contains(range.endContainer)) {
+      selection.current = range.cloneRange();
+      normalizeChipRange(selection.current);
+    }
     return selection.current?.cloneRange() || null;
   };
   const publish = () => { if (!root.current) return; const value = readBlocks(root.current); current.current = JSON.stringify(value); onChange(value); capture(); };
@@ -29,16 +50,51 @@ export function RichSegment({ blocks, label, disabled, onChange, onFocus, onPast
     if (!inserted && element.innerHTML === before) {
       range.deleteContents(); const last = fragment.lastChild; range.insertNode(fragment);
       if (last) range.setStartAfter(last); range.collapse(true); selected?.removeAllRanges(); selected?.addRange(range);
+    } else if (selected?.rangeCount) {
+      const caret = selected.getRangeAt(0);
+      if (caret.collapsed && element.contains(caret.startContainer)) normalizeChipRange(caret);
     }
     publish();
   }
-  useImperativeHandle(ref, () => ({ capture, insert, focus: () => { root.current?.focus(); } }));
+  useImperativeHandle(ref, () => ({ capture, insert, focus: () => {
+    const at = selection.current;
+    root.current?.focus();
+    if (at && root.current?.contains(at.commonAncestorContainer)) {
+      const selected = window.getSelection();
+      selected?.removeAllRanges();
+      selected?.addRange(at);
+    }
+  } }));
   useLayoutEffect(() => {
     const value = JSON.stringify(blocks); if (value === current.current || !root.current) return;
-    root.current.replaceChildren(renderBlocks(blocks)); current.current = value; selection.current = null;
+    const next = renderBlocks(blocks);
+    current.current = value;
+    // 编辑变量时原位更新标签，避免重建整段使已保存的 Range 折叠到段首。
+    const chips = root.current.querySelectorAll<HTMLElement>('[data-variable]');
+    const replacements = next.querySelectorAll<HTMLElement>('[data-variable]');
+    if (chips.length && chips.length === replacements.length) {
+      chips.forEach((chip, index) => {
+        const replacement = replacements[index];
+        chip.dataset.variable = replacement.dataset.variable;
+        chip.textContent = replacement.textContent;
+        chip.title = replacement.title;
+      });
+      if (JSON.stringify(readBlocks(root.current)) === value) return;
+    }
+    root.current.replaceChildren(next);
+    selection.current = null;
   }, [blocks]);
   return <div ref={root} className="rich-segment" contentEditable={!disabled} suppressContentEditableWarning role="textbox" aria-label={label} aria-multiline="true" aria-disabled={disabled} data-placeholder="请输入话术，不超过5000个字"
     onFocus={onFocus} onBlur={capture} onPointerUp={capture} onKeyUp={capture} onInput={publish}
+    onCopy={e => {
+      const copy = document.createElement('div');
+      const range = capture(); if (!range) return;
+      copy.append(range.cloneContents());
+      if (!copy.querySelector('[data-variable]')) return;
+      e.preventDefault();
+      e.clipboardData.setData('text/plain', copy.innerText || copy.textContent || '');
+      e.clipboardData.setData('application/x-quickphrase-template', readBlocks(copy).map(b => b.kind === 'text' ? b.text : '').join(''));
+    }}
     onPaste={e => {
       e.preventDefault(); if (disabled) return;
       const files = Array.from(e.clipboardData.files || []).filter(file => file.type.startsWith('image/'));
@@ -46,9 +102,19 @@ export function RichSegment({ blocks, label, disabled, onChange, onFocus, onPast
         if (item.type.startsWith('image/')) { const file = item.getAsFile(); if (file) files.push(file); }
       }
       if (files.length) { onPasteImages(files, capture()); return; }
-      const text = e.clipboardData.getData('text/plain'); if (text) insert([{ kind: 'text', text }]);
+      const template = e.clipboardData.types?.includes('application/x-quickphrase-template')
+        ? e.clipboardData.getData('application/x-quickphrase-template') : '';
+      const text = template || e.clipboardData.getData('text/plain');
+      if (text) insert([{ kind: 'text', text }]);
     }}
+    onMouseDown={e => { if ((e.target as Element).closest('[data-variable]')) e.preventDefault(); }}
     onClick={e => {
+      const variable = (e.target as Element).closest<HTMLElement>('[data-variable]');
+      if (variable && !disabled) {
+        const field = parts(variable.dataset.variable!)[0];
+        if (typeof field !== 'string') onVariable(field);
+        return;
+      }
       const remove = (e.target as Element).closest('[data-remove-media]'); const media = remove?.closest<HTMLElement>('[data-block-kind]');
       if (!media || disabled) return; e.preventDefault(); const range = document.createRange(); range.selectNode(media); root.current?.focus();
       const selected = window.getSelection(); selected?.removeAllRanges(); selected?.addRange(range);
@@ -59,7 +125,16 @@ export function RichSegment({ blocks, label, disabled, onChange, onFocus, onPast
 function renderBlocks(blocks: Block[]) {
   const fragment = document.createDocumentFragment();
   for (const block of blocks) {
-    if (block.kind === 'text') { fragment.append(document.createTextNode(block.text)); continue; }
+    if (block.kind === 'text') {
+      for (const part of parts(block.text)) {
+        if (typeof part === 'string') { fragment.append(document.createTextNode(part)); continue; }
+        const chip = document.createElement('span');
+        chip.className = 'variable-chip'; chip.contentEditable = 'false';
+        chip.dataset.variable = token(part); chip.textContent = part.name; chip.title = variableTitle(part);
+        fragment.append(chip);
+      }
+      continue;
+    }
     const media = document.createElement('span'); media.className = `media-block inline-${block.kind}`; media.contentEditable = 'false';
     media.dataset.blockKind = block.kind; media.dataset.path = block.path; media.dataset.name = block.name; media.title = block.name;
     if (block.companyAssetId) { media.dataset.companyAssetId = block.companyAssetId; media.dataset.companySessionEpoch = String(block.companySessionEpoch); }
@@ -83,6 +158,7 @@ function readBlocks(root: HTMLElement): Block[] {
   const walk = (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) { text(node.textContent || ''); return; }
     if (!(node instanceof HTMLElement)) return;
+    if (node.dataset.variable) { text(node.dataset.variable); return; }
     const kind = node.dataset.blockKind;
     if (kind === 'image' || kind === 'file') { blocks.push({ kind, path: node.dataset.path || '', name: node.dataset.name || '', ...(node.dataset.companyAssetId ? { companyAssetId: node.dataset.companyAssetId, companySessionEpoch: Number(node.dataset.companySessionEpoch) } : {}) }); return; }
     if (node.tagName === 'BR') {

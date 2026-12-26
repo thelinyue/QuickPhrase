@@ -55,6 +55,10 @@ const noCandidate = () => poll(async()=>!await invoke('get_shortcut_candidates')
 const submitted = async (draft, sends=0) => {
   await poll(async()=>{const r=await receipt();return r.draft===draft&&r.events.filter(e=>e.kind==='send').length===sends;},'宿主内容');
   await poll(async()=>await page.locator('.stop-delivery').count()===0,'发送完成回执');
+  if (sends > 0 && !draft) {
+    assert.equal((await native([])).clipboardFormatCount, 0, '全部发送后清空此次投递内容');
+    return;
+  }
   const paste=(await receipt()).events.filter(e=>e.kind==='paste-text').at(-1);
   if(paste)expectedClipboard=paste.value;
   const clipboard=await native(['-ClipboardExpected',expectedClipboard]);

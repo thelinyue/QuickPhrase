@@ -65,6 +65,18 @@ it('主窗口发送话术由原生层直接解析目标', async () => {
   expect(vi.mocked(call).mock.calls.some(([name]) => name === 'get_target')).toBe(false);
 });
 
+it('发送前的焦点恢复失败在底栏直接显示原因', async () => {
+  vi.mocked(call).mockImplementation(async name => {
+    if (name === 'deliver_content') throw new Error('无法恢复输入焦点，请重新点击聊天输入框。');
+    return name === 'search_scoped_content' || name === 'pending_delivery_notices' ? [] : null;
+  });
+  view();
+  fireEvent.click(screen.getByRole('button', { name: '直接发送 A' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('无法恢复输入焦点');
+  expect(alert.textContent).not.toContain('Error:');
+});
+
 it('话术菜单首层保留常用操作，键盘从分类整理返回原入口', async () => {
   view();
   fireEvent.contextMenu(document.querySelector('[data-row="A"]')!);
@@ -237,7 +249,7 @@ it('主窗口显示插入及快捷键投递的占用程序提示', async () => {
   expect(screen.getByRole('alert').textContent).toContain(`${message} 快捷键`);
 });
 
-it('直接发送立即反馈，在当前调用返回前忽略重复触发并提示先检查目标', async () => {
+it('直接发送立即反馈，在当前调用返回前忽略重复触发并显示具体原因', async () => {
   let finish!: (report: unknown) => void;
   const delivery = new Promise(resolve => { finish = resolve; });
   vi.mocked(call).mockImplementation(async name => {
@@ -255,7 +267,7 @@ it('直接发送立即反馈，在当前调用返回前忽略重复触发并提�
   fireEvent.click(button);
   expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'deliver_content')).toHaveLength(1);
   await act(async () => finish({ status: 'interrupted', error: '目标未确认文字粘贴' }));
-  expect(screen.getByRole('alert').textContent).toContain('请先检查目标');
+  expect(screen.getByRole('alert').textContent).toContain('目标未确认文字粘贴');
   expect(button.disabled).toBe(false);
 });
 

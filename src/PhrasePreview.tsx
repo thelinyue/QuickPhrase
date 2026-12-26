@@ -1,3 +1,4 @@
+import { parts } from './variables';
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -58,7 +59,7 @@ function PreviewImage({ path, name }: { path: string; name: string }) {
 export function PhrasePreviewContent({ phrase, sizes }: { phrase: Phrase; sizes?: Record<string, number> }) {
   return <>{phrase.segments.map((segment, index) => <div className="phrase-preview-segment" key={index}>
     {phrase.segments.length > 1 && <small>第 {index + 1} 段</small>}
-    <div>{segment.blocks.map((block, i) => block.kind === 'text' ? <span key={i}>{block.text}</span> : block.kind === 'image' ? <PreviewImage key={`${i}-${block.path}`} path={block.path} name={block.name} /> : <span className="phrase-preview-file" key={i}><Icon name="attachment" />{block.name}{!block.path ? ' · 未缓存' : sizes?.[block.path] !== undefined ? ' · ' + Math.ceil(sizes[block.path] / 1024) + ' KB' : ''}</span>)}</div>
+    <div>{segment.blocks.map((block, i) => block.kind === 'text' ? <span key={i}>{parts(block.text).map((p, index) => typeof p === 'string' ? p : <span key={index} className="variable-chip">{p.name}</span>)}</span> : block.kind === 'image' ? <PreviewImage key={`${i}-${block.path}`} path={block.path} name={block.name} /> : <span className="phrase-preview-file" key={i}><Icon name="attachment" />{block.name}{!block.path ? ' · 未缓存' : sizes?.[block.path] !== undefined ? ' · ' + Math.ceil(sizes[block.path] / 1024) + ' KB' : ''}</span>)}</div>
   </div>)}</>;
 }
 

@@ -33,6 +33,7 @@ mod transfer;
 mod update_activity;
 mod update_protocol;
 mod updater;
+mod variables;
 mod wecom_replies;
 mod window_sessions;
 mod window_size;
@@ -427,7 +428,7 @@ async fn submit_shortcut_candidate(
             None,
             payload.member_epoch,
             payload.replacement,
-            DeliveryOrigin::Window("shortcut"),
+            DeliveryOrigin::Shortcut(payload.previews.get(&payload.phrases[index].id)),
         ),
     )
     .await
@@ -1149,6 +1150,18 @@ fn delivery_target_status(state: State<AppState>) -> String {
     state.native.delivery_target_status()
 }
 #[tauri::command]
+async fn diagnose_dock(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<String> {
+    if window.label() != "settings" {
+        return Err("请从吸附设置检测窗口。".into());
+    }
+    let settings = state.native.settings.read().unwrap().clone();
+    tauri::async_runtime::spawn_blocking(move || unsafe {
+        native::dock_target::diagnose(&settings)
+    })
+    .await
+    .map_err(|_| "窗口检测失败，请重试。")?
+}
+#[tauri::command]
 fn get_target(
     app: tauri::AppHandle,
     state: State<AppState>,
@@ -1240,6 +1253,7 @@ async fn deliver_content(
     .await
 }
 enum DeliveryOrigin<'a> {
+    Shortcut(Option<&'a variables::Candidate>),
     Window(&'a str),
     Recovery {
         label: &'a str,
@@ -1278,12 +1292,6 @@ async fn deliver_content_checked(
         origin,
         DeliveryOrigin::Button(..) | DeliveryOrigin::MainDock(Some(_))
     );
-    let main_send = matches!(
-        origin,
-        DeliveryOrigin::Window("main")
-            | DeliveryOrigin::Button("main", _)
-            | DeliveryOrigin::MainDock(_)
-    ) && mode == Mode::Send;
     let guard = state.delivery.acquire()?;
     if !button {
         native::delivery_click::invalidate();
@@ -1305,7 +1313,12 @@ async fn deliver_content_checked(
         }
         _ => None,
     };
+    let candidate = match &origin {
+        DeliveryOrigin::Shortcut(value) => *value,
+        _ => None,
+    };
     let label = match &origin {
+        DeliveryOrigin::Shortcut(_) => "shortcut",
         DeliveryOrigin::MainDock(_) => "main",
         DeliveryOrigin::QuickSearch { .. } => quick_search::LABEL,
         DeliveryOrigin::Recovery { label, .. }
@@ -1343,10 +1356,11 @@ async fn deliver_content_checked(
         state.native.delivery_source(),
         state.native.clone(),
         guard.operation(),
-    );
+    )?;
     let accepted = (|| -> Result<String> {
         Ok(match origin {
             DeliveryOrigin::Window(_)
+            | DeliveryOrigin::Shortcut(_)
             | DeliveryOrigin::MainDock(None)
             | DeliveryOrigin::Recovery { .. } => label,
             DeliveryOrigin::Button(_, ticket) | DeliveryOrigin::MainDock(Some(ticket)) => {
@@ -1396,8 +1410,7 @@ async fn deliver_content_checked(
                 state.teams.begin_company_delivery(notice_epoch)?;
             }
             let store = state.store.lock().unwrap();
-            let mut settings = store.settings()?;
-            settings.draft_policy = state.native.settings.read().unwrap().draft_policy;
+            let settings = store.settings()?;
             let segments = match kind.as_str() {
                 "phrase" => {
                     let segments = phrase.ok_or("话术已不存在。")?.segments;
@@ -1450,6 +1463,52 @@ async fn deliver_content_checked(
     )
     .await;
     let downloaded = progress.waiting_for_download();
+    // 填写期间继续监听原目标和剪贴板。用户主动核对表单的时间不计入后台素材等待。
+    let mut filling = std::time::Duration::ZERO;
+    let dynamic = kind == "phrase"
+        && prepared
+            .as_ref()
+            .is_ok_and(|(_, segments)| variables::has_variables(segments));
+    let mut confirmation =
+        dynamic.then(|| variables::Confirmation::new(operation, notice_epoch, &id, &target, mode));
+    let prepared = match (prepared, confirmation.as_mut()) {
+        (Ok((settings, mut segments)), Some(form)) => {
+            let before = Instant::now();
+            let result = delivery::await_preparation(
+                variables::fill(
+                    &app,
+                    &state,
+                    owner,
+                    &mut segments,
+                    Some(form),
+                    remote,
+                    candidate,
+                ),
+                || {
+                    if state.teams.session_epoch() != notice_epoch {
+                        return Err("账号已切换，请重新选择话术。".into());
+                    }
+                    driver.check_preparation()
+                },
+            )
+            .await;
+            filling = before.elapsed();
+            // 表单返回时顶层窗口和输入控件可能分两步激活。交接结束前保留表单，
+            // 避免销毁 WebView 时系统自行选择下一个窗口，或轮询误判中间的空焦点。
+            match result {
+                Ok(Some(panel)) => {
+                    progress.stage(Phase::Focus, 0, 0);
+                    driver
+                        .resume_from_form(&app, panel.handle)
+                        .await
+                        .map(|()| (settings, segments))
+                }
+                Ok(None) => Ok((settings, segments)),
+                Err(error) => Err(error),
+            }
+        }
+        (other, _) => other,
+    };
     // 复用发送锁直到阻塞工作线程完成，取消后不让旧任务与新操作共享剪贴板或进度。
     let prepared = match prepared {
         Ok((settings, segments)) => {
@@ -1481,13 +1540,19 @@ async fn deliver_content_checked(
             };
             result.and_then(|content| {
                 driver.check_preparation()?;
-                if downloaded || started.elapsed() >= std::time::Duration::from_secs(2) {
+                if downloaded
+                    || started.elapsed().saturating_sub(filling)
+                        >= std::time::Duration::from_secs(2)
+                {
                     driver.check_after_wait()?;
                 }
                 if state.teams.session_epoch() != notice_epoch {
                     return Err("账号已切换，投递已停止。".into());
                 }
-                if media || recovery.is_some() {
+                if docked && state.native.main_dock_binding()? != Some((target.hwnd, target.pid)) {
+                    return Err("主窗口吸附目标已变化，本次投递已停止。".into());
+                }
+                if dynamic || media || recovery.is_some() {
                     if id.starts_with("private:") {
                         private_local::resolve_key(&state.store.lock().unwrap(), &id, &kind)?;
                     } else if id.starts_with("member:") {
@@ -1538,6 +1603,9 @@ async fn deliver_content_checked(
         Ok(content) => content,
         Err(error) => {
             state.teams.end_delivery();
+            if let Some(form) = confirmation {
+                form.retain(&app);
+            }
             if quick {
                 if let Some(library_id) = notice_library {
                     state.delivery_notices.push(delivery_notice::Pending {
@@ -1570,11 +1638,12 @@ async fn deliver_content_checked(
     .map_err(|e| format!("发送任务无法完成：{e}"));
 
     state.teams.end_delivery();
-    if quick || origin == "shortcut" {
-        if let Ok(report) = &result {
-            if report.draft_protected && report.status == "submitted" {
-                let _ = event_app.emit_to("main", "shortcut-delivery", report);
-            }
+    if result
+        .as_ref()
+        .is_ok_and(|report| report.status == "failed" && report.last_step == "none")
+    {
+        if let Some(form) = confirmation {
+            form.retain(&event_app);
         }
     }
     if let Some((notice, indices)) = recovery {
@@ -1599,13 +1668,6 @@ async fn deliver_content_checked(
                     report
                         .error
                         .clone()
-                        .map(|message| {
-                            if main_send {
-                                format!("请先检查目标输入区和已发送内容。{message}")
-                            } else {
-                                message
-                            }
-                        })
                         .unwrap_or_else(|| "操作已停止。".into()),
                 ))
             }
@@ -1855,7 +1917,21 @@ async fn copy_phrase(app: tauri::AppHandle, state: State<'_, AppState>, id: Stri
     progress.stage(Phase::Authorization, 0, 0);
     let _ = app.emit("delivery-busy", true);
     let prepared = delivery::await_preparation(
-        prepare_phrase_delivery(&app, &state, &id, Some(epoch), progress),
+        async {
+            let mut phrase =
+                prepare_phrase_delivery(&app, &state, &id, Some(epoch), progress).await?;
+            variables::fill(
+                &app,
+                &state,
+                owner,
+                &mut phrase.segments,
+                None,
+                id.starts_with("member:") || id.starts_with("team:"),
+                None,
+            )
+            .await?;
+            Ok(phrase)
+        },
         || check_phrase_copy(&state, epoch, sequence),
     )
     .await;
@@ -2309,6 +2385,7 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             let show_directory_result = data_directory.show_result;
             let updater = updater::Updater::new(&device_store, &app.package_info().version);
+            app.manage(variables::Prompts::default());
             app.manage(AppState {
                 mcp: mcp::Mcp::default(),
                 updater,
@@ -2461,6 +2538,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            variables::window_event(window, event);
             search_history_confirm::window_event(window, event);
             quick_search::window_event(window, event);
             let sessions = window.state::<window_sessions::Sessions>();
@@ -2683,6 +2761,7 @@ pub fn run() {
                 import_pasted_images,
                 get_file_icon,
                 delivery_target_status,
+                diagnose_dock,
                 get_target,
                 double_click_time,
                 set_delivery_buttons,
@@ -2695,6 +2774,9 @@ pub fn run() {
                 insert_remaining,
                 cancel_delivery,
                 copy_phrase,
+                variables::check_variable,
+                variables::variable_form,
+                variables::submit_variables,
                 save_settings,
                 settings_commands::patch_settings,
                 transfer::preview_import,

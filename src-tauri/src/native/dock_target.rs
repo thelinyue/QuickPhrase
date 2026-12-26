@@ -22,10 +22,21 @@ const INTERVAL: Duration = Duration::from_millis(250);
 const RESULT_LIFETIME: Duration = Duration::from_millis(750);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Target {
+pub(super) struct Target {
     window: i64,
     pid: u32,
-    fixture: bool,
+    pub(super) fixture: bool,
+    pub(super) ding_talk: bool,
+}
+
+impl Target {
+    fn enabled(self, settings: &crate::model::Settings) -> bool {
+        if self.ding_talk {
+            settings.dock_ding_talk
+        } else {
+            settings.dock_wecom
+        }
+    }
 }
 
 /// 只传递句柄、进程身份和检测结论，不查询窗口标题或聊天内容。
@@ -66,6 +77,7 @@ pub struct DockTargetProbe {
     observation: Arc<Mutex<Observation>>,
     wake: mpsc::SyncSender<()>,
     foreground: i64,
+    retry_at: Option<Instant>,
 }
 impl Default for DockTargetProbe {
     fn default() -> Self {
@@ -78,6 +90,7 @@ impl Default for DockTargetProbe {
             observation,
             wake,
             foreground: 0,
+            retry_at: None,
         }
     }
 }
@@ -86,8 +99,18 @@ impl DockTargetProbe {
     /// 外部窗口切换即清除结论；同一个 HWND 的可见性及身份由后台周期复核。
     pub unsafe fn observe(&mut self, foreground: HWND, extend: bool) {
         let window = foreground.0 as i64;
-        if !extend && (window != self.foreground || window == 0) {
+        if !extend
+            && (window != self.foreground
+                || window == 0
+                || self.retry_at.is_some_and(|at| Instant::now() >= at))
+        {
             let target = candidate(foreground);
+            // 前台切换可能早于进程信息就绪。仅对命中聊天类的窗口限频重试。
+            self.retry_at = (target.is_none()
+                && window != 0
+                && window_class(foreground)
+                    .is_some_and(|class| accepted_class(&class, cfg!(debug_assertions))))
+            .then(|| Instant::now() + INTERVAL);
             if self.observation.lock().unwrap().select(target) {
                 let _ = self.wake.try_send(());
             }
@@ -104,45 +127,69 @@ impl DockTargetProbe {
         }
         self.foreground = window;
     }
-    /// 仅响应用户主动重新开启吸附。先复核上次确认的进程和窗口，再按 Z 序查找可见聊天窗口。
-    pub unsafe fn reconnect(&mut self, previous: Option<(i64, u32)>, foreground: HWND) -> bool {
+    /// 前台聊天优先。用户在设置里勾选另一款软件时，先尝试该软件，再沿用旧的展示目标。
+    pub unsafe fn reconnect(
+        &mut self,
+        previous: Option<(i64, u32)>,
+        foreground: HWND,
+        old: &crate::model::Settings,
+        settings: &crate::model::Settings,
+    ) -> bool {
+        struct Search<'a> {
+            settings: &'a crate::model::Settings,
+            old: &'a crate::model::Settings,
+            best: Option<Target>,
+        }
         unsafe extern "system" fn find(window: HWND, data: LPARAM) -> BOOL {
-            if IsWindowVisible(window).as_bool()
-                && !IsIconic(window).as_bool()
-                && window_class(window)
-                    .is_some_and(|name| accepted_class(&name, cfg!(debug_assertions)))
-            {
-                if let Some(target) =
-                    candidate(window).filter(|t| valid_target(*t).unwrap_or(false))
+            let search = &mut *(data.0 as *mut Search<'_>);
+            if IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() {
+                if let Some(target) = candidate(window)
+                    .filter(|t| t.enabled(search.settings) && valid_target(*t).unwrap_or(false))
                 {
-                    *(data.0 as *mut Option<Target>) = Some(target);
-                    return BOOL(0);
+                    if !target.enabled(search.old) {
+                        search.best = Some(target);
+                        return BOOL(0);
+                    }
+                    search.best.get_or_insert(target);
                 }
             }
             BOOL(1)
         }
-        let mut target = candidate(foreground)
-            .filter(|t| valid_target(*t).unwrap_or(false))
+        let target = candidate(foreground)
+            .filter(|t| t.enabled(settings) && valid_target(*t).unwrap_or(false))
             .or_else(|| {
-                previous.and_then(|(window, pid)| {
-                    candidate(HWND(window as *mut _))
-                        .filter(|t| t.pid == pid && valid_target(*t).unwrap_or(false))
-                })
+                let best = previous.and_then(|(window, pid)| {
+                    candidate(HWND(window as *mut _)).filter(|t| {
+                        t.pid == pid && t.enabled(settings) && valid_target(*t).unwrap_or(false)
+                    })
+                });
+                let newly_enabled = (settings.dock_ding_talk && !old.dock_ding_talk)
+                    || (settings.dock_wecom && !old.dock_wecom);
+                if best.is_some() && !newly_enabled {
+                    return best;
+                }
+                let mut search = Search {
+                    settings,
+                    old,
+                    best,
+                };
+                let _ = EnumWindows(Some(find), LPARAM(std::ptr::addr_of_mut!(search) as isize));
+                search.best
             });
-        if target.is_none() {
-            let _ = EnumWindows(Some(find), LPARAM(std::ptr::addr_of_mut!(target) as isize));
-        }
+        self.retry_at = None;
         let mut observation = self.observation.lock().unwrap();
         observation.select(target);
         observation.confirmed_at = target.map(|_| Instant::now());
-        self.foreground = foreground.0 as i64;
+        // 外部前台未命中时，下一轮须重新按真实前台探测。
+        self.foreground = target.map_or(0, |target| target.window);
         target.is_some()
     }
-    pub fn confirmed(&self) -> Option<(i64, u32)> {
+    pub fn confirmed(&self, settings: &crate::model::Settings) -> Option<(i64, u32)> {
         self.observation
             .lock()
             .unwrap()
             .confirmed(Instant::now())
+            .filter(|target| target.enabled(settings))
             .map(|target| (target.window, target.pid))
     }
 }
@@ -152,11 +199,28 @@ unsafe fn process_id(window: HWND) -> u32 {
     GetWindowThreadProcessId(window, Some(&mut pid));
     pid
 }
-unsafe fn candidate(window: HWND) -> Option<Target> {
+pub(super) unsafe fn candidate(window: HWND) -> Option<Target> {
     let pid = process_id(window);
     if window.0.is_null() || pid == std::process::id() {
         return None;
     }
+    let class = window_class(window)?;
+    if !accepted_class(&class, cfg!(debug_assertions)) {
+        return None;
+    }
+    let path = process_path(pid)?;
+    let name = Path::new(&path).file_name()?.to_string_lossy();
+    // 验收身份仅允许隔离 Debug 客户端使用，不能推广到正式企业微信。
+    let isolated = std::env::var_os("SHANYU_TEST_DATA_DIR").is_some();
+    let target = identify(&name, &class, isolated, window.0 as i64, pid)?;
+    // 9.x 登录、会议、设置也有相同的 Qt 类，只有匹配聊天窗口结构才能建立吸附关系。
+    if super::ding_talk::qt_class(&class) && !super::ding_talk::chat_window(window) {
+        return None;
+    }
+    Some(target)
+}
+
+unsafe fn process_path(pid: u32) -> Option<String> {
     let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
     let mut path = [0u16; 4096];
     let mut len = path.len() as u32;
@@ -168,17 +232,120 @@ unsafe fn candidate(window: HWND) -> Option<Target> {
     );
     let _ = CloseHandle(process);
     result.ok()?;
-    let path = String::from_utf16_lossy(&path[..len as usize]);
-    let name = Path::new(&path).file_name()?.to_string_lossy();
-    // 验收身份仅允许隔离 Debug 客户端使用，不能推广到正式企业微信。
-    let isolated = std::env::var_os("SHANYU_TEST_DATA_DIR").is_some();
+    Some(String::from_utf16_lossy(&path[..len as usize]))
+}
+
+unsafe fn file_version(path: &str) -> Option<String> {
+    use windows::{
+        core::{w, PCWSTR},
+        Win32::Storage::FileSystem::*,
+    };
+    let wide = super::platform::wide(path);
+    let path = PCWSTR(wide.as_ptr());
+    let size = GetFileVersionInfoSizeW(path, None);
+    if size == 0 {
+        return None;
+    }
+    let mut bytes = vec![0u8; size as usize];
+    GetFileVersionInfoW(path, None, size, bytes.as_mut_ptr().cast()).ok()?;
+    let mut info = std::ptr::null_mut();
+    let mut len = 0;
+    // 钉钉的构建号超过 16 位，固定版本结构中仅有日期片段，优先读取文件的完整版本串。
+    if VerQueryValueW(
+        bytes.as_ptr().cast(),
+        w!("\\VarFileInfo\\Translation"),
+        &mut info,
+        &mut len,
+    )
+    .as_bool()
+        && len >= 4
+    {
+        let [language, encoding] = info.cast::<[u16; 2]>().read_unaligned();
+        let key = super::platform::wide(&format!(
+            r"\StringFileInfo\{language:04x}{encoding:04x}\FileVersion"
+        ));
+        if VerQueryValueW(
+            bytes.as_ptr().cast(),
+            PCWSTR(key.as_ptr()),
+            &mut info,
+            &mut len,
+        )
+        .as_bool()
+            && len > 1
+        {
+            let value = std::slice::from_raw_parts(info.cast::<u16>(), len as usize - 1);
+            return Some(String::from_utf16_lossy(value));
+        }
+    }
+    if !VerQueryValueW(bytes.as_ptr().cast(), w!("\\"), &mut info, &mut len).as_bool()
+        || (len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>()
+    {
+        return None;
+    }
+    let version = info.cast::<VS_FIXEDFILEINFO>().read_unaligned();
+    let (high, low) = (version.dwFileVersionMS, version.dwFileVersionLS);
+    Some(format!(
+        "{}.{}.{}.{}",
+        high >> 16,
+        high & 65535,
+        low >> 16,
+        low & 65535
+    ))
+}
+
+/// 只检查用户主动切入的目标软件。诊断不包含路径、标题、控件文字或剪贴板内容。
+pub(crate) unsafe fn diagnose(settings: &crate::model::Settings) -> crate::model::Result<String> {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let window = GetForegroundWindow();
+        let pid = process_id(window);
+        if pid != 0 && pid != std::process::id() {
+            if let Some(path) = process_path(pid) {
+                let name = Path::new(&path)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                if accepted_process(&name, false) {
+                    let class = window_class(window).unwrap_or_default();
+                    let version = file_version(&path).unwrap_or_else(|| "未知版本".into());
+                    let focus = super::platform::capture_window(window, true)
+                        .and_then(|target| window_class(super::platform::hwnd(target.focus)))
+                        .unwrap_or_else(|| "无焦点".into());
+                    let result = match candidate(window) {
+                        None if !accepted_class(&class, false) => "未识别的窗口类",
+                        None => "未匹配聊天窗口结构",
+                        Some(target) if !target.enabled(settings) => "未勾选该软件",
+                        Some(target) if !valid_target(target).unwrap_or(false) => {
+                            "窗口不可见或已最小化"
+                        }
+                        Some(_) if !settings.dock => "已识别，侧栏吸附已关闭",
+                        Some(_) => "已识别聊天窗口，可吸附",
+                    };
+                    if window == GetForegroundWindow() {
+                        let toggle = |on| if on { "开启" } else { "关闭" };
+                        return Ok(format!("{result}\n{name} {version}\n窗口 {class} · 焦点 {focus}\n侧栏 {} · 底栏 {}", toggle(settings.dock), toggle(settings.dock_common)));
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Err("未检测到企业微信或钉钉，请重新检测并切换到聊天窗口。".into())
+}
+
+fn identify(name: &str, class: &str, isolated: bool, window: i64, pid: u32) -> Option<Target> {
     let fixture = name.eq_ignore_ascii_case("ShanyuDockHost.exe");
-    (accepted_process(&name, isolated) && accepted_class(&window_class(window)?, fixture))
-        .then_some(Target {
-            window: window.0 as i64,
-            pid,
-            fixture,
-        })
+    let ding_talk = ding_class(class, fixture);
+    (accepted_process(name, isolated)
+        && (fixture || ding_talk == name.eq_ignore_ascii_case("DingTalk.exe"))
+        && accepted_class(class, fixture))
+    .then_some(Target {
+        window,
+        pid,
+        fixture,
+        ding_talk,
+    })
 }
 
 /// 显式呼出允许即时核验，但键盘钩子只能使用后台已核验的快照。
@@ -186,7 +353,7 @@ pub(crate) unsafe fn accepts_search_window(window: HWND) -> bool {
     candidate(window).is_some()
 }
 
-/// 键盘撤回仅放行已识别的企业微信输入宿主；不把全局快捷键扩展到未知自绘控件。
+/// 键盘撤回仅放行已识别的聊天输入宿主；不把全局快捷键扩展到未知自绘控件。
 pub(super) unsafe fn supports_keyboard_replacement(window: HWND) -> bool {
     candidate(window).is_some()
 }
@@ -211,7 +378,7 @@ unsafe fn detect_loop(
         let Some(target) = target else { continue };
         let result = valid_target(target);
         if result.is_err() && !failed {
-            log::warn!("无法确认企业微信窗口的位置，已停止自动吸附。");
+            log::warn!("无法确认聊天窗口的位置，已停止自动吸附。");
         }
         failed = result.is_err();
         let mut current = shared.lock().unwrap();
@@ -226,6 +393,7 @@ unsafe fn detect_loop(
 
 fn accepted_process(name: &str, isolated: bool) -> bool {
     name.eq_ignore_ascii_case("WXWork.exe")
+        || name.eq_ignore_ascii_case("DingTalk.exe")
         || (cfg!(debug_assertions) && isolated && name.eq_ignore_ascii_case("ShanyuDockHost.exe"))
 }
 
@@ -233,18 +401,34 @@ fn accepted_process(name: &str, isolated: bool) -> bool {
 /// 不以标题或同进程关系放行其他窗口。
 /// WinForms 会给注册类套上 WindowsForms10 和 app 后缀；只对已隔离的专用宿主去掉包装，
 /// 随后仍使用同一份精确名单。正式企业微信不能借用宿主包装类名。
-fn accepted_class(name: &str, fixture: bool) -> bool {
-    let name = if fixture {
+fn class_name(name: &str, fixture: bool) -> &str {
+    if fixture {
         name.strip_prefix("WindowsForms10.")
             .and_then(|name| name.split_once(".app.").map(|parts| parts.0))
             .unwrap_or(name)
     } else {
         name
-    };
+    }
+}
+
+// 7.x 使用专有类，9.x 的 Qt 类还要在 candidate 中核对控件树。
+fn ding_class(name: &str, fixture: bool) -> bool {
     matches!(
-        name,
-        "WeWorkWindow" | "WwStandaloneConversationWnd" | "CRMCustomerStandaloneWindow"
-    )
+        class_name(name, fixture),
+        "StandardFrame_DingTalk" | "DingAloneChatWnd" | "DingTalkSeperateChatWindow"
+    ) || super::ding_talk::qt_class(name)
+}
+
+pub(crate) unsafe fn is_ding_talk(window: HWND) -> bool {
+    candidate(window).is_some_and(|target| target.ding_talk)
+}
+
+fn accepted_class(name: &str, fixture: bool) -> bool {
+    ding_class(name, fixture)
+        || matches!(
+            class_name(name, fixture),
+            "WeWorkWindow" | "WwStandaloneConversationWnd" | "CRMCustomerStandaloneWindow"
+        )
 }
 
 pub(super) unsafe fn window_class(window: HWND) -> Option<String> {
@@ -259,7 +443,10 @@ unsafe fn valid_target(target: Target) -> windows::core::Result<bool> {
         || !IsWindowVisible(window).as_bool()
         || IsIconic(window).as_bool()
         || process_id(window) != target.pid
-        || !window_class(window).is_some_and(|name| accepted_class(&name, target.fixture))
+        || !window_class(window).is_some_and(|name| {
+            accepted_class(&name, target.fixture)
+                && ding_class(&name, target.fixture) == target.ding_talk
+        })
     {
         return Ok(false);
     }
@@ -276,6 +463,7 @@ mod tests {
             window,
             pid: 42,
             fixture: true,
+            ding_talk: false,
         })
     }
     #[test]
@@ -340,6 +528,45 @@ mod tests {
                 !accepted_class(&format!("WindowsForms10.{name}.app.0.fixture"), true),
                 "{name}"
             );
+        }
+    }
+    #[test]
+    fn ding_talk_requires_matching_process_class_and_software_setting() {
+        let mut settings = crate::model::Settings::default();
+        let wecom = identify("WXWork.exe", "WeWorkWindow", false, 1, 1).unwrap();
+        assert!(wecom.enabled(&settings));
+        let main = identify("DingTalk.exe", "StandardFrame_DingTalk", false, 2, 2).unwrap();
+        assert!(!main.enabled(&settings));
+        settings.dock_ding_talk = true;
+        assert!(main.enabled(&settings));
+        assert!(wecom.enabled(&settings));
+        settings.dock_wecom = false;
+        assert!(!wecom.enabled(&settings));
+        settings.dock = true;
+        settings.dock_ding_talk = false;
+        assert!(!settings.dock_active());
+        assert!(!main.enabled(&settings));
+        settings.dock_ding_talk = true;
+        assert!(settings.dock_active());
+        for class in [
+            "Qt51511QWindowIcon",
+            "StandardFrame_DingTalk",
+            "DingAloneChatWnd",
+            "DingTalkSeperateChatWindow",
+        ] {
+            assert!(identify("dingtalk.EXE", class, false, 2, 2)
+                .unwrap()
+                .enabled(&settings));
+            assert!(identify("WXWork.exe", class, false, 2, 2).is_none());
+            assert!(identify("Other.exe", class, false, 2, 2).is_none());
+        }
+        for class in [
+            "WeWorkWindow",
+            "StandardFrame_PlgWnd",
+            "DingTalkLogin",
+            "StandardFrame_DingTalkExtra",
+        ] {
+            assert!(identify("DingTalk.exe", class, false, 2, 2).is_none());
         }
     }
     #[test]

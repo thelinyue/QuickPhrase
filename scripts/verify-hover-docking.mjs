@@ -596,6 +596,20 @@ try {
       });
     }
   }
+  await check('已吸附企微时新勾选钉钉，保持闪语前台并切换到钉钉', async () => {
+    await control('second-chat', { className: 'StandardFrame_DingTalk' });
+    await focusHost();
+    await invoke('save_settings', { settings: { ...settings, dock: true, dockWecom: true, dockDingTalk: false } });
+    const status = () => invoke('delivery_target_status');
+    await poll(async () => await status() === '企微 · 已吸附', '先吸附企业微信');
+    await invoke('window_action', { action: 'show' });
+    await poll(async () => (await inspect()).foreground === mainHandle, '激活闪语');
+    await invoke('patch_settings', { patch: { dockDingTalk: true } });
+    await poll(async () => await status() === '钉钉 · 已吸附', '切换到新勾选的钉钉');
+    assert.equal((await inspect()).foreground, mainHandle);
+    await focusHost();
+    await poll(async () => await status() === '企微 · 已吸附', '跟随前台切回企业微信');
+  });
 } catch (error) {
   console.error(error); results.push({ name: 'failure', passed: false, error: String(error) }); process.exitCode = 1;
   snapshots.push({ name: 'failure-state', native: await inspect().catch(() => lastNative), requests: await page?.evaluate(() => window.__hoverQA).catch(() => null), events: await page?.evaluate(() => window.__hoverEvents).catch(() => null), previewText: await preview?.locator('body').innerText().catch(() => null) });

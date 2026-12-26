@@ -85,9 +85,6 @@ impl Progress {
             u.waiting = false;
         });
     }
-    pub fn inserted(&self) {
-        self.publish(|u| u.mode = Mode::Insert);
-    }
     pub fn clipboard(&self, waiting: bool) {
         self.publish(|u| u.waiting = waiting);
     }

@@ -116,7 +116,7 @@ impl Phrase {
                 s.blocks
                     .iter()
                     .filter_map(|b| match b {
-                        Block::Text { text } => Some(text.as_str()),
+                        Block::Text { text } => Some(crate::variables::summary(text)),
                         _ => None,
                     })
                     .collect::<String>()
@@ -185,7 +185,7 @@ pub fn validate_common_text(text: &str) -> Result<()> {
     Ok(())
 }
 
-/// 旧库和备份缺少此字段时延续原行为，新设备默认保护草稿。
+/// 仅保留旧库和备份的设置读写兼容，发送时直接使用用户选择的操作。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DraftPolicy {
@@ -240,6 +240,8 @@ pub struct Settings {
     pub font_size: u8,
     pub expand: bool,
     pub dock: bool,
+    pub dock_wecom: bool,
+    pub dock_ding_talk: bool,
     pub dock_side: String,
     pub search_mode: String,
     pub search_hotkey: String,
@@ -310,6 +312,8 @@ impl Default for Settings {
             font_size: 14,
             expand: true,
             dock: true,
+            dock_wecom: true,
+            dock_ding_talk: false,
             dock_side: "right".into(),
             search_mode: "fuzzy".into(),
             search_hotkey: "Q".into(),
@@ -354,6 +358,10 @@ fn draft_policy_distinguishes_new_devices_from_legacy_settings() {
     assert!(serde_json::from_str::<Settings>(r#"{"draftPolicy":"invalid"}"#).is_err());
 }
 impl Settings {
+    pub fn dock_active(&self) -> bool {
+        self.dock && (self.dock_wecom || self.dock_ding_talk)
+    }
+
     pub fn effective_theme(&self) -> &str {
         if self.windows_theme {
             "windows"
@@ -612,6 +620,7 @@ pub struct RecycleItem {
 }
 
 pub fn validate_phrase(p: &Phrase) -> Result<()> {
+    crate::variables::validate(&p.segments)?;
     if p.title.chars().count() > 200 {
         return Err("标题不能超过200个字。".into());
     }

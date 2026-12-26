@@ -16,11 +16,17 @@ pub use candidates::CandidatePayload;
 mod trigger_input;
 pub(crate) use trigger_input::TriggerInput;
 #[cfg(windows)]
+#[path = "native/ding_talk.rs"]
+mod ding_talk;
+#[cfg(windows)]
 #[path = "native/dock_target.rs"]
 pub(crate) mod dock_target;
 #[cfg(windows)]
 #[path = "native/docking.rs"]
 mod docking;
+#[cfg(windows)]
+#[path = "native/draft.rs"]
+mod draft;
 #[cfg(windows)]
 #[path = "native/edge_hide.rs"]
 mod edge_hide;
@@ -31,6 +37,9 @@ mod minimized_float;
 mod popups;
 #[path = "native/preview.rs"]
 mod preview;
+#[cfg(windows)]
+#[path = "native/wecom.rs"]
+mod wecom;
 pub use preview::{PreviewAnchor, PreviewPayload};
 pub(crate) fn prepare_common_menu(handle: i64) -> Result<()> {
     unsafe { platform::background_window(platform::hwnd(handle)) }
@@ -187,6 +196,8 @@ pub struct ShortcutBindings {
     member_epoch: Option<u64>,
 }
 pub struct NativeState {
+    // 仅在本次变量表单存活时允许它接收键鼠输入，其他窗口仍触发投递取消。
+    pub variable_window: std::sync::atomic::AtomicI64,
     pub quick_search: Mutex<crate::quick_search::QuickSearchState>,
     pub common_menu: Mutex<crate::common_menu::MenuState>,
     pub search_history_confirm: Mutex<Option<crate::search_history_confirm::Session>>,
@@ -244,6 +255,10 @@ enum Control {
     HideFloat,
 }
 impl NativeState {
+    pub(crate) fn filling_at(&self, window: i64) -> bool {
+        window != 0 && self.variable_window.load(Ordering::Acquire) == window
+    }
+
     fn invalidate_trigger_input(&self) {
         if let Some(input) = self.trigger_input.lock().unwrap().take() {
             input.invalidate();
@@ -256,6 +271,7 @@ impl NativeState {
             main_dock_delivery: Mutex::new(None),
             delivery_buttons: Default::default(),
             session_watch: Mutex::new(None),
+            variable_window: Default::default(),
             delivery_focus: Mutex::new(None),
             settings: RwLock::new(settings),
             main_frame_ready: AtomicBool::new(false),
@@ -293,11 +309,16 @@ impl NativeState {
         }
     }
     pub(crate) fn delivery_target_status(&self) -> String {
-        if self.settings.read().unwrap().dock {
-            return if self.main_dock_delivery.lock().unwrap().is_some() {
-                "企微 · 已吸附"
-            } else {
-                "等待企微"
+        if self.settings.read().unwrap().dock_active() {
+            let binding = *self.main_dock_delivery.lock().unwrap();
+            return match binding {
+                Some((window, _))
+                    if unsafe { dock_target::is_ding_talk(platform::hwnd(window)) } =>
+                {
+                    "钉钉 · 已吸附"
+                }
+                Some(_) => "企微 · 已吸附",
+                None => "等待聊天窗口",
             }
             .into();
         }
@@ -308,8 +329,13 @@ impl NativeState {
                 if platform::pid(window) == target.pid
                     && platform::pid(platform::hwnd(target.focus)) == target.pid
                 {
-                    if dock_target::accepts_search_window(window) {
-                        return "目标 · 企微".into();
+                    if let Some(chat) = dock_target::candidate(window) {
+                        return if chat.ding_talk {
+                            "目标 · 钉钉"
+                        } else {
+                            "目标 · 企微"
+                        }
+                        .into();
                     }
                     if let Some(name) = clipboard::process_name(target.pid) {
                         return format!("目标 · {}", name.trim_end_matches(".exe"));
@@ -364,7 +390,7 @@ impl NativeState {
         unsafe {
             let target = platform::hwnd(window);
             let front = GetForegroundWindow();
-            if !self.settings.read().unwrap().dock
+            if !self.settings.read().unwrap().dock_active()
                 || self.minimized.load(Ordering::Acquire)
                 || (front != target && front != main)
                 || !IsWindowVisible(main).as_bool()
@@ -373,7 +399,7 @@ impl NativeState {
                 || IsIconic(target).as_bool()
                 || platform::pid(target) != pid
             {
-                return Err("主窗口吸附目标已变化，请切回企微会话后重试。".into());
+                return Err("主窗口吸附目标已变化，请切回聊天会话后重试。".into());
             }
         }
         Ok(binding)
@@ -381,17 +407,33 @@ impl NativeState {
     pub(crate) fn main_dock_focus(&self, binding: (i64, u32)) -> Result<TargetContext> {
         use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
         let window = platform::hwnd(binding.0);
-        // 主窗已激活时，企微的线程可能暂时没有活动焦点。仅允许企微自己恢复同一输入位置。
+        // 目标只取吸附窗口。闪语在前台时，企微和新版钉钉可能暂时没有活动控件，
+        // 此时用它们的顶层输入宿主发起激活，真正写入前再核验编辑器与光标。
         let focus = unsafe {
             platform::capture_window(window, true).or_else(|| {
-                (GetForegroundWindow() != window)
-                    .then(|| self.target.lock().unwrap().clone())
-                    .flatten()
+                if GetForegroundWindow() == window {
+                    return None;
+                }
+                if dock_target::window_class(window)
+                    .is_some_and(|class| class == "WeWorkWindow" || ding_talk::qt_class(&class))
+                {
+                    return platform::capture_window(window, false);
+                }
+                self.target.lock().unwrap().clone()
             })
         };
         focus
-            .filter(|target| (target.hwnd, target.pid) == binding)
-            .ok_or_else(|| "当前企微会话没有可用的输入焦点，请打开聊天后重试。".into())
+            .filter(|target| {
+                // 钉钉主框架与 DingChatWnd 共用线程。其他顶层窗口的焦点不能借给当前会话。
+                let focus = platform::hwnd(target.focus);
+                (target.hwnd, target.pid) == binding
+                    && unsafe {
+                        focus == window
+                            || windows::Win32::UI::WindowsAndMessaging::IsChild(window, focus)
+                                .as_bool()
+                    }
+            })
+            .ok_or_else(|| "当前聊天会话没有可用的输入焦点，请打开聊天后重试。".into())
     }
     pub fn start(self: &Arc<Self>, app: &AppHandle) -> Result<()> {
         let _ = self.app.set(app.clone());
@@ -666,7 +708,7 @@ impl NativeState {
 #[cfg(windows)]
 #[path = "native/clipboard.rs"]
 mod clipboard;
-pub(crate) use clipboard::{clipboard_sequence, copy_phrase};
+pub(crate) use clipboard::{clipboard_sequence, copy_phrase, variable_text};
 #[path = "native/delivery_click.rs"]
 pub(crate) mod delivery_click;
 #[cfg(windows)]
@@ -1186,6 +1228,9 @@ mod platform {
     unsafe extern "system" fn keyboard_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if code >= 0 {
             if let Some(state) = HOOK_STATE.get() {
+                if state.filling_at(GetForegroundWindow().0 as i64) {
+                    return CallNextHookEx(None, code, w, l);
+                }
                 let key = &*(l.0 as *const KBDLLHOOKSTRUCT);
                 let message = w.0 as u32;
                 if key.dwExtraInfo != INTERNAL_INPUT_MARKER
@@ -1266,6 +1311,12 @@ mod platform {
             .contains(&(w.0 as u32))
         {
             if let Some(state) = HOOK_STATE.get() {
+                if state.variable_window.load(Ordering::Acquire) != 0 {
+                    let hit = WindowFromPoint((*(l.0 as *const MSLLHOOKSTRUCT)).pt);
+                    if state.filling_at(GetAncestor(hit, GA_ROOTOWNER).0 as i64) {
+                        return CallNextHookEx(None, code, w, l);
+                    }
+                }
                 if w.0 as u32 == WM_LBUTTONDOWN
                     && delivery_click::press(state, (*(l.0 as *const MSLLHOOKSTRUCT)).pt)
                 {
@@ -1466,8 +1517,19 @@ mod platform {
         // 从按下到 IPC 受理之间也不能允许焦点切走又切回。
         delivery_click::invalidate();
         if let Some(state) = HOOK_STATE.get().filter(|s| s.busy.load(Ordering::Acquire)) {
+            if event == EVENT_SYSTEM_FOREGROUND && state.filling_at(window.0 as i64) {
+                return;
+            }
             // 只在已交还原输入位置后监听，排除交接前的迟到事件。即使瞬间切回也不续发。
             if let Some((_, start, target)) = state.delivery_focus.lock().unwrap().as_ref() {
+                // 子编辑器失活时，Windows 会先向其顶层窗口报告焦点事件。
+                // 只放行交给本次填写窗的过渡，其他输入控件仍视为用户接管。
+                if event == EVENT_OBJECT_FOCUS
+                    && window == hwnd(target.hwnd)
+                    && state.filling_at(GetForegroundWindow().0 as i64)
+                {
+                    return;
+                }
                 if (time.wrapping_sub(*start) as i32) >= 0
                     && ((event == EVENT_SYSTEM_FOREGROUND && window != hwnd(target.hwnd))
                         || (event == EVENT_OBJECT_FOCUS
@@ -1617,7 +1679,7 @@ mod platform {
                                     *state.target.lock().unwrap() = Some(external.clone());
                                     last_external = Some(external);
                                 }
-                                dock.refresh_target(GetForegroundWindow());
+                                dock.refresh_target(&state, GetForegroundWindow());
                                 // 等待已排队的贴边／最小化动作结束，再真正显示并激活。
                                 if action != "common" {
                                     state.minimized.store(false, Ordering::Release);
@@ -1677,8 +1739,22 @@ mod platform {
                     })();
                     match result {
                         Ok(()) => {
-                            if next.dock && !previous.dock {
-                                dock.reconnect(&state, GetForegroundWindow());
+                            // 取消最后一个目标时恢复独立主窗，保留侧栏和底栏的开关偏好。
+                            if !next.dock_wecom
+                                && !next.dock_ding_talk
+                                && (previous.dock_wecom || previous.dock_ding_talk)
+                            {
+                                let mut mode = state.display_mode.lock().unwrap();
+                                if *mode == DisplayMode::Automatic {
+                                    *mode = DisplayMode::Standalone;
+                                }
+                            } else if (next.dock || next.dock_common)
+                                && ((next.dock && !previous.dock)
+                                    || (next.dock_common && !previous.dock_common)
+                                    || next.dock_wecom != previous.dock_wecom
+                                    || next.dock_ding_talk != previous.dock_ding_talk)
+                            {
+                                dock.reconnect(&state, GetForegroundWindow(), &previous, &next);
                             }
                             *state.settings.write().unwrap() = next;
                             for handle in [state.float_window.get(), state.candidate_window.get()]
@@ -1715,11 +1791,12 @@ mod platform {
                 if FRAME_CHANGED.swap(false, Ordering::AcqRel) {
                     last_move = Some(Instant::now());
                 }
-                dock.refresh_target(foreground);
+                dock.refresh_target(&state, foreground);
                 FOLLOW_TARGET.store(dock.target.map_or(0, |h| h.0 as i64), Ordering::Release);
                 delivery_click::set_chat(dock.target.map_or(0, |h| h.0 as i64));
                 // 快捷搜索在显示前已核验并固定目标，不能用上一轮巡检的外部窗口覆盖它。
                 if owned
+                    && !state.filling_at(foreground.0 as i64)
                     && !was_owned
                     && state
                         .management_windows
@@ -1750,7 +1827,7 @@ mod platform {
                     .unwrap()
                     .as_ref()
                     .is_some_and(|input| !input.valid_context(trigger_context));
-                if invalid_trigger {
+                if invalid_trigger && !state.filling_at(foreground.0 as i64) {
                     state.invalidate_trigger_input();
                 }
                 let timed = {
@@ -1818,7 +1895,7 @@ mod platform {
                 }
                 dock.update_common(&state, foreground);
                 dock.notify_delivery_visibility(&state);
-                let dock_enabled = state.settings.read().unwrap().dock;
+                let dock_enabled = state.settings.read().unwrap().dock_active();
                 let current = state.target.lock().unwrap().clone();
                 let target = (binding, dock_enabled, current);
                 if last_delivery_target.as_ref() != Some(&target) {
@@ -1912,25 +1989,34 @@ mod platform {
             }
         }
         /// 两处面板共用进程及窗口类型结论；同进程图片／视频窗口不能借用后台聊天关系。
-        unsafe fn reconnect(&mut self, state: &NativeState, foreground: HWND) {
+        unsafe fn reconnect(
+            &mut self,
+            state: &NativeState,
+            foreground: HWND,
+            previous: &crate::model::Settings,
+            settings: &crate::model::Settings,
+        ) {
             if *state.display_mode.lock().unwrap() == DisplayMode::Hidden {
                 return;
             }
             // 只切换展示关系，不将探测到的窗口写入实际投递的焦点快照。
-            if self.probe.reconnect(self.last_target, foreground) {
+            if self
+                .probe
+                .reconnect(self.last_target, foreground, previous, settings)
+            {
                 self.target_context = true;
                 let mut mode = state.display_mode.lock().unwrap();
-                if *mode != DisplayMode::Hidden {
+                if settings.dock_active() && *mode != DisplayMode::Hidden {
                     *mode = DisplayMode::Automatic;
                 }
             }
         }
-        unsafe fn refresh_target(&mut self, foreground: HWND) {
+        unsafe fn refresh_target(&mut self, state: &NativeState, foreground: HWND) {
             self.target_frame = None;
             let extend = self.target_context
                 && (foreground.0.is_null() || pid(foreground) == std::process::id());
             self.probe.observe(foreground, extend);
-            self.confirmed_target = self.probe.confirmed();
+            self.confirmed_target = self.probe.confirmed(&state.settings.read().unwrap());
             if self.confirmed_target.is_some() {
                 self.last_target = self.confirmed_target;
             }
@@ -1970,7 +2056,7 @@ mod platform {
             state.minimized.store(false, Ordering::Release);
             self.minimize = None;
             self.edge.reveal();
-            *state.display_mode.lock().unwrap() = if state.settings.read().unwrap().dock
+            *state.display_mode.lock().unwrap() = if state.settings.read().unwrap().dock_active()
                 && self.visible_target(foreground).is_some()
             {
                 DisplayMode::Automatic
@@ -2392,15 +2478,18 @@ mod platform {
             let visible = IsWindowVisible(main).as_bool();
             let (show, mode) = {
                 let mut mode = state.display_mode.lock().unwrap();
-                if !settings.dock && self.original_rect.is_some() && *mode != DisplayMode::Hidden {
+                if !settings.dock_active()
+                    && self.original_rect.is_some()
+                    && *mode != DisplayMode::Hidden
+                {
                     *mode = DisplayMode::Standalone;
                 }
                 let target_active = target.is_some_and(|target| foreground == target);
-                let show = mode.update(settings.dock, target.is_some(), target_active);
+                let show = mode.update(settings.dock_active(), target.is_some(), target_active);
                 (show, *mode)
             };
             self.target_context = target.is_some() && mode != DisplayMode::Hidden;
-            if !settings.dock || mode == DisplayMode::Standalone {
+            if !settings.dock_active() || mode == DisplayMode::Standalone {
                 self.main_follow.cancel();
                 MAIN_DOCKED.store(false, Ordering::Release);
                 if !show && !self.edge.clear(state, main) {
@@ -2413,7 +2502,7 @@ mod platform {
                         return;
                     }
                 };
-                if !settings.dock && restored.is_some() {
+                if !settings.dock_active() && restored.is_some() {
                     // 主动解除吸附已经选定当前位置；首次独立显示也不能再按其他前台窗口跨屏定位。
                     self.standalone_positioned.store(true, Ordering::Release);
                 }

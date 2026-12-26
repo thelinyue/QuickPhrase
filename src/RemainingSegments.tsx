@@ -1,3 +1,4 @@
+import { displayText } from './variables';
 import { useRef, useState } from 'react';
 import { call } from './api';
 import type { DeliveryReport, Segment } from './types';
@@ -39,7 +40,7 @@ export function RemainingSegments({ notice, refresh }: { notice: number; refresh
   return <div className="remaining-segments">
     {segments?.map(([index, segment]) => <label key={index}>
       <input type="checkbox" checked={selected.includes(index)} disabled={busy} onChange={e => setSelected(e.target.checked ? [...selected, index] : selected.filter(i => i !== index))} />
-      <span>第 {index + 1} 段　{segment.blocks.map(block => block.kind === 'text' ? block.text : '【' + block.name + '】').join('')}</span>
+      <span>第 {index + 1} 段　{segment.blocks.map(block => block.kind === 'text' ? displayText(block.text) : '【' + block.name + '】').join('')}</span>
     </label>)}
     {message && <div role="status">{message}</div>}
     <Button size="compact" busy={busy} disabled={!!segments && !selected.length} onClick={() => void handle()}>{segments ? '插入选中段落' : '查看剩余内容'}</Button>

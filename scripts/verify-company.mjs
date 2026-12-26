@@ -100,6 +100,22 @@ async function resizeCloud(width, height) {
 async function pickerWindow() {
   const picker = await until(() => browser.contexts()[0].pages().find(p => !p.isClosed() && p.url().includes('#company-picker?')));
   await picker.locator('.company-table tbody tr').first().waitFor();
+  const glass = await picker.evaluate(() => {
+    if (!document.documentElement.matches('[data-theme="windows"][data-native-acrylic]')) return null;
+    const style = selector => getComputedStyle(document.querySelector('.cloud-selection ' + selector));
+    return {
+      toolbar: style('.company-toolbar').backgroundColor,
+      cell: style('th').backgroundColor,
+      blur: style('thead').backdropFilter,
+      scroll: style('.company-table-wrap').scrollbarColor,
+    };
+  });
+  if (glass) {
+    assert.equal(glass.toolbar, 'rgba(0, 0, 0, 0)');
+    assert.equal(glass.cell, glass.toolbar);
+    assert.match(glass.blur, /blur/);
+    assert.ok(glass.scroll.endsWith('rgba(0, 0, 0, 0)'));
+  }
   return picker;
 }
 async function closeCloud() {

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { open } from '@tauri-apps/plugin-dialog';
+import { token, variablesOf } from './variables';
 import { Editor, TeamEditor } from './Editor';
 import { call, closeWindow } from './api';
 import type { Block, Library, Phrase } from './types';
@@ -202,4 +203,80 @@ it('云文件不存在时不能保存空附件话术，修改标题也保留加�
     fireEvent.change(screen.getByLabelText('话术标题（可不填）'), { target: { value: '新的标题' } }); expect(screen.getByRole('alert').textContent).toContain('云文件已回收或不存在');
     expect((screen.getByRole('button', { name: '确定' }) as HTMLButtonElement).disabled).toBe(true); expect(saved()).toBeUndefined();
   } finally { location.hash = previousHash; }
+});
+
+
+it('选中文字转成变量，跨段复用，同步改名和预览策略只保存定义', async () => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  const input = editor([{ kind: 'text', text: '您好客户！' }]);
+  select(input, 2, 4);
+  fireEvent.click(screen.getByRole('button', { name: '变量' }));
+  expect((screen.getByLabelText('变量名称') as HTMLInputElement).value).toBe('客户');
+  fireEvent.click(screen.getByRole('button', { name: '插入' }));
+  await waitFor(() => expect(input.querySelector('.variable-chip')?.textContent).toBe('客户'));
+  expect(input.textContent).toBe('您好客户！');
+  fireEvent.click(screen.getByRole('button', { name: '分段' }));
+  fireEvent.click(screen.getByRole('button', { name: '变量' }));
+  fireEvent.click(screen.getByRole('button', { name: '复用 客户' }));
+  fireEvent.click(input.querySelector('.variable-chip')!);
+  fireEvent.change(screen.getByLabelText('变量名称'), { target: { value: '姓名' } });
+  fireEvent.click(screen.getByRole('button', { name: '应用到全部引用' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  fireEvent.click(screen.getByLabelText('预览确认'));
+  fireEvent.click(screen.getByRole('button', { name: '确定' }));
+  await waitFor(() => expect(saved()?.segments.length).toBe(2));
+  for (const segment of saved().segments) {
+    expect(segment.blocks[0]).toMatchObject({ kind: 'text', text: expect.stringContaining('"name":"姓名"') });
+    expect(segment.blocks[0]).toMatchObject({ text: expect.stringContaining('"always":true') });
+  }
+});
+
+it('变量菜单保留光标，快捷项直接插入，Esc 和点击外部只关闭菜单', () => {
+  const input = editor([{ kind: 'text', text: '【】外网链接速度慢' }]);
+  const trigger = screen.getByRole('button', { name: '变量' });
+  expect(trigger.querySelector('svg')).toBeTruthy();
+  expect(screen.queryByLabelText('预览确认')).toBeNull();
+  select(input, 1);
+  fireEvent.click(trigger);
+  expect(screen.queryByText('已有变量')).toBeNull();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByText('新建变量')).toBeNull();
+  expect(closeWindow).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  fireEvent.pointerDown(input);
+  expect(screen.queryByText('新建变量')).toBeNull();
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole('button', { name: '剪贴板' }));
+  expect(input.textContent).toBe('【剪贴板】外网链接速度慢');
+  expect(input.querySelector('.variable-chip')?.getAttribute('title')).toContain('剪贴板 · 必填 · 去除首尾空格');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect((screen.getByLabelText('预览确认') as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: '预览确认说明' }));
+  expect(screen.getByRole('region').textContent).toContain('共享或成员话术');
+});
+
+it('同名文本与快捷日期分别保存，沿用原有确认策略，复用日期不再创建新变量', async () => {
+  const text = token({ name: '当前日期', kind: 'text', always: true });
+  const input = editor([{ kind: 'text', text }]);
+  expect((screen.getByLabelText('预览确认') as HTMLInputElement).checked).toBe(true);
+  for (let i = 0; i < 2; i++) {
+    fireEvent.click(screen.getByRole('button', { name: '变量' }));
+    fireEvent.click(screen.getByRole('button', { name: '当前日期' }));
+  }
+  expect(Array.from(input.querySelectorAll('.variable-chip'), el => el.textContent)).toEqual(['当前日期', '当前日期2', '当前日期2']);
+  fireEvent.click(screen.getByLabelText('预览确认'));
+  fireEvent.click(screen.getByRole('button', { name: '确定' }));
+  await waitFor(() => expect(saved()?.segments[0].blocks[0]).toMatchObject({ text: expect.stringContaining('"kind":"datetime"') }));
+  expect(variablesOf(saved()).map(field => field.always)).toEqual([false, false]);
+});
+
+it('WebView2 把光标留在变量文字末尾时，下一次插入仍保存为相邻的独立变量', async () => {
+  const input = editor([{ kind: 'text', text: token({ name: '客户', kind: 'text' }) }]);
+  const selection = window.getSelection()!;
+  selection.collapse(input.querySelector('.variable-chip')!.firstChild, 2);
+  fireEvent.click(screen.getByRole('button', { name: '变量' }));
+  fireEvent.click(screen.getByRole('button', { name: '当前时间' }));
+  expect(input.querySelectorAll(':scope > .variable-chip')).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: '确定' }));
+  await waitFor(() => expect(variablesOf(saved()).map(field => field.name)).toEqual(['客户', '当前时间']));
 });

@@ -17,7 +17,6 @@ pub enum Mode {
 pub struct DeliveryReport {
     pub status: String,
     pub mode: Mode,
-    pub draft_protected: bool,
     pub total_segments: usize,
     /// 包含结果不确定的当前段，恢复入口只能选择其后的完整段。
     pub touched_segments: usize,
@@ -82,9 +81,6 @@ impl DeliveryState {
 pub trait DeliveryDriver {
     fn segment(&self, _current: usize, _total: usize) {}
     fn prepare(&mut self) -> Result<()>;
-    fn effective_mode(&mut self, mode: Mode, _settings: &Settings) -> Result<Mode> {
-        Ok(mode)
-    }
     fn interval(&self, _completed: usize, _total: usize) {}
     fn ensure_target(&mut self) -> Result<()>;
     fn paste(&mut self, block: &Block) -> Result<()>;
@@ -99,7 +95,8 @@ pub trait DeliveryDriver {
     }
     /// 最后一次插入已提交，只等待目标读取剪贴板；保留发送锁，不再因用户接管输入而报中断。
     fn settle(&mut self, millis: u64);
-    fn finish(&mut self) -> Result<()>;
+    /// 仅在最后一段发送键已提交后调用。清理结果不能将已发送的内容标为可重试。
+    fn clear_sent_clipboard(&mut self);
     /// 清理触发输入本身也是已执行步骤，即使第一块尚未粘贴也必须报告中断。
     fn input_change(&self) -> Option<&'static str> {
         None
@@ -118,8 +115,10 @@ pub async fn await_preparation<T>(
             biased;
             _ = tick.tick() => check()?,
             result = &mut work => {
+                // 取消填写会销毁窗口，不能让随后的焦点变化覆盖原始取消原因。
+                let value = result?;
                 check()?;
-                return result;
+                return Ok(value);
             }
         }
     }
@@ -144,7 +143,6 @@ pub fn execute(
     let mut report = DeliveryReport {
         status: "submitted".into(),
         mode,
-        draft_protected: false,
         total_segments: segments.len(),
         touched_segments: 0,
         completed_segments: 0,
@@ -156,6 +154,7 @@ pub fn execute(
         notice_stored: false,
     };
     let mut send_key_pending = false;
+    let mut text_ready = false;
     let work = (|| -> Result<()> {
         if segments.is_empty()
             || segments.iter().any(|s| {
@@ -167,10 +166,9 @@ pub fn execute(
             return Err("话术含空段，已停止投递。".into());
         }
         driver.prepare()?;
-        report.mode = driver.effective_mode(mode, settings)?;
-        report.draft_protected = mode != report.mode;
-        let mode = report.mode;
+        // 发送始终按用户指定的模式提交，旧库的草稿设置不再改变本次操作。
         for (si, segment) in segments.iter().enumerate() {
+            text_ready = false;
             driver.segment(si + 1, segments.len());
             if cancel.load(Ordering::Acquire) {
                 return Err("操作已停止，已执行的内容不会自动重发。".into());
@@ -213,6 +211,7 @@ pub fn execute(
                 report.last_step = "paste";
                 driver.confirm_paste()?;
                 if mode == Mode::Send && matches!(block, Block::Text { .. }) {
+                    text_ready = blocks.peek().is_none();
                     driver.pause_after_text(cancel)?;
                 } else if mode == Mode::Send || blocks.peek().is_some() || si + 1 < segments.len() {
                     driver.pause(compatibility_delay(block), cancel)?;
@@ -225,6 +224,7 @@ pub fn execute(
                 send_key_pending = true;
                 driver.send_key(settings.enter == "ctrl-enter")?;
                 send_key_pending = false;
+                text_ready = false;
                 report.last_step = "sendKey";
             }
             report.completed_segments += 1;
@@ -249,6 +249,13 @@ pub fn execute(
             Some(step) => format!("{error}；{step}，不会自动重试或回填。"),
             None => error,
         };
+        let error = if send_key_pending {
+            format!("发送键结果待核对，请检查聊天窗口。{error}")
+        } else if text_ready {
+            format!("本段已粘贴，未发送，请核对输入框。{error}")
+        } else {
+            error
+        };
         report.error = Some(if report.completed_blocks > 0 {
             let target = if report.mode == Mode::Insert {
                 "目标输入区"
@@ -262,13 +269,8 @@ pub fn execute(
         } else {
             error
         });
-    }
-    if let Err(error) = driver.finish() {
-        report.status = "interrupted".into();
-        report.error = Some(match report.error {
-            Some(previous) => format!("{previous}；{error}"),
-            None => error,
-        });
+    } else if mode == Mode::Send {
+        driver.clear_sent_clipboard();
     }
     if report.completed_segments > 0 {
         if let Some(message) = &mut report.error {
@@ -291,6 +293,7 @@ pub fn execute(
         if report.touched_segments > report.completed_segments {
             let state = match send_key_pending {
                 true => "发送键结果待核对",
+                _ if text_ready => "已粘贴，未提交本段发送键",
                 _ if report.mode == Mode::Send => "粘贴待核对，未提交本段发送键",
                 _ => "输入区内容待核对",
             };
@@ -434,8 +437,8 @@ mod tests {
             }
         }
         fn settle(&mut self, _: u64) {}
-        fn finish(&mut self) -> Result<()> {
-            Ok(())
+        fn clear_sent_clipboard(&mut self) {
+            self.calls.push("清空剪贴板".into());
         }
     }
     fn segments() -> Vec<Segment> {
@@ -462,6 +465,41 @@ mod tests {
             },
         ]
     }
+    #[test]
+    fn legacy_draft_settings_do_not_change_send_or_insert() {
+        use crate::model::DraftPolicy;
+        for policy in [DraftPolicy::Insert, DraftPolicy::Stop, DraftPolicy::Append] {
+            let mut driver = Fake {
+                calls: vec![],
+                fail_after: usize::MAX,
+                cancel_after_paste: None,
+                reject_confirmation: false,
+            };
+            let settings = Settings {
+                draft_policy: policy,
+                ..Settings::default()
+            };
+            let cancel = AtomicBool::new(false);
+            let report = execute(&segments(), Mode::Send, &settings, &mut driver, &cancel);
+            assert_eq!(report.mode, Mode::Send);
+            assert_eq!(
+                driver.calls,
+                [
+                    "文字",
+                    "图片",
+                    "文件",
+                    "Enter",
+                    "第二段",
+                    "Enter",
+                    "清空剪贴板"
+                ]
+            );
+            driver.calls.clear();
+            execute(&segments(), Mode::Insert, &settings, &mut driver, &cancel);
+            assert_eq!(driver.calls, ["文字", "图片", "文件", "\r\n", "第二段"]);
+        }
+    }
+
     #[test]
     fn empty_segment_never_submits_a_draft_even_after_a_valid_segment() {
         let mut driver = Fake {
@@ -501,7 +539,15 @@ mod tests {
         let r = execute(&segments(), Mode::Send, &s, &mut d, &AtomicBool::new(false));
         assert_eq!(
             d.calls,
-            vec!["文字", "图片", "文件", "Ctrl+Enter", "第二段", "Ctrl+Enter"]
+            vec![
+                "文字",
+                "图片",
+                "文件",
+                "Ctrl+Enter",
+                "第二段",
+                "Ctrl+Enter",
+                "清空剪贴板"
+            ]
         );
         assert_eq!(r.completed_segments, 2);
     }
@@ -523,7 +569,7 @@ mod tests {
             &mut driver,
             &AtomicBool::new(false),
         );
-        assert_eq!(driver.calls, [" 甲\n乙 🙂", "Enter"]);
+        assert_eq!(driver.calls, [" 甲\n乙 🙂", "Enter", "清空剪贴板"]);
         assert_eq!(report.completed_blocks, 3);
         assert_eq!(report.touched_segments, 1);
     }

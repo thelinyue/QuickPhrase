@@ -2115,6 +2115,7 @@ impl TeamClient {
         new_assets: &mut Vec<String>,
         selections: &[CompanySelection],
     ) -> Result<wire::Phrase> {
+        crate::variables::validate(&p.segments)?;
         CompanySelection::validate(p, selections)?;
         let reference = wire::ContentRef::from_key(&p.id);
         if reference

@@ -1,0 +1,696 @@
+//! 变量定义随原有文字块同步。只有用户发起投递或复制时在副本上展开，填写值不回写话术。
+use crate::{
+    model::{Block, Result, Segment},
+    native,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    sync::{atomic::Ordering, Mutex},
+};
+use tauri::Manager;
+use tokio::sync::oneshot;
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+const PREFIX: &str = "⟦QP1:";
+const INVALID: &str = "话术变量配置无效，请编辑话术后重试。";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Field {
+    name: String,
+    kind: String,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    always: bool,
+    #[serde(default)]
+    initial: String,
+    #[serde(default)]
+    options: Vec<String>,
+    #[serde(default)]
+    custom: bool,
+    #[serde(default)]
+    multiline: bool,
+    #[serde(default)]
+    trim: bool,
+    #[serde(default)]
+    format: String,
+    #[serde(default)]
+    pattern: String,
+}
+
+type Values = HashMap<String, String>;
+
+// 只扫描原始文字一次，填入的内容即使与标记相同，也不会触发第二次展开。
+fn replace(text: &str, mut value: impl FnMut(Field) -> Result<String>) -> Result<String> {
+    let mut rest = text;
+    let mut result = String::new();
+    while let Some((before, token)) = rest.split_once(PREFIX) {
+        let (json, tail) = token.split_once('⟧').ok_or(INVALID)?;
+        let field = serde_json::from_str(json).map_err(|_| INVALID)?;
+        result.push_str(before);
+        result.push_str(&value(field)?);
+        rest = tail;
+    }
+    result.push_str(rest);
+    Ok(result)
+}
+
+pub(crate) fn summary(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(PREFIX) {
+        return text.into();
+    }
+    replace(text, |field| Ok(format!("⟦{}⟧", field.name)))
+        .map(Into::into)
+        .unwrap_or_else(|_| text.into())
+}
+
+pub(crate) fn has_variables(segments: &[Segment]) -> bool {
+    segments
+        .iter()
+        .flat_map(|s| &s.blocks)
+        .any(|b| matches!(b, Block::Text { text } if text.contains(PREFIX)))
+}
+
+fn fields(segments: &[Segment]) -> Result<Vec<Field>> {
+    let mut fields: Vec<Field> = Vec::new();
+    for block in segments.iter().flat_map(|segment| &segment.blocks) {
+        if let Block::Text { text } = block {
+            if !text.contains(PREFIX) {
+                continue;
+            }
+            replace(text, |field| {
+                if let Some(previous) = fields.iter().find(|f| f.name == field.name) {
+                    if *previous != field {
+                        return Err("同名变量的定义不一致，请在编辑器中统一修改。".into());
+                    }
+                } else {
+                    validate_variable(&field)?;
+                    fields.push(field);
+                }
+                Ok(String::new())
+            })?;
+        }
+    }
+    Ok(fields)
+}
+
+pub(crate) fn validate(segments: &[Segment]) -> Result<()> {
+    fields(segments).map(|_| ())
+}
+
+fn pattern(source: &str) -> Result<regex::Regex> {
+    regex::RegexBuilder::new(&format!(r"\A(?:{source})\z"))
+        .size_limit(1024 * 1024)
+        .build()
+        .map_err(|_| "自定义格式无效或过于复杂，请检查正则表达式。".into())
+}
+
+fn validate_variable(field: &Field) -> Result<()> {
+    let choice = matches!(field.kind.as_str(), "single" | "multiple");
+    if field.name.trim().is_empty()
+        || field.name.contains(['\n', '\r', '⟦', '⟧'])
+        || !matches!(
+            field.kind.as_str(),
+            "text" | "clipboard" | "single" | "multiple" | "datetime"
+        )
+        || (choice
+            && (field.options.is_empty()
+                || field
+                    .options
+                    .iter()
+                    .any(|v| v.trim().is_empty() || v.contains('、'))))
+    {
+        return Err(INVALID.into());
+    }
+    if field.format == "custom" {
+        if field.pattern.is_empty() {
+            return Err("请输入自定义格式。".into());
+        }
+        pattern(&field.pattern)?;
+    }
+    if !field.initial.is_empty() {
+        check_value(field, &field.initial)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn check_variable(field: Field) -> Result<()> {
+    validate_variable(&field)
+}
+
+fn check_value(field: &Field, value: &str) -> Result<()> {
+    if value.trim().is_empty() {
+        return if field.required {
+            Err(format!("请填写「{}」。", field.name))
+        } else {
+            Ok(())
+        };
+    }
+    let valid = match field.kind.as_str() {
+        "single" => field.custom || field.options.iter().any(|item| item == value),
+        "multiple" => {
+            field.custom
+                || value
+                    .split('、')
+                    .all(|v| field.options.iter().any(|item| item == v))
+        }
+        "datetime" => match field.format.as_str() {
+            "time" => pattern(r"(?:[01]\d|2[0-3]):[0-5]\d")?.is_match(value),
+            "date" => pattern(r"\d{4}-\d{2}-\d{2}")?.is_match(value),
+            "datetime" => pattern(r"\d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d")?.is_match(value),
+            _ => false,
+        },
+        _ => match field.format.as_str() {
+            "" | "any" => true,
+            "digits" => value.bytes().all(|c| c.is_ascii_digit()),
+            "alphanumeric" => value.bytes().all(|c| c.is_ascii_alphanumeric()),
+            "phone" => pattern(r"1[3-9][0-9]{9}")?.is_match(value),
+            "email" => pattern(r"[^@\s]+@[^@\s]+\.[^@\s]+")?.is_match(value),
+            "url" => tauri::Url::parse(value)
+                .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host()),
+            "custom" => pattern(&field.pattern)?.is_match(value),
+            _ => false,
+        },
+    };
+    if !valid || value.contains('\0') {
+        return Err(format!("「{}」格式不正确，请检查后重试。", field.name));
+    }
+    Ok(())
+}
+
+fn defaults(fields: &[Field], clipboard: Option<&str>) -> Values {
+    let now = unsafe { GetLocalTime() };
+    let date = format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay);
+    let time = format!("{:02}:{:02}", now.wHour, now.wMinute);
+    fields
+        .iter()
+        .map(|f| {
+            let value = match f.kind.as_str() {
+                "clipboard" => {
+                    let text = clipboard.unwrap_or_default();
+                    let text = if f.trim { text.trim() } else { text };
+                    if text.is_empty() || check_value(f, text).is_err() {
+                        f.initial.clone()
+                    } else {
+                        text.to_owned()
+                    }
+                }
+                "datetime" if f.initial.is_empty() => match f.format.as_str() {
+                    "time" => time.clone(),
+                    "date" => date.clone(),
+                    _ => format!("{date} {time}"),
+                },
+                _ => f.initial.clone(),
+            };
+            (f.name.clone(), value)
+        })
+        .collect()
+}
+
+fn expand(segments: &mut [Segment], values: &Values) -> Result<()> {
+    let mut count = 0;
+    for segment in segments {
+        for block in &mut segment.blocks {
+            if let Block::Text { text } = block {
+                *text = replace(text, |field| {
+                    values
+                        .get(&field.name)
+                        .cloned()
+                        .ok_or_else(|| INVALID.into())
+                })?;
+                count += text.chars().count();
+                if count > 5000 {
+                    return Err("填入变量后话术超过 5000 字，请缩短内容。".into());
+                }
+            }
+        }
+        segment
+            .blocks
+            .retain(|block| !matches!(block, Block::Text { text } if text.is_empty()));
+        if segment
+            .blocks
+            .iter()
+            .all(|block| matches!(block, Block::Text { text } if text.trim().is_empty()))
+        {
+            return Err("填入变量后存在空段，请补充内容。".into());
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+pub(crate) struct Candidate {
+    pub(crate) text: String,
+    pub(crate) sequence: Option<u32>,
+    values: Values,
+}
+
+/// 键盘钩子不打开剪贴板。后台只读一次本次候选共用的文本，提交时复用预览值并复核序号。
+pub(crate) fn preview_candidates(
+    phrases: &[crate::model::Phrase],
+    owner: i64,
+) -> HashMap<String, Candidate> {
+    let mut previews = HashMap::new();
+    let sequence = native::clipboard_sequence();
+    let clipboard = std::cell::OnceCell::new();
+    for phrase in phrases {
+        let Ok(fields) = fields(&phrase.segments) else {
+            continue;
+        };
+        if fields.is_empty() {
+            continue;
+        }
+        let uses_clipboard = fields.iter().any(|f| f.kind == "clipboard");
+        let input = if uses_clipboard {
+            clipboard
+                .get_or_init(|| native::variable_text(owner))
+                .as_deref()
+        } else {
+            None
+        };
+        let values = defaults(&fields, input);
+        let mut preview = phrase.clone();
+        for block in preview.segments.iter_mut().flat_map(|s| &mut s.blocks) {
+            if let Block::Text { text } = block {
+                if let Ok(rendered) = replace(text, |field| {
+                    let value = &values[&field.name];
+                    Ok(if value.is_empty() {
+                        format!("⟦{}⟧", field.name)
+                    } else {
+                        value.clone()
+                    })
+                }) {
+                    *text = rendered;
+                }
+            }
+        }
+        previews.insert(
+            phrase.id.clone(),
+            Candidate {
+                text: preview.text(),
+                sequence: uses_clipboard.then_some(sequence),
+                values,
+            },
+        );
+    }
+    previews
+}
+
+pub(crate) async fn fill<'a>(
+    app: &'a tauri::AppHandle,
+    state: &'a crate::AppState,
+    owner: i64,
+    segments: &mut [Segment],
+    delivery: Option<&mut Confirmation>,
+    shared: bool,
+    candidate: Option<&Candidate>,
+) -> Result<Option<Panel<'a>>> {
+    let fields = fields(segments)?;
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let uses_clipboard = fields.iter().any(|f| f.kind == "clipboard");
+    let retry = delivery.as_ref().and_then(|d| d.retry(app, &fields));
+    let retrying = retry.is_some();
+    let mut values = if let Some(candidate) = candidate {
+        if candidate
+            .sequence
+            .is_some_and(|seq| seq != native::clipboard_sequence())
+            || fields
+                .iter()
+                .any(|f| !candidate.values.contains_key(&f.name))
+        {
+            return Err("候选内容或剪贴板已变化，请重新触发话术。".into());
+        }
+        retry.unwrap_or_else(|| candidate.values.clone())
+    } else if let Some(values) = retry {
+        values
+    } else {
+        let clipboard = if uses_clipboard {
+            tauri::async_runtime::spawn_blocking(move || native::variable_text(owner))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        defaults(&fields, clipboard.as_deref())
+    };
+    // 他人可修改的模板不能悄悄把本机剪贴板拼进消息，需由使用者查看最终正文。
+    let mut panel = None;
+    if retrying
+        || (shared && uses_clipboard)
+        || fields
+            .iter()
+            .any(|f| f.always || check_value(f, &values[&f.name]).is_err())
+    {
+        let preview = segments
+            .iter()
+            .map(|s| {
+                s.blocks
+                    .iter()
+                    .map(|b| match b {
+                        Block::Text { text } => text.clone(),
+                        Block::File { name, .. } | Block::Image { name, .. } => {
+                            format!("【{name}】")
+                        }
+                    })
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mode = delivery.as_ref().map(|d| d.mode);
+        let (window, answer) = prompt(
+            app,
+            state,
+            Form {
+                fields: fields.clone(),
+                values,
+                preview,
+                action: match mode {
+                    Some(crate::Mode::Send) => "发送",
+                    Some(crate::Mode::Insert) => "插入",
+                    None => "复制",
+                }
+                .into(),
+            },
+            mode.is_some(),
+        )
+        .await?;
+        values = answer;
+        if let Some(delivery) = delivery {
+            delivery.answer = Some((fields, values.clone()));
+        }
+        panel = Some(window);
+    }
+    expand(segments, &values)?;
+    Ok(panel)
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct Form {
+    fields: Vec<Field>,
+    values: Values,
+    preview: String,
+    action: String,
+}
+
+struct Pending {
+    label: String,
+    form: Form,
+    answer: oneshot::Sender<Values>,
+}
+#[derive(Default)]
+pub(crate) struct Prompts {
+    pending: Mutex<Option<Pending>>,
+    retry: Mutex<Option<Confirmation>>,
+}
+
+/// 只允许紧接着的同一次话术重选带回填写值，始终再次确认。切库、切账号、
+/// 更换目标、复制新内容或提交过粘贴后都不能沿用。填写值只短暂保存在内存。
+pub(crate) struct Confirmation {
+    operation: u64,
+    epoch: u64,
+    key: String,
+    target: native::TargetContext,
+    mode: crate::Mode,
+    sequence: u32,
+    answer: Option<(Vec<Field>, Values)>,
+}
+
+impl Confirmation {
+    pub fn new(
+        operation: u64,
+        epoch: u64,
+        key: &str,
+        target: &native::TargetContext,
+        mode: crate::Mode,
+    ) -> Self {
+        Self {
+            operation,
+            epoch,
+            key: key.to_owned(),
+            target: target.clone(),
+            mode,
+            sequence: native::clipboard_sequence(),
+            answer: None,
+        }
+    }
+
+    fn retry(&self, app: &tauri::AppHandle, fields: &[Field]) -> Option<Values> {
+        let last = app.state::<Prompts>().retry.lock().unwrap().take()?;
+        let (previous, values) = last.answer?;
+        (last.operation + 1 == self.operation
+            && last.epoch == self.epoch
+            && last.key == self.key
+            && last.target == self.target
+            && last.mode == self.mode
+            && last.sequence == self.sequence
+            && previous == fields)
+            .then_some(values)
+    }
+
+    pub fn retain(self, app: &tauri::AppHandle) {
+        if self.answer.is_none() || self.sequence != native::clipboard_sequence() {
+            return;
+        }
+        let operation = self.operation;
+        *app.state::<Prompts>().retry.lock().unwrap() = Some(self);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let prompts = app.state::<Prompts>();
+            let mut last = prompts.retry.lock().unwrap();
+            if last.as_ref().is_some_and(|d| d.operation == operation) {
+                last.take();
+            }
+        });
+    }
+}
+
+#[tauri::command]
+pub(crate) fn variable_form(window: tauri::Window, state: tauri::State<Prompts>) -> Result<Form> {
+    state
+        .pending
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|p| p.label == window.label())
+        .map(|p| p.form.clone())
+        .ok_or_else(|| "本次填写已结束。".into())
+}
+
+#[tauri::command]
+pub(crate) fn submit_variables(
+    window: tauri::Window,
+    state: tauri::State<Prompts>,
+    values: Values,
+) -> Result<()> {
+    let mut pending = state.pending.lock().unwrap();
+    let current = pending
+        .as_ref()
+        .filter(|p| p.label == window.label())
+        .ok_or("本次填写已结束。")?;
+    for field in &current.form.fields {
+        check_value(field, values.get(&field.name).ok_or(INVALID)?)?;
+    }
+    native::consume_delivery_key(Some(0x0D));
+    let _ = pending.take().unwrap().answer.send(values);
+    Ok(())
+}
+
+/// 系统关闭和页内取消都结束同一次请求。只等 WebView 销毁会让隐藏窗口一直占用发送锁。
+pub(crate) fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if !window.label().starts_with("variables-") {
+        return;
+    }
+    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        api.prevent_close();
+    } else if !matches!(event, tauri::WindowEvent::Destroyed) {
+        return;
+    }
+    let state = window.state::<Prompts>();
+    let mut pending = state.pending.lock().unwrap();
+    if pending.as_ref().is_some_and(|p| p.label == window.label()) {
+        pending.take();
+    }
+}
+
+/// 等待中取消、切换账号、关闭窗口都要释放表单和原生输入例外。每次使用独立窗口身份，
+/// 延迟到达的旧窗口消息不能读取或提交下一次操作的值。
+pub(crate) struct Panel<'a> {
+    pub handle: i64,
+    state: &'a crate::AppState,
+    prompts: tauri::State<'a, Prompts>,
+    window: tauri::WebviewWindow,
+}
+impl Drop for Panel<'_> {
+    fn drop(&mut self) {
+        self.state
+            .native
+            .variable_window
+            .store(0, Ordering::Release);
+        self.prompts.pending.lock().unwrap().take();
+        let _ = self.window.destroy();
+    }
+}
+
+async fn prompt<'a>(
+    app: &'a tauri::AppHandle,
+    state: &'a crate::AppState,
+    form: Form,
+    restore_focus: bool,
+) -> Result<(Panel<'a>, Values)> {
+    // 复制没有外部输入目标，菜单关闭期间系统前台可能为空，也无需激活先前窗口。
+    let source = unsafe { GetForegroundWindow() }.0 as i64;
+    if restore_focus && source == 0 {
+        return Err("请重新聚焦输入框后再试。".into());
+    }
+    let label = format!("variables-{}", crate::model::id());
+    let height = (244.0 + form.fields.len() as f64 * 49.0).min(520.0);
+    let prompts = app.state::<Prompts>();
+    let (tx, rx) = oneshot::channel();
+    *prompts.pending.lock().unwrap() = Some(Pending {
+        label: label.clone(),
+        form,
+        answer: tx,
+    });
+    let window = tauri::WebviewWindowBuilder::new(
+        app,
+        label,
+        tauri::WebviewUrl::App("index.html#variables".into()),
+    )
+    .title("填写话术 · 闪语")
+    .inner_size(400.0, height)
+    .min_inner_size(300.0, 220.0)
+    .center()
+    .decorations(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .focused(false)
+    .visible(false)
+    .general_autofill_enabled(false)
+    .browser_accelerator_keys(false)
+    .build()
+    .map_err(|_| {
+        prompts.pending.lock().unwrap().take();
+        "无法打开变量填写窗口，请重试。"
+    })?;
+    let mut panel = Panel {
+        handle: 0,
+        state,
+        prompts,
+        window,
+    };
+    let window = &panel.window;
+    let handle = window.hwnd().map_err(|_| "无法定位填写窗口。")?.0 as i64;
+    panel.handle = handle;
+    if (restore_focus && unsafe { GetForegroundWindow() }.0 as i64 != source)
+        || state.delivery.cancelled.load(Ordering::Acquire)
+    {
+        return Err("目标已变化，请重新触发话术。".into());
+    }
+    state
+        .native
+        .variable_window
+        .store(handle, Ordering::Release);
+    window
+        .show()
+        .and_then(|_| window.set_focus())
+        .map_err(|_| "无法激活填写窗口。")?;
+    let values = rx.await.map_err(|_| "已取消填写。")?;
+    // 保持窗口和键鼠例外有效，直到投递驱动确认原会话的输入控件已就绪。
+    Ok((panel, values))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn segment(text: &str) -> Segment {
+        Segment {
+            blocks: vec![Block::Text { text: text.into() }],
+        }
+    }
+    #[test]
+    fn substitution_preserves_media_and_never_reinterprets_values() {
+        let marker = r#"⟦QP1:{"name":"姓名","kind":"text","required":true}⟧"#;
+        let mut segments = vec![segment(&format!("您好 {marker}")), segment(marker)];
+        let image = Block::Image {
+            path: "image.png".into(),
+            name: "图片".into(),
+        };
+        segments[0].blocks.push(image.clone());
+        let original = serde_json::to_string(&segments).unwrap();
+        let definitions = fields(&segments).unwrap();
+        assert_eq!(definitions.len(), 1);
+        assert!(check_value(&definitions[0], " ").is_err());
+        assert_eq!(summary(marker), "⟦姓名⟧");
+        expand(
+            &mut segments,
+            &Values::from([("姓名".into(), marker.into())]),
+        )
+        .unwrap();
+        assert_eq!(segments[0].blocks[1], image);
+        assert_eq!(serde_json::to_string(&segments).unwrap(), original);
+        assert!(fields(&[segment("{{姓名}} 普通话术")]).unwrap().is_empty());
+    }
+    #[test]
+    fn clipboard_and_choices_validate_without_system_input() {
+        let segments = vec![segment(
+            r#"⟦QP1:{"name":"编号","kind":"clipboard","required":true,"trim":true,"format":"custom","pattern":"[A-Z]{2}[0-9]{2}"}⟧⟦QP1:{"name":"状态","kind":"single","options":["开","关"],"initial":"开"}⟧⟦QP1:{"name":"内容","kind":"multiple","options":["甲","乙"]}⟧⟦QP1:{"name":"日期","kind":"datetime","format":"date"}⟧"#,
+        )];
+        let f = fields(&segments).unwrap();
+        let values = defaults(&f, Some(" AB12\r\n"));
+        assert_eq!(values["编号"], "AB12");
+        assert_eq!(values["状态"], "开");
+        assert!(check_value(&f[3], &values["日期"]).is_ok());
+        assert!(check_value(&f[1], "其他").is_err());
+        assert!(check_value(&f[2], "甲、乙").is_ok());
+        assert!(check_value(&f[2], "甲、未知").is_err());
+        assert!(defaults(&f, Some("AB123"))["编号"].is_empty());
+        assert!(defaults(&f, None)["编号"].is_empty());
+    }
+    #[test]
+    fn synced_and_shared_text_round_trip_without_filled_values() {
+        let token = r#"⟦QP1:{"name":"客户","kind":"text","initial":"访客"}⟧"#;
+        let private: shanyu_team_model::private::Phrase = serde_json::from_value(serde_json::json!({
+            "id":"p", "rootId":"root", "groupId":null, "title":"回访", "color":"", "background":"",
+            "shortcut":"", "position":0, "segments":[segment(token),segment(token)]
+        })).unwrap();
+        let shared = private.content();
+        shanyu_team_model::validate_phrase(&shared).unwrap();
+        let mut segments: Vec<Segment> =
+            serde_json::from_value(serde_json::to_value(&shared.segments).unwrap()).unwrap();
+        assert_eq!(fields(&segments).unwrap().len(), 1);
+        expand(
+            &mut segments,
+            &Values::from([("客户".into(), "本次填写".into())]),
+        )
+        .unwrap();
+        assert_eq!(segments, vec![segment("本次填写"), segment("本次填写")]);
+        assert!(!serde_json::to_string(&private)
+            .unwrap()
+            .contains("本次填写"));
+        assert_eq!(shared.text(), format!("{token}\n{token}"));
+    }
+
+    #[test]
+    fn invalid_or_empty_templates_fail_before_paste() {
+        assert!(fields(&[segment("⟦QP1:{")]).is_err());
+        assert!(fields(&[segment(
+            r#"⟦QP1:{"name":"一","kind":"text"}⟧⟦QP1:{"name":"一","kind":"clipboard"}⟧"#
+        )])
+        .is_err());
+        let mut segments = vec![segment(r#"⟦QP1:{"name":"一","kind":"text"}⟧"#)];
+        assert!(expand(
+            &mut segments.clone(),
+            &Values::from([("一".into(), "X".repeat(5001))])
+        )
+        .is_err());
+        assert!(expand(&mut segments, &Values::from([("一".into(), String::new())])).is_err());
+    }
+}

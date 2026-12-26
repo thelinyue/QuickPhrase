@@ -12,6 +12,7 @@ public static class ShanyuTestHost {
     [DllImport("user32.dll")] static extern void NotifyWinEvent(uint eventId,IntPtr hwnd,int objectId,int childId);
     [DllImport("user32.dll",SetLastError=true)] static extern bool OpenClipboard(IntPtr window);
     [DllImport("user32.dll")] static extern bool CloseClipboard();
+    [DllImport("user32.dll")] static extern int CountClipboardFormats();
     [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
     [DllImport("user32.dll")] static extern IntPtr GetOpenClipboardWindow();
@@ -239,6 +240,10 @@ public static class ShanyuTestHost {
                     try {if(!EmptyClipboard())throw new InvalidOperationException("无法清空测试剪贴板。");SetClipboardData(format,IntPtr.Zero);}
                     finally {CloseClipboard();}
                     ownClipboard=GetClipboardSequenceNumber();Record("test-copy-delayed",IsClipboardFormatAvailable(format));
+                }
+                if(action=="inspect-clipboard") {
+                    if(command.ContainsKey("text")) Record("clipboard-check", Clipboard.GetText()==(string)command["text"]);
+                    else Record("clipboard-check", CountClipboardFormats()==0);
                 }
                 // 清理仅认领指定隔离客户端当前拥有的序号；用户后来复制的内容不属于测试。
                 if(action=="adopt") {

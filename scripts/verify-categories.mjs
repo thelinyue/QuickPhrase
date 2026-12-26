@@ -821,7 +821,8 @@ try {
   await check('话术和两处短语双击各发送一次，短语单击插入，搜索保留双击设置', async () => {
     await click(settings.getByRole('button', { name: '常用设置', exact: true }));
     assert.equal((await invoke('get_library')).settings.phraseDoubleClick, 'insert'); assert.equal((await invoke('get_library')).settings.commonSingleClick, 'insert');
-    await choose(settings, '停止发送');
+    assert.equal(await settings.getByText('输入框有内容', { exact: true }).count(), 0);
+    await invoke('patch_settings', { patch: { draftPolicy: 'stop' } });
     await settings.screenshot({ path: path.join(evidence, 'switches.png') });
     assert.equal((await invoke('get_library')).settings.draftPolicy, 'stop');
     const doubleRow = settings.locator('.settings-row').filter({ hasText: '搜索结果双击' });
@@ -893,7 +894,7 @@ try {
     await click(page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true }));
     await waitMain(() => document.querySelector('.category-tabs .active').style.getPropertyValue('--category-light') === '#cecece');
     await click(page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true }));
-    await click(page.locator('.category-tabs + .wrap-toggle[aria-expanded="false"]'));
+    assert.equal(await page.locator('.category-wrap .wrap-toggle').count(), 0);
     await click(page.locator('[data-drag-root="' + phraseRoot + '"]'));
     await waitMain(() => getComputedStyle(document.querySelector('.category-tabs .active')).color === 'rgb(0, 0, 0)');
     assert.equal(await page.locator('.category-tabs .active').evaluate(el => getComputedStyle(el).boxShadow), 'none');
@@ -975,8 +976,6 @@ try {
     const rootId = await category('配色验证');
     const rootButton = page.locator(`[data-drag-root="${rootId}"]`);
     await rootButton.waitFor({ state: 'attached' });
-    const moreCategories = page.locator('.category-wrap .wrap-toggle[aria-expanded="false"]');
-    if (await moreCategories.count()) await click(moreCategories);
     async function addGroup(name) {
       await openMenu(rootButton, true); await action('返回，配色验证'); await action('新增二级分类');
       await setInput(page, 'dialog input[name="name"]', name); await submit();
@@ -1146,14 +1145,14 @@ try {
       const scope = page.locator('.main-scope-tabs .scope-name.active');
       const appearance = locator => locator.evaluate(el => {
         const style = getComputedStyle(el);
-        return { fill: style.backgroundColor, ink: style.color, weight: style.fontWeight, radius: style.borderRadius, stroke: style.borderColor, acrylic: document.documentElement.hasAttribute('data-native-acrylic') };
+        return { fill: style.backgroundColor, ink: style.color, weight: style.fontWeight, textStroke: style.webkitTextStrokeWidth, stroke: style.borderWidth, acrylic: document.documentElement.hasAttribute('data-native-acrylic') };
       });
       await active.waitFor({ state: 'attached', timeout: 3000 });
       const [tab, scopeStyle] = await Promise.all([appearance(active), appearance(scope)]);
       assert.equal(tab.ink, scopeStyle.ink);
-      assert.equal(tab.radius, scopeStyle.radius);
       assert.equal(tab.weight, '400');
-      assert.notEqual(tab.stroke, 'rgba(0, 0, 0, 0)');
+      assert.equal(tab.textStroke, '0px');
+      assert.equal(tab.stroke, '0px');
       if (!tab.acrylic) assert.equal(tab.fill, scopeStyle.fill);
     };
     await invoke('save_settings', { settings: { ...current, windowsTheme: true, appearance: 'light', fileCategoryColor: '' } });
@@ -1183,24 +1182,33 @@ try {
     assert.equal(fallback.acrylic, false);
     await invoke('apply_windows_theme', { enabled: true, dark: true, allowAcrylic: true });
   });
-  await check('浅深和窄窗下交替选择默认与彩色一级分类，正文、色块、选中边框和标签位置一致', async () => {
+  await check('浅深和窄窗下交替选择默认与彩色一级分类，正文、色块、选中高度和标签位置一致', async () => {
     const { settings: previous } = await invoke('get_library');
     const blue = await invoke('save_category', { category: { id: '', name: '蓝色分类', kind: 'phrase', parentId: null, position: 0, background: '#549eff' } });
     const neutral = await category('无配色分类');
     await phrase('蓝色分类内容', blue, null);
     await phrase('无配色分类内容', neutral, null);
+    const group = await category('默认色分组', neutral);
+    await phrase('分组测试内容', neutral, group);
     await click(page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true }));
     const tab = id => page.locator('.category-tabs button[data-category-id="' + id + '"]');
     const metrics = locator => locator.evaluate(el => {
       const style = getComputedStyle(el);
       return { size: [el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight], fill: style.backgroundColor,
-        ink: style.color, stroke: style.borderColor, weight: style.fontWeight };
+        ink: style.color, stroke: style.borderWidth, inset: parseFloat(style.paddingTop), weight: style.fontWeight, textStroke: style.webkitTextStrokeWidth };
     });
     for (const appearance of ['light', 'dark']) {
       await invoke('save_settings', { settings: { ...previous, windowsTheme: true, appearance } });
       await page.waitForFunction(a => document.documentElement.dataset.appearance === a, appearance, { polling: 50 });
       await page.setViewportSize({ width: appearance === 'light' ? 440 : 300, height: 500 });
       await click(tab(neutral));
+      const heading = page.locator('[data-group-id="' + group + '"]');
+      await heading.waitFor();
+      const colors = await heading.evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.color, style.backgroundColor];
+      });
+      assert.notEqual(colors[0], colors[1], '二级分类默认底色与文字必须可区分');
       await page.locator('.content-list').getByText('无配色分类内容', { exact: true }).waitFor();
       const [blueIdle, neutralActive] = await Promise.all([metrics(tab(blue)), metrics(tab(neutral))]);
       assert.equal(await tab(neutral).getAttribute('aria-current'), 'true');
@@ -1212,10 +1220,16 @@ try {
       assert.equal(await tab(neutral).getAttribute('aria-current'), null);
       assert.deepEqual(blueActive.size, blueIdle.size);
       assert.deepEqual(neutralActive.size, neutralIdle.size);
-      assert.ok([blueActive, blueIdle, neutralActive, neutralIdle].every(tab => tab.weight === '400'));
+      for (const [active, idle] of [[blueActive, blueIdle], [neutralActive, neutralIdle]]) {
+        assert.equal(idle.inset - active.inset, 3);
+        for (const state of [active, idle]) {
+          assert.equal(state.weight, '400');
+          assert.equal(state.textStroke, '0px');
+          assert.equal(state.stroke, '0px');
+        }
+      }
       assert.equal(blueActive.fill, blueIdle.fill);
       assert.equal(blueActive.ink, blueIdle.ink);
-      assert.notEqual(blueActive.stroke, blueIdle.stroke);
       assert.notEqual(neutralActive.fill, neutralIdle.fill);
       await captureMain('category-selection-' + appearance + '.png');
     }

@@ -4,7 +4,6 @@ import { orderSearchResults, SearchResults } from './SearchResults';
 import { cloudRenameDialog } from './cloudRename';
 import { useSettingsSave } from './useSettingsSave';
 import { RemainingSegments } from './RemainingSegments';
-import { useWrappedRows } from './useWrappedRows';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { confirm } from '@tauri-apps/plugin-dialog';
@@ -30,7 +29,7 @@ import { deliveryClick, useDeliveryButtons } from './useDeliveryButtons';
 import { usePhraseClicks } from './usePhraseClicks';
 import { usePhraseDrag } from './usePhraseDrag';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
-import { categoryLabel, contentKey, searchHitKey, searchDeliveryKey, labelOf, type CompanyView, type Category, type DeliveryReport, type Library, type LinkedFile, type Phrase, type SearchHit, type TargetContext, type TeamView } from './types';
+import { categoryLabel, deliverySuccess, contentKey, searchHitKey, searchDeliveryKey, labelOf, type CompanyView, type Category, type DeliveryReport, type Library, type LinkedFile, type Phrase, type SearchHit, type TargetContext, type TeamView } from './types';
 
 type MenuItem = { label: string; action: () => unknown; enabled?: boolean; nextPage?: boolean; danger?: boolean; editor?: boolean; setting?: never }
   | { label: string; setting: 'showCommon' | 'showSearch' } | null;
@@ -129,7 +128,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const showPending = !deliveryProgress.waiting && !showSending && !!pendingDelivery && (pendingDelivery.status === 'interrupted' || (!pendingDeliveries.problem && notices.current?.kind !== 'warning'));
   const showDeliveryProblem = !deliveryProgress.waiting && !showSending && !showPending && !!pendingDeliveries.problem && notices.current?.kind !== 'warning';
   const showProgress = !!deliveryProgress.waiting;
-  const activeNotice = showPending ? { message: pendingDelivery.message, kind: pendingDelivery.status === 'interrupted' ? 'warning' as const : 'error' as const, title: pendingDelivery.message.startsWith('请先检查目标') ? '请先检查目标' : pendingDelivery.status === 'interrupted' ? '已中断，请核对聊天窗口' : undefined } : showDeliveryProblem ? { message: pendingDeliveries.problem, kind: 'warning' as const, title: '请核对聊天窗口' } : showProgress ? undefined : notices.current;
+  const activeNotice = showPending ? { message: pendingDelivery.message, kind: pendingDelivery.status === 'interrupted' ? 'warning' as const : 'error' as const, title: pendingDelivery.status === 'interrupted' ? pendingDelivery.message.split('。')[0] : undefined } : showDeliveryProblem ? { message: pendingDeliveries.problem, kind: 'warning' as const, title: '请核对聊天窗口' } : showProgress ? undefined : notices.current;
   // 选择云文件时固定账号、库和分类，后续切换不能把附件保存到另一个目标。
   const [cloudTarget, setCloudTarget] = useState<{ epoch: number; server: string; userId: string; libraryId?: string; teamId: string; lifecycle?: number; categoryId: string; groupId: string } | null>(null);
   const cloudAvailable = !!teamStatus.companyFiles && !!teamStatus.user && !teamStatus.offline && !teamStatus.user.mustChangePassword && scopeCanEdit && (!teamId || teamStatus.teams.some(t => t.teamId === teamId && t.editable));
@@ -162,6 +161,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const busy = localBusy || nativeBusy;
   const settingsSave = useSettingsSave(privateLibrary.settings, privateLibrary.libraryId, privateLibrary.settingsRevision);
   const settings = settingsSave.settings;
+  const hasDockTarget = settings.dockWecom !== false || !!settings.dockDingTalk;
   const [materials, setMaterials] = useState(new Map<string, string>());
   useEffect(() => {
     setMaterials(new Map());
@@ -183,13 +183,6 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     const timer = setTimeout(() => setOperationRow(undefined), 700);
     return () => clearTimeout(timer);
   }, [operationRow]);
-  const [shortWindow, setShortWindow] = useState(innerHeight < 540);
-  useEffect(() => {
-    const resize = () => setShortWindow(innerHeight < 540);
-    window.addEventListener('resize', resize);
-    return () => window.removeEventListener('resize', resize);
-  }, []);
-  const categoryLimit = Math.max(settings.categoryHeight || 31, shortWindow ? 31 : 59);
   libraryRef.current = { ...library, settings };
   useEffect(() => { const error = Object.values(settingsSave.errors).filter(Boolean).join(' '); if (error) setMessage(`设置保存失败：${error}`); }, [settingsSave.errors]);
   const [focusCommon, setFocusCommon] = useState(false);
@@ -203,10 +196,16 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     onStart: () => cancelPhraseClicks.current(),
   });
   const sorting = drag.dragging || drag.saving;
-  const [dragExpanded, setDragExpanded] = useState(false);
-  const categories = useWrappedRows<HTMLElement>(kind === 'phrase' ? categoryLimit - 6 : 0, dragExpanded);
-  useEffect(() => { if (!drag.dragging) setDragExpanded(false); }, [drag.dragging]);
   const displayRoot = drag.previewRoot || root;
+  const categoryBar = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const bar = categoryBar.current;
+    if (!bar || drag.dragging || typeof ResizeObserver === 'undefined') return;
+    const reveal = () => bar.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    const observer = new ResizeObserver(reveal);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [kind, displayRoot, fileCategory, drag.dragging]);
   const listAreaRef = useRef<HTMLDivElement>(null), floatingToolsRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const area = listAreaRef.current, tools = floatingToolsRef.current;
@@ -299,7 +298,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     if (localBusyRef.current || nativeBusyRef.current || sorting) return;
     localBusyRef.current = true; setLocalBusy(true); const scope = noticeScopeRef.current;
     if (mode === 'send') setSending(scope);
-    const sendProblem = (message: string, warning: boolean) => notices.show(message, warning ? 'warning' : 'error', '请先检查目标');
+    const sendProblem = (message: string, warning: boolean) => notices.show(message.replace(/^Error: /, ''), warning ? 'warning' : 'error');
     const visibleKey = fixedTarget === undefined && kind === 'phrase' && !id.startsWith('team:') && !id.startsWith('private:') && !id.startsWith('member:') ? results.find(hit => hit.id === id)?.privateKey || (libraryRef.current.phrases.find(p => p.id === id) ? contentKey(libraryRef.current.phrases.find(p => p.id === id)!) : id) : id;
     const current = { key: visibleKey, scope };
     setOperationRow({ ...current, state: 'working' });
@@ -313,7 +312,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       setOperationRow(report.status === 'failed' ? undefined : { ...current, state: report.status });
       if (report.noticeStored) void pendingDeliveries.refresh();
       if (report.status === 'submitted') {
-        notices.success(mode === 'send' && report.mode === 'insert' ? '已有草稿，已改为插入' : mode === 'send' ? `已提交发送 ${report.completedSegments} 段` : '已提交插入');
+        notices.success(deliverySuccess(report, mode));
         setSelected('');
         if (kind === 'file') setSelectedFiles([]);
         if (settings.exitSearch) clearSearch();
@@ -357,7 +356,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     on<string>('ui-action', handleAction);
     if (pendingAction?.current) handleAction(pendingAction.current);
     if (pendingAction) pendingAction.current = null;
-    on<DeliveryReport>('shortcut-delivery', report => { if (report.noticeStored) void pendingDeliveries.refresh(); if (report.status === 'submitted') { if (report.mode === 'insert' && report.draftProtected) notices.success('已有草稿，已改为插入'); if (libraryRef.current.settings.exitSearch) clearSearch(); } else if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '已中断，请核对聊天窗口'); else if (!report.noticeStored) setMessage(report.error || '快捷键操作已停止'); });
+    on<DeliveryReport>('shortcut-delivery', report => { if (report.noticeStored) void pendingDeliveries.refresh(); if (report.status === 'submitted') { if (libraryRef.current.settings.exitSearch) clearSearch(); } else if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '已中断，请核对聊天窗口'); else if (!report.noticeStored) setMessage(report.error || '快捷键操作已停止'); });
     on<{ scope: string; kind: 'success' | 'warning' | 'error'; message: string; title?: string }>('common-delivery-feedback', notice => {
       if (notice.scope === noticeScopeRef.current) notices.show(notice.message, notice.kind, notice.title);
     });
@@ -818,7 +817,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     if (picking || e.altKey || !target.closest('[data-phrase-click]') || target.closest('.row-send')) phraseClicks.cancel();
     if (!target.closest('.content-row,.context-menu,dialog')) setSelected('');
   }} onContextMenuCapture={phraseClicks.cancel} onContextMenu={e => { if (!(e.target as Element).closest('input,textarea')) e.preventDefault(); }}>
-    <header className="main-titlebar"><img className="app-symbol" src="/shanyu.png" alt="" draggable={false} data-tauri-drag-region /><UpdateBadge allowStartupPrompt={!busy && !dialog && !shortcutPhrase && !cloudTarget && !menu} /><span className="titlebar-spacer" data-tauri-drag-region /><div className="titlebar-actions"><IconButton className="dock-side-toggle" aria-label={settings.dockSide === 'left' ? '切换到右侧吸附' : '切换到左侧吸附'} title={settings.dockSide === 'left' ? '切换到右侧吸附' : '切换到左侧吸附'} disabled={settingsSave.busy('dockSide')} aria-busy={settingsSave.busy('dockSide')} onClick={() => void settingsSave.change({ dockSide: settings.dockSide === 'left' ? 'right' : 'left' })}><Icon name={settings.dockSide === 'left' ? 'dock-switch-right' : 'dock-switch-left'} /></IconButton><IconButton aria-label="吸附" title={settings.dock ? '关闭吸附 · ' + (targetStatus || '等待企微') : '开启企微吸附'} aria-pressed={settings.dock} disabled={settingsSave.busy('dock')} aria-busy={settingsSave.busy('dock')} onClick={() => changeSettings('dock')}><Icon name={settings.dockSide === 'left' ? 'dock-left' : 'dock'} /></IconButton><IconButton aria-label="置顶" title={settings.pinned ? '取消置顶' : '置顶'} aria-pressed={settings.pinned} disabled={settingsSave.busy('pinned')} aria-busy={settingsSave.busy('pinned')} onClick={() => changeSettings('pinned')}><Icon name="pin" /></IconButton><IconButton aria-label="最小化" title="最小化" onClick={() => run(() => call('window_action', { action: 'minimize' }))}><Icon name="minus" /></IconButton></div></header>
+    <header className="main-titlebar"><img className="app-symbol" src="/shanyu.png" alt="" draggable={false} data-tauri-drag-region /><UpdateBadge allowStartupPrompt={!busy && !dialog && !shortcutPhrase && !cloudTarget && !menu} /><span className="titlebar-spacer" data-tauri-drag-region /><div className="titlebar-actions"><IconButton className="dock-side-toggle" aria-label={settings.dockSide === 'left' ? '切换到右侧吸附' : '切换到左侧吸附'} title={settings.dockSide === 'left' ? '切换到右侧吸附' : '切换到左侧吸附'} disabled={settingsSave.busy('dockSide')} aria-busy={settingsSave.busy('dockSide')} onClick={() => void settingsSave.change({ dockSide: settings.dockSide === 'left' ? 'right' : 'left' })}><Icon name={settings.dockSide === 'left' ? 'dock-switch-right' : 'dock-switch-left'} /></IconButton><IconButton aria-label="吸附" title={!hasDockTarget ? '已暂停吸附，请在吸附设置中勾选软件' : settings.dock ? '关闭吸附 · ' + (targetStatus || '等待聊天窗口') : '开启聊天窗口吸附'} aria-pressed={hasDockTarget && settings.dock} disabled={!hasDockTarget || settingsSave.busy('dock')} aria-busy={settingsSave.busy('dock')} onClick={() => changeSettings('dock')}><Icon name={settings.dockSide === 'left' ? 'dock-left' : 'dock'} /></IconButton><IconButton aria-label="置顶" title={settings.pinned ? '取消置顶' : '置顶'} aria-pressed={settings.pinned} disabled={settingsSave.busy('pinned')} aria-busy={settingsSave.busy('pinned')} onClick={() => changeSettings('pinned')}><Icon name="pin" /></IconButton><IconButton aria-label="最小化" title="最小化" onClick={() => run(() => call('window_action', { action: 'minimize' }))}><Icon name="minus" /></IconButton></div></header>
     <div className="main-search-content">
     <div className="scope-bar">
       <MainScopeTabs order={mainTabOrder(settings)} onChange={async order => {
@@ -830,8 +829,8 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       }} />
       {kind === 'phrase' && <div className="scope-actions"><IconButton size="compact" className="toggle-groups" aria-label={groupsExpanded ? '全部折叠' : '全部展开'} title={groupsExpanded ? '折叠当前一级分类下的全部二级分类' : '展开当前一级分类下的全部二级分类'} aria-expanded={groupsExpanded} disabled={!currentGroups.length || !!(teamId && !teamView)} onClick={toggleCurrentGroups}><Icon name={groupsExpanded ? 'collapse-all' : 'expand-all'} /></IconButton><IconButton id="top-menu" aria-label="一级分类菜单" onClick={topCategoryMenu}><Icon name="menu" /></IconButton></div>}
     </div>
-    <div className="category-wrap" onMouseEnter={() => { if (drag.dragging && categories.overflow) setDragExpanded(true); }}>
-    <nav key={kind} ref={categories.ref} className={`category-tabs${kind === 'file' ? ' files-tabs' : ' auto-wrapping'}${kind === 'phrase' || settings.fileCategoryHeight > 31 ? ' wrapping' : ''}`} style={kind === 'phrase' ? { minHeight: settings.categoryHeight, maxHeight: categories.expanded ? 200 : categoryLimit, overflowY: categories.expanded ? 'auto' : 'hidden' } : { height: settings.fileCategoryHeight }} aria-label="一级分类">
+    <div className="category-wrap">
+    <nav key={kind} ref={categoryBar} className={`category-tabs${kind === 'file' ? ' files-tabs' : ' auto-wrapping'}${kind === 'phrase' || settings.fileCategoryHeight > 31 ? ' wrapping' : ''}`} style={kind === 'phrase' ? { minHeight: settings.categoryHeight } : { height: settings.fileCategoryHeight }} aria-label="一级分类">
       {(kind === 'phrase' ? roots : fileCats).map(c => {
         const background = paintedColor(c);
         const active = (kind === 'phrase' ? displayRoot : fileCategory) === c.id;
@@ -848,7 +847,6 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       })}
       {awaitingTeam ? <CategorySkeleton phase={teamPhase} /> : <IconButton className="add-category" aria-label="新增一级分类" disabled={kind === 'phrase' && !scopeCanEdit} onClick={() => categoryDialog()}><Icon name="plus" /></IconButton>}
     </nav>
-    {kind === 'phrase' && categories.overflow && <Button variant="ghost" className="wrap-toggle" aria-expanded={categories.expanded} onMouseEnter={() => { if (drag.dragging) setDragExpanded(true); }} onClick={categories.toggle}>{categories.expanded ? '收起' : '更多'}</Button>}
     </div>
     <div ref={listAreaRef} className={`list-area${settings.showSearch || settings.showCommon ? ' floating-tools-enabled' : ''}`}>
     {drag.draggingPhrases && displayRoot && <div className="ungrouped-drop-target" data-drop-ungrouped={displayRoot} data-drop={drag.mark('root', displayRoot)}><Icon name="folder" />未分组</div>}
@@ -889,7 +887,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
           else if (showDeliveryProblem) pendingDeliveries.dismissProblem();
           else if (showProgress) deliveryProgress.dismissWaiting();
           else if (notices.current) notices.dismiss(notices.current.id);
-        }} >{showPending && !!pendingDelivery?.remaining && <RemainingSegments notice={pendingDelivery.id} refresh={pendingDeliveries.refresh} />}</FooterNotice> : <span className="footer-spacer" data-bound={targetStatus === '企微 · 已吸附'} data-tauri-drag-region>{targetStatus}</span>}
+        }} >{showPending && !!pendingDelivery?.remaining && <RemainingSegments notice={pendingDelivery.id} refresh={pendingDeliveries.refresh} />}</FooterNotice> : <span className="footer-spacer" data-bound={targetStatus === '企微 · 已吸附' || targetStatus === '钉钉 · 已吸附'} data-tauri-drag-region>{targetStatus}</span>}
       {(busy || deliveryProgress.operation) && <Button variant="ghost" className="stop-delivery" disabled={!deliveryProgress.operation} onClick={() => run(() => call('cancel_delivery', { operationId: deliveryProgress.operation }))}>停止</Button>}
       <IconButton aria-label="设置" title="设置" className="settings-button" onPointerEnter={() => warmWindow('settings')} onClick={() => run(() => openWindow('settings'))}><Icon name="settings" /></IconButton></footer>
     {menu && <div className={`context-menu${menu.primary || menu.phrase ? ' category-context-menu' : ''}`} data-search-menu={menu.search} role="menu" tabIndex={-1} style={menu.bottom === undefined ? { left: menu.x, top: menu.y, maxHeight: Math.max(0, innerHeight - menu.y - 2) } : { left: menu.x, bottom: menu.bottom, maxHeight: Math.max(0, innerHeight - menu.bottom - 2) }} onKeyDown={e => {

@@ -1,3 +1,5 @@
+import { displayText } from './variables';
+
 // 与 Rust CompactPhrase 对应，仅用于列表展示。预览、编辑和投递仍按修订读取原文。
 export type CompactPhrase = [string, string, string | null, string, string, string, string, number, number, Block[], number, boolean | null];
 export function expandPhrase(row: CompactPhrase, libraryId: string): Phrase {
@@ -24,7 +26,7 @@ export interface RecycleItem { id: string; kind: 'phrase' | 'primary-category' |
 export interface RecycleRecord extends Omit<RecycleItem, 'phraseCount'> { categories: Category[]; phrases: Phrase[] }
 export type Appearance = 'light' | 'dark' | 'system';
 export type MainTab = 'personal' | 'file' | 'shared';
-export interface Settings { mainTabOrder?: MainTab[]; appearance?: Appearance; draftPolicy?: 'append' | 'insert' | 'stop'; startup: boolean; tray: boolean; showFloatingOnMinimize: boolean; enter: 'enter' | 'ctrl-enter'; interval: number; exitSearch: boolean; autoHide: boolean; hideDelay: number; edgeAutoHide: boolean; edgeRevealDelay: 0 | 500 | 1000; showNumbers: boolean; showPreview: boolean; showTitle: boolean; showSearch: boolean; showCommon: boolean; dockCommon: boolean; fontSize: number; expand: boolean; dock: boolean; dockSide: 'left' | 'right'; searchMode: 'fuzzy' | 'exact'; searchHotkey: string; quickSearchHotkey: string; windowHotkey: string; commonHotkey: string; customHotkeys: boolean; sequenceHotkeys: boolean; sequenceDirectSend: boolean; sequenceBindings: string[]; globalPhraseHotkeys: boolean; pinned: boolean; categoryHeight: number; phraseDoubleClick: 'insert' | 'send'; commonSingleClick: 'select' | 'insert' | 'send'; freeResize: boolean; rememberDock: boolean; windowsTheme?: boolean; mainBlur?: number; theme: 'default' | 'green' | 'blue' | 'black' | 'pink' | 'lavender' | 'orange'; titleColor: string; phraseCategoryColor: string; autoGroupColor?: boolean; groupColorMode?: 'light' | 'soft' | 'vivid' | 'mixed'; autoPhraseBackground?: boolean; fileCategoryColor: string; filesFirst: boolean; teamsFirst: boolean; fileCategoryHeight: number; commonHeight: number; dockCommonRows: number }
+export interface Settings { mainTabOrder?: MainTab[]; appearance?: Appearance; draftPolicy?: 'append' | 'insert' | 'stop'; startup: boolean; tray: boolean; showFloatingOnMinimize: boolean; enter: 'enter' | 'ctrl-enter'; interval: number; exitSearch: boolean; autoHide: boolean; hideDelay: number; edgeAutoHide: boolean; edgeRevealDelay: 0 | 500 | 1000; showNumbers: boolean; showPreview: boolean; showTitle: boolean; showSearch: boolean; showCommon: boolean; dockCommon: boolean; fontSize: number; expand: boolean; dock: boolean; dockWecom?: boolean; dockDingTalk?: boolean; dockSide: 'left' | 'right'; searchMode: 'fuzzy' | 'exact'; searchHotkey: string; quickSearchHotkey: string; windowHotkey: string; commonHotkey: string; customHotkeys: boolean; sequenceHotkeys: boolean; sequenceDirectSend: boolean; sequenceBindings: string[]; globalPhraseHotkeys: boolean; pinned: boolean; categoryHeight: number; phraseDoubleClick: 'insert' | 'send'; commonSingleClick: 'select' | 'insert' | 'send'; freeResize: boolean; rememberDock: boolean; windowsTheme?: boolean; mainBlur?: number; theme: 'default' | 'green' | 'blue' | 'black' | 'pink' | 'lavender' | 'orange'; titleColor: string; phraseCategoryColor: string; autoGroupColor?: boolean; groupColorMode?: 'light' | 'soft' | 'vivid' | 'mixed'; autoPhraseBackground?: boolean; fileCategoryColor: string; filesFirst: boolean; teamsFirst: boolean; fileCategoryHeight: number; commonHeight: number; dockCommonRows: number }
 export type PhraseColor = Pick<Phrase, 'id' | 'rootId' | 'groupId' | 'background' | 'position'>;
 export interface Library { categoryColorSources?: Record<string, 'legacy' | 'auto' | 'default'>; phraseColors?: PhraseColor[]; deletionIds?: string[]; settingsRevision?: number; categories: Category[]; phrases: Phrase[]; files: LinkedFile[]; commonPhrases: CommonPhrase[]; settings: Settings; dataDir: string; libraryId?: string; privateRevisions?: Record<string, number>; privateReady?: Record<string, boolean>; ownerLabel?: string }
 export interface SearchHit { previewSource?: string; matched?: string; snippet?: string; id: string; kind: 'phrase' | 'file'; phrase: Phrase | null; file: LinkedFile | null; sourceLabel?: string; teamId?: string; privateKey?: string }
@@ -58,14 +60,18 @@ export interface TeamRecycle { id: string; teamId: string; label: string; delete
 export interface TargetContext { hwnd: number; focus: number; pid: number }
 export interface ShortcutCandidates { sessionId: string; layoutKey: string; maxWidth: number; maxHeight: number; shortcut: string; phrases: Phrase[]; selectedIndex: number; target: TargetContext }
 export interface DeliveryReport {
-  status: 'submitted' | 'interrupted' | 'failed'; mode?: 'insert' | 'send'; draftProtected?: boolean;
+  status: 'submitted' | 'interrupted' | 'failed'; mode?: 'insert' | 'send';
   totalSegments?: number; touchedSegments?: number; interruptedSegment?: number | null;
   completedSegments: number; completedBlocks: number; insertedBreaks?: number;
   lastStep?: 'none' | 'paste' | 'lineBreak' | 'sendKey' | 'inputChangedOrUncertain';
   error: string | null; noticeStored?: boolean;
 }
+export function deliverySuccess(report: DeliveryReport, requested: 'insert' | 'send') {
+  if ((report.mode ?? requested) === 'insert') return '已提交插入';
+  return '已提交发送 ' + report.completedSegments + ' 段';
+}
 export interface ImportPreview { id: string; kind: 'excel' | 'backup'; filename: string; categories: number; phrases: number; commonPhrases: number; files: number; images: number; recycled: number; rows: { category: string; title: string; text: string }[]; notes: string[] }
-export const textOf = (phrase: Phrase) => phrase.segments.map(s => s.blocks.filter((b): b is Extract<Block, { kind: 'text' }> => b.kind === 'text').map(b => b.text).join('')).join('\n');
+export const textOf = (phrase: Phrase) => phrase.segments.map(s => s.blocks.filter((b): b is Extract<Block, { kind: 'text' }> => b.kind === 'text').map(b => displayText(b.text)).join('')).join('\n');
 export const labelOf = (phrase: Phrase) => phrase.title || textOf(phrase).trim().slice(0, 35) || phrase.segments.flatMap(s => s.blocks).filter(b => b.kind !== 'text').map(b => `${b.kind === 'image' ? '图片' : '文件'}：${b.name}`).join(' · ') || '附件话术';
 export const localDate = () => new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 

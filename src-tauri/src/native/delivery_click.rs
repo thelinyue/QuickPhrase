@@ -156,7 +156,7 @@ pub(super) unsafe fn press(state: &NativeState, mut point: POINT) -> bool {
         else {
             if let Some(app) = state.app.get().cloned() {
                 tauri::async_runtime::spawn(async move {
-                    let _ = app.emit("native-error", "请重新点击企微消息输入框。");
+                    let _ = app.emit("native-error", "请重新点击聊天输入框。");
                 });
             }
             return true;

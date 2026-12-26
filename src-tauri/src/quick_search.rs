@@ -122,7 +122,10 @@ unsafe fn locate(target: TargetContext) -> Option<Anchor> {
         || class.starts_with("windowsforms10.edit.")
         || class.starts_with("windowsforms10.richedit");
     let standard = class == "edit" || class.starts_with("windowsforms10.edit.");
-    let adapted = !editable && crate::native::dock_target::accepts_search_window(root);
+    // 标点触发需要可撤回的系统光标。Qt 聊天区没有该光标，避免每轮巡检都跨进程查询 UIA。
+    let adapted = !editable
+        && !gui.hwndCaret.0.is_null()
+        && crate::native::dock_target::accepts_search_window(root);
     if !editable && !adapted {
         return None;
     }
@@ -742,7 +745,7 @@ pub fn poll(app: &tauri::AppHandle, native: &NativeState) {
             if let Some(session) = session {
                 let foreground = unsafe { GetForegroundWindow().0 as i64 };
                 let valid = if session.handed_off_at.is_some() {
-                    foreground == session.anchor.target.hwnd
+                    foreground == session.anchor.target.hwnd || state.native.filling_at(foreground)
                 } else {
                     // 仅在主动交接期间允许 Win32 短暂无前台；实际 300ms 期限由投递驱动控制。
                     foreground == session.window || (session.busy && session.operation.is_some() && (foreground == 0 || foreground == session.anchor.target.hwnd))

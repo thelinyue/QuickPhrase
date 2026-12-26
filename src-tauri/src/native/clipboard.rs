@@ -10,7 +10,7 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -29,6 +29,136 @@ mod phrase_copy;
 pub(crate) use phrase_copy::copy_phrase;
 pub(crate) fn clipboard_sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
+}
+
+// 该格式随文本被系统一起替换，插入和中断时也能排除本次投递正文。
+fn delivery_format() -> u32 {
+    unsafe { RegisterClipboardFormatW(windows::core::w!("QuickPhrase.Delivery")) }
+}
+
+pub(crate) fn variable_text(owner: i64) -> Option<String> {
+    let lock = ClipboardLock::open(hwnd(owner)).ok()?;
+    let text = read_text(&lock)?;
+    // 同步软件回写和下一次触发可能同时到达，取值也需要排除这段正文。
+    if recently_sent(&text) && relay_owns_text() {
+        return None;
+    }
+    Some(text)
+}
+
+fn read_text(_lock: &ClipboardLock) -> Option<String> {
+    unsafe {
+        if IsClipboardFormatAvailable(delivery_format()).is_ok() {
+            return None;
+        }
+        let memory = HGLOBAL(GetClipboardData(13).ok()?.0);
+        let size = GlobalSize(memory);
+        if !(2..=20004).contains(&size) || !size.is_multiple_of(2) {
+            return None;
+        }
+        let ptr = GlobalLock(memory);
+        if ptr.is_null() {
+            return None;
+        }
+        let data = std::slice::from_raw_parts(ptr.cast::<u16>(), size / 2);
+        let value = data
+            .iter()
+            .position(|c| *c == 0)
+            .and_then(|end| String::from_utf16(&data[..end]).ok());
+        let _ = GlobalUnlock(memory);
+        value
+    }
+}
+
+// 远控软件可能延迟约半秒回写纯文本并去掉投递标记。快速连发时第一条回写
+// 甚至晚于第二条发送，短暂保留这段时间内的已发送末块即可，退出或超时丢弃。
+struct SentText {
+    text: String,
+    until: Instant,
+}
+static SENT_TEXTS: Mutex<Vec<SentText>> = Mutex::new(Vec::new());
+
+fn recently_sent(text: &str) -> bool {
+    let now = Instant::now();
+    let normalized = text.replace("\r\n", "\n");
+    SENT_TEXTS
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|s| now < s.until && s.text == normalized)
+}
+
+fn relay_owns_text() -> bool {
+    unsafe {
+        let Ok(owner) = GetClipboardOwner() else {
+            return false;
+        };
+        let Some(name) = process_name(pid(owner)) else {
+            return false;
+        };
+        if !name.eq_ignore_ascii_case("ChatterflyCloud.exe")
+            && !name.eq_ignore_ascii_case("GameViewer.exe")
+        {
+            return false;
+        }
+        // 仅允许 Windows 纯文本和语言格式。富文本、文件以及其他应用格式均受保护。
+        let mut format = EnumClipboardFormats(0);
+        while format != 0 {
+            if !matches!(format, 1 | 7 | 13 | 16) {
+                return false;
+            }
+            format = EnumClipboardFormats(format);
+        }
+        IsClipboardFormatAvailable(13).is_ok()
+    }
+}
+
+fn clear_relay_echo(owner: i64, observed: u32) {
+    let Ok(lock) = ClipboardLock::open(hwnd(owner)) else {
+        return;
+    };
+    if clipboard_sequence() != observed || !relay_owns_text() {
+        return;
+    }
+    if read_text(&lock).is_some_and(|value| recently_sent(&value))
+        && clipboard_sequence() == observed
+    {
+        if let Err(error) = unsafe { EmptyClipboard() } {
+            log::warn!("清理同步回写的已发送文字失败：{error}");
+        }
+    }
+}
+
+fn watch_sent_text(owner: i64, mut sequence: u32, text: String) {
+    let mut pending = SENT_TEXTS.lock().unwrap();
+    pending.push(SentText {
+        text,
+        until: Instant::now() + Duration::from_millis(1500),
+    });
+    if pending.len() > 1 {
+        return;
+    }
+    // 所有紧邻的发送共用一次短时观察，仅序号变化时才检查来源。等待不占用投递锁。
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            {
+                let now = Instant::now();
+                let mut pending = SENT_TEXTS.lock().unwrap();
+                pending.retain(|s| now < s.until);
+                if pending.is_empty() {
+                    return;
+                }
+            }
+            let observed = clipboard_sequence();
+            if observed != sequence {
+                sequence = observed;
+                let _ =
+                    tauri::async_runtime::spawn_blocking(move || clear_relay_echo(owner, observed))
+                        .await;
+            }
+        }
+    });
 }
 
 fn error(e: impl std::fmt::Display) -> String {
@@ -234,13 +364,14 @@ const IMAGE_BUDGET: usize = 128 * 1024 * 1024;
 
 /// 通用 Windows 发送驱动：直接写入待投递内容，不读取、备份或恢复旧剪贴板。
 /// 操作开始及每次写入后记录序号，写入和按键提交前核对变化；用户新复制时立即停止。
-/// 完成或中断后保留最后写入的内容，新复制也不会被结束清理覆盖。
+/// 只有完整发送才清理本次写入，插入、中断或用户新复制的内容都保留。
 pub struct WindowsDriver {
     owner: i64,
     target: TargetContext,
     cancelled: Arc<AtomicBool>,
     initial_seq: u32,
     owned_seq: Option<u32>,
+    last_text: Option<String>,
     trigger_input: Option<TriggerInput>,
     trigger_progress: Option<&'static str>,
     preparation_window: Option<i64>,
@@ -249,6 +380,10 @@ pub struct WindowsDriver {
     chat: bool,
     docked: bool,
     check_text: bool,
+    ding_talk: bool,
+    wecom: bool,
+    editor: Option<super::wecom::Editor>,
+    qt_chat: Option<super::ding_talk::Chat>,
     // 只在本次操作内比对顶层标题。相同标题不能证明仍在同一会话。
     chat_title: Option<Vec<u16>>,
     source: Option<i64>,
@@ -266,6 +401,7 @@ impl WindowsDriver {
             cancelled,
             initial_seq: unsafe { GetClipboardSequenceNumber() },
             owned_seq: None,
+            last_text: None,
             trigger_input: None,
             trigger_progress: None,
             preparation_window: None,
@@ -274,6 +410,10 @@ impl WindowsDriver {
             chat: false,
             docked: false,
             check_text: false,
+            ding_talk: false,
+            wecom: false,
+            editor: None,
+            qt_chat: None,
             chat_title: None,
             source: None,
             activation: None,
@@ -291,10 +431,25 @@ impl WindowsDriver {
         source: Option<i64>,
         native: Arc<super::NativeState>,
         operation: u64,
-    ) {
+    ) -> Result<()> {
         self.docked = docked;
-        self.chat =
-            docked || unsafe { super::dock_target::accepts_search_window(hwnd(self.target.hwnd)) };
+        let window = hwnd(self.target.hwnd);
+        let target = unsafe { super::dock_target::candidate(window) };
+        self.ding_talk = target.is_some_and(|target| target.ding_talk);
+        self.wecom = target.is_some_and(|t| !t.fixture && !t.ding_talk)
+            && self.target.focus == self.target.hwnd;
+        self.chat = docked || target.is_some();
+        if unsafe { super::dock_target::window_class(window) }
+            .is_some_and(|class| super::ding_talk::qt_class(&class))
+        {
+            if self.ding_talk {
+                self.qt_chat = Some(unsafe { super::ding_talk::Chat::capture(&self.target)? });
+            } else if process_name(self.target.pid)
+                .is_some_and(|name| name.eq_ignore_ascii_case("DingTalk.exe"))
+            {
+                return Err("请切换到钉钉聊天窗口后重试。".into());
+            }
+        }
         self.check_text = self.chat && mode == Mode::Send;
         self.source = source;
         if self.chat {
@@ -307,6 +462,7 @@ impl WindowsDriver {
             self.target_handed_off = true;
             self.watch_focus();
         }
+        Ok(())
     }
     pub(crate) fn bind_click(&mut self, clipboard: u32) -> Result<()> {
         if !self.target_handed_off || !self.chat || self.initial_seq != clipboard {
@@ -322,6 +478,48 @@ impl WindowsDriver {
     }
     pub(crate) fn needs_chat_activation(&self) -> bool {
         self.chat && !self.target_handed_off
+    }
+
+    /// 填写窗只负责交出前台。目标始终来自本次吸附或触发时锁定的会话，
+    /// 不能先回到闪语再按最近前台重新选一次。原有输入、会话与剪贴板监听全程有效。
+    pub(crate) async fn resume_from_form(
+        &mut self,
+        app: &tauri::AppHandle,
+        form: i64,
+    ) -> Result<()> {
+        self.check_pending_activation()?;
+        let target = self.target.clone();
+        let cancelled = self.cancelled.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let deadline = Instant::now() + Duration::from_millis(500);
+        app.run_on_main_thread(move || unsafe {
+            if tx.is_closed() || Instant::now() >= deadline || cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            let window = hwnd(target.hwnd);
+            let result = if GetForegroundWindow() != hwnd(form) || pid(window) != target.pid {
+                Err("填写窗口或聊天目标已变化，已停止投递。")
+            } else {
+                // 跨输入队列时按实际前台和输入控件判断交接结果。只请求一次，
+                // 系统拒绝激活且原窗口未恢复时，由下方的限时核验停止本次投递。
+                let _ = SetForegroundWindow(window);
+                Ok(Instant::now())
+            };
+            let _ = tx.send(result);
+        })
+        .map_err(|_| "无法请求恢复聊天窗口。")?;
+        let start = tokio::time::timeout(Duration::from_millis(500), rx)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .ok_or("恢复聊天窗口超时或已取消。")??;
+        self.source = Some(form);
+        let mut activated = false;
+        while !self.activation_ready(start, &mut activated)? {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.target_handed_off = true;
+        self.ensure_target()
     }
     /// 从拥有前台窗口的界面线程请求切换；不跨线程附接输入队列或设置旧控件焦点。
     pub(crate) fn activate_chat(&mut self) -> Result<()> {
@@ -365,6 +563,21 @@ impl WindowsDriver {
     }
     /// 素材等待期间允许闪语保有焦点，但切到其他目标、新复制或停止后不能恢复旧窗口继续发送。
     pub(crate) fn check_preparation(&self) -> Result<()> {
+        if self
+            .watch
+            .as_ref()
+            .is_some_and(|(native, _)| native.filling_at(unsafe { GetForegroundWindow() }.0 as i64))
+        {
+            self.valid()?;
+            self.check_clipboard()?;
+            let focus = self.input_focus()?;
+            if self.cancelled.load(Ordering::Acquire)
+                || (!focus.0.is_null() && focus != hwnd(self.target.focus))
+            {
+                return Err("填写期间原输入位置已变化，请重新触发话术。".into());
+            }
+            return Ok(());
+        }
         if self.target_handed_off {
             self.ensure_focus()?;
             return self.check_clipboard();
@@ -401,7 +614,7 @@ impl WindowsDriver {
                 .is_err()
                     || (!gui.hwndFocus.0.is_null() && gui.hwndFocus != hwnd(self.target.focus))
                 {
-                    return Err("企微输入位置已变化，本次投递已停止。".into());
+                    return Err("聊天输入位置已变化，本次投递已停止。".into());
                 }
             }
             if pid(foreground) != std::process::id()
@@ -416,8 +629,12 @@ impl WindowsDriver {
     pub(crate) fn check_after_wait(&self) -> Result<()> {
         if self.chat {
             let class = unsafe { super::dock_target::window_class(hwnd(self.target.hwnd)) };
-            if !super::observes_focus_changes()
-                || matches!(class.as_deref(), None | Some("WeWorkWindow"))
+            if self.qt_chat.is_some()
+                || !super::observes_focus_changes()
+                || matches!(
+                    class.as_deref(),
+                    None | Some("WeWorkWindow" | "StandardFrame_DingTalk")
+                )
             {
                 return Err("等待后无法确认仍在原会话，请核对目标并重新选择未执行内容。".into());
             }
@@ -445,7 +662,7 @@ impl WindowsDriver {
                 .as_ref()
                 .is_some_and(|title| *title != self.window_title())
             {
-                return Err("目标窗口标题已变化，请重新选择会话后操作。".into());
+                return Err("会话已切换，已停止投递。".into());
             }
             if !IsWindow(Some(focus)).as_bool()
                 || (focus != root && GetAncestor(focus, GA_ROOT) != root)
@@ -458,7 +675,7 @@ impl WindowsDriver {
     fn check_clipboard(&self) -> Result<()> {
         let expected = self.owned_seq.unwrap_or(self.initial_seq);
         if unsafe { GetClipboardSequenceNumber() } != expected {
-            return Err("检测到新的复制操作，已停止；新剪贴板内容已保留。".into());
+            return Err("剪贴板已更新，已停止投递。".into());
         }
         Ok(())
     }
@@ -641,7 +858,9 @@ impl WindowsDriver {
     }
     fn write_block(&mut self, block: &Block) -> Result<()> {
         let formats = match block {
-            Block::Text { text } => Arc::new(vec![(13, text_bytes(text))]),
+            Block::Text { text } => {
+                Arc::new(vec![(13, text_bytes(text)), (delivery_format(), vec![1])])
+            }
             Block::File { path, .. } => {
                 Self::readable_file(path)?;
                 Arc::new(vec![(15, file_bytes(std::slice::from_ref(path))?)])
@@ -678,6 +897,10 @@ impl WindowsDriver {
             return Err("检测到新的复制操作，已停止；新剪贴板内容已保留。".into());
         }
         self.owned_seq = Some(sequence);
+        self.last_text = match block {
+            Block::Text { text } => Some(text.replace("\r\n", "\n")),
+            _ => None,
+        };
         result
     }
 }
@@ -735,30 +958,23 @@ impl DeliveryDriver for WindowsDriver {
             progress.stage(Phase::Interval, completed, total);
         }
     }
-    fn effective_mode(&mut self, mode: Mode, settings: &crate::model::Settings) -> Result<Mode> {
-        use crate::model::DraftPolicy;
-        if !self.chat || mode == Mode::Insert || settings.draft_policy == DraftPolicy::Append {
-            return Ok(mode);
-        }
-        self.ensure_target()?;
-        let draft = unsafe {
-            super::trigger_input::has_draft(hwnd(self.target.focus), self.trigger_input.as_ref())?
-        };
-        self.ensure_target()?;
-        if !draft {
-            return Ok(mode);
-        }
-        if settings.draft_policy == DraftPolicy::Stop {
-            return Err("企微输入框已有草稿，已停止。请先处理草稿或改用插入。".into());
-        }
-        self.check_text = false;
-        if let Some(progress) = &self.progress {
-            progress.inserted();
-        }
-        Ok(Mode::Insert)
-    }
     fn prepare(&mut self) -> Result<()> {
-        self.prepare_focus()
+        self.prepare_focus()?;
+        if self.wecom && self.editor.is_none() && self.trigger_input.is_none() {
+            let window = hwnd(self.target.hwnd);
+            let editor = unsafe { super::wecom::Editor::locate(window)? };
+            if !editor.contains(self.chat_caret().ok()) {
+                wait_modifiers(|| self.ensure_target())?;
+                unsafe { editor.activate(window, || self.ensure_target())? };
+            }
+            self.editor = Some(editor);
+            self.ensure_target()?;
+        }
+        if let Some(chat) = &self.qt_chat {
+            unsafe { chat.check(&self.target, self.trigger_input.is_none())? };
+            self.ensure_target()?;
+        }
+        Ok(())
     }
     fn ensure_target(&mut self) -> Result<()> {
         self.ensure_focus()?;
@@ -780,7 +996,15 @@ impl DeliveryDriver for WindowsDriver {
         )
     }
     fn send_key(&mut self, ctrl: bool) -> Result<()> {
-        keys(VK_RETURN, ctrl, || self.ensure_target())
+        keys(VK_RETURN, ctrl, || {
+            if self.editor.is_some() {
+                self.chat_caret()?;
+            }
+            if let Some(chat) = &self.qt_chat {
+                unsafe { chat.check(&self.target, false)? };
+            }
+            self.ensure_target()
+        })
     }
     fn pause(&mut self, millis: u64, _cancel: &AtomicBool) -> Result<()> {
         let end = Instant::now() + Duration::from_millis(millis);
@@ -800,48 +1024,76 @@ impl DeliveryDriver for WindowsDriver {
         // 保留发送锁，防止下一次投递过早覆盖载荷。
         std::thread::sleep(Duration::from_millis(millis));
     }
-    fn finish(&mut self) -> Result<()> {
-        Ok(())
+    fn clear_sent_clipboard(&mut self) {
+        let Some(sequence) = self.owned_seq else {
+            return;
+        };
+        // SendInput 返回时，目标队列里的 Ctrl+V 可能还没被处理。已观察到
+        // 聊天文字光标移动时可以立即清理，其他目标和素材再留一个读取窗口。
+        if !self.check_text || self.last_text.is_none() {
+            self.settle(120);
+        }
+        let owner = hwnd(self.owner);
+        // 已完成各块的读取等待和发送键提交。在投递锁内短暂等待剪贴板，
+        // 拿到系统锁后再查序号与所有者，避免清掉等待期间用户的新复制。
+        let Ok(_lock) = ClipboardLock::open(owner) else {
+            log::warn!("发送已提交，剪贴板仍被占用，已跳过清理。");
+            return;
+        };
+        unsafe {
+            if GetClipboardSequenceNumber() != sequence || GetClipboardOwner().ok() != Some(owner) {
+                return;
+            }
+            if let Err(error) = EmptyClipboard() {
+                log::warn!("发送已提交，清理剪贴板失败：{error}");
+                return;
+            }
+            if let Some(text) = self.last_text.take() {
+                watch_sent_text(self.owner, clipboard_sequence(), text);
+            }
+        }
     }
     fn input_change(&self) -> Option<&'static str> {
         self.trigger_progress
     }
 }
 impl WindowsDriver {
+    // 顶层窗口先成为前台，输入控件随后恢复。仅允许本次激活期间的空焦点，
+    // 若出现其他控件或窗口，立即中止，避免把话术粘贴到搜索框或其他会话。
+    fn activation_ready(&self, start: Instant, activated: &mut bool) -> Result<bool> {
+        let foreground = unsafe { GetForegroundWindow() };
+        self.check_pending_activation()?;
+        if foreground == hwnd(self.target.hwnd) {
+            *activated = true;
+            let focus = self.input_focus()?;
+            if focus == hwnd(self.target.focus) {
+                self.watch_focus();
+                return Ok(true);
+            }
+            if !focus.0.is_null() {
+                return Err("输入位置已变化，请重新点击聊天输入框。".into());
+            }
+        } else if *activated
+            || (!foreground.0.is_null() && self.source != Some(foreground.0 as i64))
+        {
+            return Err("目标焦点已变化，操作已停止，已执行内容不会重发。".into());
+        }
+        if start.elapsed() >= Duration::from_millis(300) {
+            return Err("无法恢复输入焦点，请重新点击聊天输入框。".into());
+        }
+        Ok(false)
+    }
+
     fn prepare_focus(&mut self) -> Result<()> {
         if self.target_handed_off {
             return self.ensure_target();
         }
-        // 请求激活之后不能先走 capture：短暂空焦点会被误当成根窗口或目标切换。
         if let Some(start) = self.activation.take() {
-            // 企微先成为前台，稍后才恢复输入焦点；只等待本次激活，不强设历史焦点。
-            let window = hwnd(self.target.hwnd);
-            let deadline = start + Duration::from_millis(300);
             let mut activated = false;
-            loop {
-                let foreground = unsafe { GetForegroundWindow() };
-                self.check_pending_activation()?;
-                if foreground == window {
-                    activated = true;
-                    let focus = self.input_focus()?;
-                    if focus == hwnd(self.target.focus) {
-                        self.watch_focus();
-                        return self.ensure_target();
-                    }
-                    if !focus.0.is_null() {
-                        return Err("目标输入焦点已变化，操作已停止。".into());
-                    }
-                    // 仅容许恢复期间焦点为空；已有其他焦点、切窗、取消或新复制均停止。
-                } else if activated
-                    || (!foreground.0.is_null() && self.source != Some(foreground.0 as i64))
-                {
-                    return Err("目标焦点已变化，操作已停止，已执行内容不会重发。".into());
-                }
-                if Instant::now() >= deadline {
-                    return Err("目标焦点恢复超时，请重新点击企微消息输入框。".into());
-                }
+            while !self.activation_ready(start, &mut activated)? {
                 std::thread::sleep(Duration::from_millis(10));
             }
+            return self.ensure_target();
         }
         self.check_preparation()?;
         if self.chat || unsafe { GetForegroundWindow() } == hwnd(self.target.hwnd) {
@@ -918,10 +1170,19 @@ impl WindowsDriver {
             let mut checked = false;
             let key = keys(VK_V, true, || {
                 self.ensure_target()?;
-                if checked_text {
+                if let Some(chat) = &self.qt_chat {
+                    unsafe { chat.check(&self.target, false)? };
+                } else if self.ding_talk
+                    && unsafe { super::dock_target::window_class(focus) }.as_deref()
+                        == Some("DingChatWnd")
+                {
+                    unsafe { super::draft::check_ding_caret(focus)? };
+                }
+                if checked_text || self.qt_chat.is_some() || self.editor.is_some() {
                     // 必须在触发文字清理完毕之后取基线，不能把退格造成的光标移动算作粘贴。
                     before_paste = Some(self.chat_caret()?);
                 }
+                self.ensure_target()?;
                 checked = true;
                 Ok(())
             });
@@ -940,7 +1201,10 @@ impl WindowsDriver {
                 self.ensure_target()
             })
         } else if checked_text && pasted.is_ok() {
-            super::trigger_input::wait_for_paste(focus, before_paste, || self.ensure_target())
+            super::trigger_input::wait_for_paste(before_paste, || {
+                self.ensure_target()?;
+                Ok(self.chat_caret().ok())
+            })
         } else {
             Ok(None)
         };
@@ -952,7 +1216,7 @@ impl WindowsDriver {
                 let confirmation = result.and_then(|observed| {
                     if checked_text && observed.is_none() {
                         return Err(if quick_text {
-                            "无法确认话术已粘贴，请检查企微输入框。"
+                            "无法确认话术已粘贴，请检查聊天输入框。"
                         } else {
                             "未能确认文字已粘贴，已停止，未提交本段发送键。"
                         }
@@ -988,8 +1252,15 @@ impl WindowsDriver {
     }
 
     fn chat_caret(&self) -> Result<(i32, i32)> {
-        unsafe { super::trigger_input::caret_position(hwnd(self.target.focus)) }
-            .map_err(|_| "无法核对目标的文字输入光标，已停止发送。".into())
+        if let Some(chat) = &self.qt_chat {
+            return unsafe { chat.caret() };
+        }
+        let point = unsafe { super::trigger_input::caret_position(hwnd(self.target.focus)) }
+            .map_err(|_| "无法核对目标的文字输入光标，已停止发送。")?;
+        if let Some(editor) = &self.editor {
+            editor.check(hwnd(self.target.hwnd), point)?;
+        }
+        Ok(point)
     }
 
     fn ensure_focus(&self) -> Result<()> {

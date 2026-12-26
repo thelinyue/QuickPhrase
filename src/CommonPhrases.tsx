@@ -11,7 +11,7 @@ import { deliveryClick, useDeliveryButtons } from './useDeliveryButtons';
 import { usePhraseClicks } from './usePhraseClicks';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
 import { useCloseGuard, useEditorEscape } from './close';
-import { categoryLabel, type CommonPhrase, type DeliveryReport, type Library, type TargetContext } from './types';
+import { categoryLabel, deliverySuccess, type CommonPhrase, type DeliveryReport, type Library, type TargetContext } from './types';
 
 /** 换行短语按真实布局导航：上下先找相邻行，再选择横向中心最近的项。 */
 export function commonNavigationIndex(rects: Pick<DOMRect, 'left' | 'top' | 'width'>[], index: number, key: string) {
@@ -201,7 +201,7 @@ export function CommonDockWindow({ library }: { library: Library }) {
       const report = await call<DeliveryReport>('deliver_content', { id, kind: 'common', mode, target, ...(click ? { ticket: click.ticket } : {}), ...(triggerKey ? { triggerKey } : {}) });
       if (scope !== noticeScopeRef.current) return;
       if (report.noticeStored) void pendingDeliveries.refresh();
-      else if (report.status === 'submitted') await feedback(mode === 'send' && report.mode === 'insert' ? '已有草稿，已改为插入' : mode === 'send' ? `已提交发送 ${report.completedSegments} 段` : '已提交插入', 'success');
+      else if (report.status === 'submitted') await feedback(deliverySuccess(report, mode), 'success');
       else if (report.status === 'interrupted') await feedback(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '请先检查目标，操作已中断');
       else await feedback(report.error || '操作已停止', 'error');
     } catch (e) { await feedback(String(e), 'error'); } finally { busyRef.current = false; setBusy(false); }

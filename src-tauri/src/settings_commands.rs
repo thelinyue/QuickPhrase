@@ -53,6 +53,10 @@ pub struct SettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dock: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub dock_wecom: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dock_ding_talk: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dock_side: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search_mode: Option<String>,

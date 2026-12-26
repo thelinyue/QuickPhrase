@@ -97,11 +97,31 @@ function Row({ label, children, hint }: { label: ReactNode; children: ReactNode;
   useLayoutEffect(() => { setMessage([...new Set(Array.from(ref.current?.querySelectorAll<HTMLElement>('[data-setting]') || []).map(el => errors[el.dataset.setting!]).filter(Boolean))].join(' ')); }, [errors]);
   return <div ref={ref} className="settings-row" title={hint}><span className="settings-label">{label}</span><div className="settings-options">{children}</div>{hint && <p className="settings-hint">{hint}</p>}{message && <p role="alert" className="validation-error">{message}</p>}</div>;
 }
-/** 位置示意只读取现有设置，用布局表达侧栏与底部面板的关系，不操作真实聊天窗口。 */
 function DockIllustration({ settings }: { settings: Settings }) {
+  const [checking, setChecking] = useState(false);
+  const [report, setReport] = useState('');
+  const [feedback, setFeedback] = useState('');
+  async function diagnose() {
+    setChecking(true);
+    setReport('');
+    setFeedback('请在 10 秒内切换到钉钉或企业微信聊天窗口。');
+    try {
+      setReport(await call<string>('diagnose_dock'));
+      setFeedback('');
+    } catch (error) { setFeedback(String(error)); }
+    finally { setChecking(false); }
+  }
+  async function copyReport() {
+    try { await navigator.clipboard.writeText(report); setFeedback('已复制诊断信息'); }
+    catch { setFeedback('复制失败，请选中上方诊断信息手动复制。'); }
+  }
   const side = settings.dockSide === 'left' ? '左侧' : '右侧';
   const bottom = [settings.dockCommon && '常用短语'].filter(Boolean).join('与');
-  return <figure className="dock-illustration"><figcaption>位置示意<HelpPopover name="位置示意说明"><p>底部常用短语可在“界面设置”中开关。</p></HelpPopover></figcaption>
+  return <figure className="dock-illustration"><figcaption>位置示意<HelpPopover name="位置示意说明"><p>底部常用短语可在“界面设置”中开关。</p></HelpPopover>
+      <Button variant="text" busy={checking} onClick={diagnose}>检测窗口</Button>
+    </figcaption>
+    {report && <div className="dock-report">{report}<Button variant="text" onClick={copyReport}>复制诊断信息</Button></div>}
+    {feedback && <p role="status">{feedback}</p>}
     <div className="dock-preview" data-side={settings.dockSide} role="img" aria-label={`闪语位于聊天窗口${side}${bottom ? `，底部显示${bottom}` : '，底部面板已关闭'}`}>
       <div className="dock-preview-sidebar" aria-hidden="true"><strong>闪语</strong><i /><i /><i /><i /></div>
       <div className="dock-preview-chat" aria-hidden="true"><strong>聊天窗口</strong><div className="dock-preview-messages"><i /><i /></div><span>输入框</span></div>
@@ -284,7 +304,7 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
   const checkbox = (key: keyof Settings, text: string, label = text) => {
     const toggle = tab === '常用设置';
     return <label className={toggle ? 'account-switch' : undefined}>
-      <input type="checkbox" aria-label={label} data-setting={key} checked={Boolean(settings[key])} disabled={busy(key)} onChange={e => void change({ [key]: e.target.checked })} />
+      <input type="checkbox" aria-label={label} data-setting={key} checked={key === 'dockWecom' ? settings.dockWecom !== false : Boolean(settings[key])} disabled={busy(key)} onChange={e => void change({ [key]: e.target.checked })} />
       {toggle ? <i aria-hidden="true" /> : text}
     </label>;
   };
@@ -317,11 +337,8 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
       {settings.edgeAutoHide && <Row label="停留展开">{radio('edgeRevealDelay', 0, '不等待')}{radio('edgeRevealDelay', 500, '等0.5秒')}{radio('edgeRevealDelay', 1000, '等1秒')}</Row>}
     </section>
     <section className="settings-section"><h2 className="settings-section-title">发送</h2>
-      <Row label={<>发送按键<HelpPopover name="发送按键说明"><p>需与目标软件的发送按键一致。</p></HelpPopover></>}>{radio('enter', 'enter', 'Enter 键')}{radio('enter', 'ctrl-enter', 'Ctrl+Enter 键')}</Row>
-      <Row label={<>输入框有内容<HelpPopover name="草稿保护说明"><p>选择「追加并发送」会连同输入框中的原有内容一起提交。选择其他选项时，若无法确认输入框内容，将停止操作。</p></HelpPopover></>}>
-        {radio('draftPolicy', 'insert', '仅插入')}{radio('draftPolicy', 'stop', '停止发送')}{radio('draftPolicy', 'append', '追加并发送')}
-      </Row>
-      <Row label="搜索结果双击" hint={settings.phraseDoubleClick === 'send' && (!settings.draftPolicy || settings.draftPolicy === 'append') ? '将发送输入框内的全部内容（含草稿）。' : undefined}>{radio('phraseDoubleClick', 'insert', '插入输入框')}{radio('phraseDoubleClick', 'send', '直接发送')}</Row>
+      <Row label={<>发送按键<HelpPopover name="发送按键说明"><p>需与目标软件的发送按键一致。</p><p>企业微信和钉钉会一并发送输入框中的已有内容。</p></HelpPopover></>}>{radio('enter', 'enter', 'Enter 键')}{radio('enter', 'ctrl-enter', 'Ctrl+Enter 键')}</Row>
+      <Row label="搜索结果双击" hint={settings.phraseDoubleClick === 'send' ? '将发送输入框内的全部内容（含草稿）。' : undefined}>{radio('phraseDoubleClick', 'insert', '插入输入框')}{radio('phraseDoubleClick', 'send', '直接发送')}</Row>
       <Row label="分段间隔" hint={settings.interval != null && ![100, 500, 1000].includes(settings.interval) ? `当前间隔 ${settings.interval} 毫秒` : undefined}><div className="interval-presets">{radio('interval', 100, '100 毫秒')}{radio('interval', 500, '500 毫秒')}{radio('interval', 1000, '1000 毫秒')}</div></Row>
     </section>
     <section className="settings-section"><h2 className="settings-section-title">搜索</h2>
@@ -369,13 +386,15 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     <Row label="主窗口短语行数"><select aria-label="主窗口短语最多显示行数" value={settings.commonHeight < 70 ? 1 : 2} disabled={busy('commonHeight')} onChange={e => void change({ commonHeight: e.target.value === '1' ? 40 : 70 })}><option value="1">最多一行</option><option value="2">最多两行</option></select></Row>
     <Row label="底部短语行数">{radio('dockCommonRows', 1, '一行')}{radio('dockCommonRows', 2, '两行')}{radio('dockCommonRows', 3, '三行')}{radio('dockCommonRows', 0, '自适应')}</Row></section>
   </div>;
-  else if (tab === '吸附设置') content = <><Row label="跟随位置">{radio('dockSide', 'left', '聊天窗口左侧')}{radio('dockSide', 'right', '聊天窗口右侧')}</Row><Row label="吸附软件">{checkbox('dock', '企业微信')}</Row><DockIllustration settings={settings} /></>;
+  else if (tab === '吸附设置') content = <><Row label="跟随位置">{radio('dockSide', 'left', '聊天窗口左侧')}{radio('dockSide', 'right', '聊天窗口右侧')}</Row><Row label="侧栏吸附">{checkbox('dock', '开启吸附')}</Row>
+    <Row label="吸附软件" hint={settings.dockWecom === false && !settings.dockDingTalk ? '已暂停吸附，勾选软件后恢复。' : undefined}>{checkbox('dockWecom', '企业微信')}{checkbox('dockDingTalk', '钉钉')}</Row>
+    <DockIllustration settings={settings} /></>;
   else if (tab === '导入数据' || tab === '导出数据') content = <DataTransfer key={`${tab}:${transferTeam}:${transferCategory}`} mode={tab === '导入数据' ? 'import' : 'export'} library={library} initialTeamId={transferTeam} initialCategoryId={transferCategory} />;
   else if (tab === '快捷键') content = <div className="hotkey-settings">
     <div className="settings-section-heading"><HelpPopover name="键盘操作说明" text><p>搜索结果用上下键选择，Enter 添加到输入框，Esc 退出。</p><p>侧栏用左右键选择分类，上下键选择内容，Enter 添加到输入框。</p><p>常用短语用方向键选择，Enter 直接发送。</p></HelpPopover></div>
     {([['主窗口搜索', 'searchHotkey'], ['快捷搜索', 'quickSearchHotkey']] as const).map(([label, key]) => <Row key={key} label={<>{label}<HelpPopover name={`${label}说明`}><p>{key === 'searchHotkey' ? '显示主窗口并聚焦搜索，支持 F 键及组合键。' : '在当前输入位置上方打开，选择话术后按 Enter 提交发送。支持 F 键、标点单键及组合键。'}</p><p>点击录入框直接按键，Esc 退出录入；清除表示停用。</p></HelpPopover></>}><SearchShortcutInput label={label} setting={key} contextual={key === 'quickSearchHotkey'} value={settings[key] ?? (key === 'quickSearchHotkey' ? 'Slash' : 'Q')} disabled={busy(key)} save={value => change({ [key]: value })} /></Row>)}
     {([['显示／隐藏侧栏', 'windowHotkey'], ['定位到常用短语', 'commonHotkey']] as const).map(([label, key]) => <Row key={key} label={label}><div className="alt-shortcut-control"><strong>Alt</strong><span>＋</span><SettingInput data-setting={key} type="text" maxLength={1} value={settings[key]} label={`${label}快捷键`} onFocus={e => e.target.select()} validate={value => /^[a-z0-9]$/i.test(value) ? '' : '请输入一个字母或数字。'} save={value => change({ [key]: value.toUpperCase() })} /></div></Row>)}
-    <div className="sequence-settings"><div className="hotkey-section-title sequence-heading"><strong>序号话术快捷键</strong><div>{checkbox('sequenceHotkeys', '开启', '开启序号快捷键')}{checkbox('sequenceDirectSend', '直接发送')}<HelpPopover name="序号发送说明"><p>未勾选“直接发送”时，仅添加到输入框；勾选后按发送按键提交，输入框已有内容时按草稿保护设置处理。</p></HelpPopover></div></div>
+    <div className="sequence-settings"><div className="hotkey-section-title sequence-heading"><strong>序号话术快捷键</strong><div>{checkbox('sequenceHotkeys', '开启', '开启序号快捷键')}{checkbox('sequenceDirectSend', '直接发送')}<HelpPopover name="序号发送说明"><p>未勾选“直接发送”时，仅添加到输入框；勾选后按发送按键提交，企业微信和钉钉会一并发送已有内容。</p></HelpPopover></div></div>
       <div className="sequence-bindings">{(settings.sequenceBindings || Array.from({ length: 10 }, (_, i) => `Ctrl+${(i + 1) % 10}`)).map((binding, index) => <SequenceBinding key={index} index={index} value={binding} disabled={busy('sequenceBindings')} error={setMessage} save={value => { const bindings = [...settings.sequenceBindings]; bindings[index] = value; return change({ sequenceBindings: bindings }); }} />)}</div>
     </div>
     <div className="custom-hotkey-settings"><div className="hotkey-section-title"><strong>自定义话术快捷键</strong>{checkbox('customHotkeys', '开启', '开启自定义快捷键')}</div>

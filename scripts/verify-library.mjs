@@ -211,7 +211,7 @@ try {
     assert.ok(saved.segments[0].blocks[1].path.startsWith(path.join(evidence, 'data', 'images')));
     await right(row(saved.id)); await menu('编辑话术'); editor = await view('editor', '.editor-window');
     await editor.waitForFunction(() => document.querySelector('.inline-image img')?.naturalWidth > 0);
-    await click(editor.getByRole('button', { name: '添加分段', exact: true })); input = editor.getByRole('textbox', { name: '第2段文字', exact: true });
+    await click(editor.getByRole('button', { name: '分段', exact: true })); input = editor.getByRole('textbox', { name: '第2段文字', exact: true });
     await input.fill('第二段内容'); await input.evaluate(el => { el.focus(); const range = document.createRange(); range.setStart(el.firstChild, 2); range.collapse(true); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); });
     await pasteImage(input, bytes); await editor.waitForFunction(() => [...document.querySelectorAll('.inline-image img')].length === 2 && [...document.querySelectorAll('.inline-image img')].every(img => img.naturalWidth > 0));
     await editor.screenshot({ path: path.join(evidence, 'edit-editor-pasted-image.png') }); await finish(editor);
@@ -235,7 +235,7 @@ try {
     await input.evaluate(el => { el.focus(); const range = document.createRange(); range.setStart(el.lastChild, 0); range.collapse(true); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true })); });
     await click(editor.getByRole('button', { name: '日期', exact: true }));
     await editor.evaluate(paths => window.__libraryQA.paths = paths, [sourceFiles[0]]); await click(editor.getByRole('button', { name: '文件', exact: true })); await click(editor.getByRole('button', { name: '本机文件', exact: true })); await editor.locator('.inline-file').waitFor();
-    await click(editor.getByRole('button', { name: '添加分段', exact: true })); await editor.getByRole('textbox', { name: '第2段文字', exact: true }).fill('第二段\n保留中文与换行');
+    await click(editor.getByRole('button', { name: '分段', exact: true })); await editor.getByRole('textbox', { name: '第2段文字', exact: true }).fill('第二段\n保留中文与换行');
     await editor.screenshot({ path: path.join(evidence, 'inline-image-editor.png') }); await click(editor.getByRole('button', { name: '确定', exact: true }));
     await waitForSessionClose(editor);
     const saved = (await invoke('get_library')).phrases.find(p => p.id === imageId); assert.equal(saved.segments.length, 2);

@@ -29,6 +29,7 @@ public static class ShanyuQaWindows {
  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out Rect r);
  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h,uint attribute,out Rect r,int size);
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll")] public static extern int CountClipboardFormats();
  [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
  [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -165,6 +166,7 @@ $result = @{ handle=$nativeHandle.ToInt64(); topmost=($extendedStyle -band 8) -n
 $clipboardOwnerProcess = [uint32]0
 [ShanyuQaWindows]::GetWindowThreadProcessId([ShanyuQaWindows]::GetClipboardOwner(),[ref]$clipboardOwnerProcess) | Out-Null
 $result.clipboardOwnerPid = $clipboardOwnerProcess
+$result.clipboardFormatCount = [ShanyuQaWindows]::CountClipboardFormats()
 if ($Action -eq 'key') { $result.keyStartedAt = $keyStartedAt }
 if ($MeasureHide) { $result.hiddenAt = $hideTime.Result }
 $clientRect = New-Object ShanyuQaWindows+Rect

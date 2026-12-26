@@ -16,6 +16,8 @@ pub struct CandidatePayload {
     pub max_height: f64,
     pub shortcut: String,
     pub phrases: Vec<Phrase>,
+    #[serde(skip)]
+    pub(crate) previews: std::collections::HashMap<String, crate::variables::Candidate>,
     pub selected_index: usize,
     pub target: TargetContext,
     /// 成员候选必须沿用触发时的账号，防止切号后相同来源引用被旧候选投递。
@@ -615,11 +617,43 @@ mod window {
                 replacement,
                 shortcut: shortcut.into(),
                 phrases,
+                previews: Default::default(),
                 selected_index: 0,
                 target,
             };
+            let session = payload.session_id.clone();
+            let dynamic = payload
+                .phrases
+                .iter()
+                .any(|p| crate::variables::has_variables(&p.segments));
             self.candidates.lock().unwrap().open(payload, context);
             self.publish_candidates();
+            if dynamic {
+                let Some(app) = self.app.get().cloned() else {
+                    return;
+                };
+                let owner = *window;
+                tauri::async_runtime::spawn_blocking(move || {
+                    use tauri::Manager;
+                    let state = app.state::<crate::AppState>();
+                    let native = &state.native;
+                    let Some(payload) = native
+                        .candidate_payload()
+                        .filter(|p| p.session_id == session)
+                    else {
+                        return;
+                    };
+                    let previews = crate::variables::preview_candidates(&payload.phrases, owner);
+                    let mut current = native.candidates.lock().unwrap();
+                    if let Some(payload) =
+                        current.payload.as_mut().filter(|p| p.session_id == session)
+                    {
+                        payload.previews = previews;
+                        drop(current);
+                        native.publish_candidates();
+                    }
+                });
+            }
         }
         pub fn resize_candidates(
             &self,
@@ -854,6 +888,7 @@ mod tests {
                 member_epoch: None,
                 replacement: None,
                 shortcut: "Q+W".into(),
+                previews: Default::default(),
                 phrases: (0..12)
                     .map(|i| Phrase {
                         id: i.to_string(),

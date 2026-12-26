@@ -119,16 +119,14 @@
   :root[data-theme="windows"] .general-settings .account-switch i::after { transition: left 120ms ease, transform 100ms ease; }
 }
 :root[data-theme="windows"] .category-color-trigger i { width: 18px; height: 18px; border-radius: 4px; }
-:root[data-theme="windows"] :is(.category-tabs button[data-category-id], .group-heading) {
+:root[data-theme="windows"] .category-tabs button[data-category-id],
+:root[data-theme="windows"] .group-heading {
   background-color: var(--category-fill, var(--category-default));
 }
 :root[data-theme="windows"] .group-heading[data-default-color] { --category-default: var(--windows-group); }
 :root[data-theme="windows"] .group-heading[data-default-color]:not([data-drop]):hover { --category-default: var(--theme-hover); background-image: none; }
 :root[data-theme="windows"] .category-tabs button[data-default-color],
 :root[data-theme="windows"] .group-heading[data-default-color] { color: var(--theme-text); }
-:root[data-theme="windows"] .category-tabs button[data-default-color]:not(.active,[data-drop],:focus-visible) {
-  box-shadow: inset 0 0 0 1px var(--theme-line), inset 0 -1px var(--theme-control-line), 0 1px 2px #00000008;
-}
 :root[data-theme="windows"] .category-tabs button[data-default-color]:not(.active,[data-drop]):hover { --category-default: var(--theme-hover); background-image: none; }
 
 :root[data-theme="windows"] .main-scope-tabs .scope-name:not(.active):is(:hover, :focus-visible, [aria-expanded="true"]) {
@@ -169,7 +167,7 @@
 }
 :root[data-theme="windows"] :is(.quick-search-results, #search-results) .content-row { margin-inline: 0; padding-inline: 5px 11px; border-radius: 0; }
 :root[data-theme="windows"] :is(.quick-search-results, #search-results) .content-row.selected { --theme-send: var(--theme-accent); }
-:root[data-theme="windows"] .shortcut-dialog { border-color: var(--theme-control-line); }
+:root[data-theme="windows"] :is(.shortcut-dialog, .variable-dialog) { border-color: var(--theme-control-line); }
 :root[data-theme="windows"] .shortcut-fields :is(input,select) { background: var(--windows-control); }
 :root[data-theme="windows"] .shortcut-fields :is(input,select):focus-visible { background: var(--theme-hover); }
 :root[data-theme="windows"] :is(.main-floating-tools #search-bar, .common-phrases, .quick-search-bar > input) { border-radius: 8px; }
@@ -255,6 +253,18 @@
 :root[data-theme="windows"][data-native-acrylic] :is(.settings-sidebar, .client-window > footer, .management-toolbar, .management-pagination, .cloud-center-navigation, .commands-list, .user-management .user-cards) {
   background: color-mix(in srgb, var(--theme-text) 3%, transparent);
 }
+:root[data-theme="windows"][data-native-acrylic] .cloud-selection .company-toolbar { background: transparent; }
+:root[data-theme="windows"][data-native-acrylic] .cloud-selection .company-table-wrap {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--theme-text) 40%, transparent) transparent;
+}
+/* 整行吸顶并模糊滚到下方的文件名，避免每个表头单元格产生独立的磨砂接缝。 */
+:root[data-theme="windows"][data-native-acrylic] .cloud-selection .company-table thead {
+  position: sticky; top: 0; z-index: 1;
+  background: color-mix(in srgb, var(--theme-text) 3%, transparent);
+  backdrop-filter: blur(calc(10px + 10px * var(--glass-strength)));
+}
+:root[data-theme="windows"][data-native-acrylic] .cloud-selection .company-table th { position: static; background: transparent; }
 /* 分段组和普通按钮共享原生磨砂，只混合底色，字形及用户色样保持清晰。 */
 :root[data-theme="windows"][data-native-acrylic] :is(.settings-options:has(> label > input[type="radio"]), .interval-presets) {
   background: var(--segment-track); border: 1px solid var(--theme-line); padding: 2px;
@@ -302,14 +312,15 @@
   background: transparent;
 }
 /* 吸顶分组柔化滚过的文字。根据分类色的饱和度调整覆盖率，保留文字对比度。 */
-:root[data-theme="windows"][data-native-acrylic] :is(.category-tabs button[data-category-id], .group-heading) {
+:root[data-theme="windows"][data-native-acrylic] .group-heading:not([data-default-color]) {
   background-color: color-mix(in srgb, var(--category-fill, var(--category-default)) var(--category-coverage, 100%), transparent);
   backdrop-filter: blur(calc(6px + 10px * var(--glass-strength)));
 }
 :root[data-theme="windows"][data-native-acrylic] .category-tabs button[data-default-color]:not(.active) { --category-coverage: 100%; --category-default: var(--windows-control); }
 :root[data-theme="windows"][data-native-acrylic] .category-tabs button[data-default-color]:not(.active,[data-drop]):hover { --category-default: var(--control-hover); }
-:root[data-theme="windows"][data-native-acrylic] .group-heading[data-default-color] { --category-default: var(--theme-text); --category-coverage: 6%; }
-:root[data-theme="windows"][data-native-acrylic] .group-heading[data-default-color]:not([data-drop]):hover { --category-default: var(--theme-text); --category-coverage: 10%; }
+/* 吸顶后遮住滚动到标题下的正文，直接使用主题底色调出默认分组颜色。 */
+:root[data-theme="windows"][data-native-acrylic] .group-heading[data-default-color] { --category-default: color-mix(in srgb, var(--theme-text) 6%, var(--windows-acrylic-tint)); }
+:root[data-theme="windows"][data-native-acrylic] .group-heading[data-default-color]:not([data-drop]):hover { --category-default: color-mix(in srgb, var(--theme-text) 10%, var(--windows-acrylic-tint)); }
 :root[data-theme="windows"] .category-tabs button[data-category-id].active[data-default-color] {
   background-color: var(--category-tab-selection, var(--theme-selection)); color: var(--theme-text);
 }
@@ -324,6 +335,13 @@
   background: var(--windows-control);
 }
 :root[data-theme="windows"][data-native-acrylic] .add-common:not(:hover, :focus-visible) { background: transparent; }
+/* 富文本失焦时由外层绘制同一块磨砂，避免内部主题底色盖住窗口材质。 */
+:root[data-theme="windows"][data-native-acrylic] .segment-editor .rich-segment { background: transparent; }
+:root[data-theme="windows"][data-native-acrylic] .segment-editor:focus-within { border-bottom-color: var(--theme-accent); }
+:root[data-theme="windows"][data-native-acrylic] .variable-dialog::backdrop {
+  background: color-mix(in srgb, var(--modal-backdrop) 32%, transparent);
+  backdrop-filter: blur(calc(2px + 3px * var(--glass-strength)));
+}
 :root[data-theme="windows"][data-native-acrylic] #root:has(.shortcut-dialog[open]) { clip-path: var(--windows-dialog-cutout, none); }
 
 @media (forced-colors: active) {
