@@ -41,10 +41,18 @@
   .settings-brand { padding-bottom: 12px; }
 }
 .settings-brand small { color: var(--theme-muted); font-size: var(--font-caption); }
-.about-brand { display: flex; align-items: center; gap: var(--space-4); margin: 4px 0 14px; }
+.about-brand { display: flex; align-items: center; gap: var(--space-3); margin: 4px 0 8px; }
 .about-brand img { width: 40px; height: 40px; flex-shrink: 0; }
 .about-brand .settings-heading { margin: 0; }
-.about-brand span { color: var(--theme-muted); }
+.about-details { min-width: 0; }
+.about-name, .about-project { display: flex; align-items: center; color: var(--theme-muted); }
+.about-name { flex-wrap: wrap; gap: var(--space-2); }
+.about-name .settings-heading { color: var(--theme-text); }
+.about-project { gap: var(--space-1); font-size: var(--font-small); }
+.about-project .project-address { flex-shrink: 1; height: auto; padding: 0; color: inherit; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.project-address span { user-select: text; }
+.about-project .project-address:is(:hover, :focus-visible) { color: var(--theme-accent); text-decoration: underline; text-underline-offset: 3px; }
+.about-project svg { width: 15px; height: 15px; }
 /* 示意始终保持底部面板与聊天窗口同宽，左右切换只交换侧栏与聊天区域。 */
 .dock-illustration { max-width: 360px; margin: 16px 0 0; padding: 0; border: 0; background: var(--theme-surface); color: var(--theme-muted); }
 .dock-illustration figcaption { display: flex; align-items: center; font-size: var(--font-group); margin-bottom: 12px; font-weight: 600; color: var(--theme-title); }

@@ -110,6 +110,42 @@ function DockIllustration({ settings }: { settings: Settings }) {
   </figure>;
 }
 
+const projectAddress = 'github.com/thelinyue/QuickPhrase';
+
+function AboutBrand({ version, onError }: { version: string; onError: (message: string) => void }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1600);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  const copyLabel = copied ? '项目地址已复制' : '复制项目地址';
+  return <div className="about-brand">
+    <img src="/shanyu.png" width="40" height="40" alt="" draggable={false} />
+    <div className="about-details">
+      <div className="about-name"><h2 className="settings-heading">闪语 QuickPhrase</h2>{version && <span>v{version}</span>}</div>
+      <div className="about-project">
+        <Button variant="text" size="compact" role="link" className="project-address" title={`https://${projectAddress}`} onPointerDown={event => {
+          // WebView2 点击已有选区时可能保留选区，只清掉地址内上次拖选的文字。
+          const selection = window.getSelection();
+          if (event.button === 0 && selection && event.currentTarget.contains(selection.anchorNode)) selection.removeAllRanges();
+        }} onClick={event => {
+          // 拖选地址结束时也可能收到 click，键盘激活仍应打开主页。
+          const selection = window.getSelection();
+          if (event.detail && selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return;
+          void call('open_project_homepage').catch(error => onError(error instanceof Error ? error.message : String(error)));
+        }}><span>{projectAddress}</span></Button>
+        <IconButton size="compact" aria-label={copyLabel} title={copyLabel} onClick={async () => {
+          setCopied(false);
+          try { await call('copy_project_address'); setCopied(true); }
+          catch (error) { onError('复制项目地址失败，请重试。' + String(error)); }
+        }}><Icon name={copied ? 'check' : 'copy'} /></IconButton>
+      </div>
+    </div>
+  </div>;
+}
+
 /** 设置只展示本地可用功能；保存完成后通知各窗口，原生窗口行为也使用同一份设置。
  * 点击行为的新字段使用旧规则作为默认值，升级或恢复旧备份不会自动启用直接发送。 */
 type SettingsWindowProps = { onCacheActive?: (active: boolean) => void; library: Library; initialTab: string; initialCategoryId?: string; initialTeamId?: string };
@@ -353,7 +389,7 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     <section className="setting-block"><h2 className="settings-heading">删除内容</h2><div className="setting-buttons"><Button danger disabled={(!!onCacheActive && !library.deletionIds) || (!(library.deletionIds ?? library.phrases).length && !phraseCategories.length)} onClick={() => deleteLocal('phrase')}>删除个人话术</Button><Button danger disabled={!library.commonPhrases.length} onClick={() => deleteLocal('common')}>删除常用短语</Button></div></section>
   </div>;
   else content = <>
-    <div className="about-brand"><img src="/shanyu.png" width="40" height="40" alt="" draggable={false} /><h2 className="settings-heading">闪语 QuickPhrase</h2>{appVersion && <span>v{appVersion}</span>}</div>
+    <AboutBrand version={appVersion} onError={setMessage} />
     <UpdateSettings />
   </>;
   if (tab === '账号与团队') content = <TeamSettings />;

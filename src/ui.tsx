@@ -79,6 +79,7 @@ const paths: Record<string, string> = {
   'expand-all': 'm5 5 5 4 5-4M5 11l5 4 5-4',
   help: 'M10 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16ZM7.5 7a2.5 2.5 0 1 1 4 2c-1 .6-1.5 1-1.5 2M10 14h.01',
   check: 'm4 10 4 4 8-8',
+  copy: 'M7 7h10v11H7zM4 14H3V2h10v2',
   warning: 'M10 2 1.5 17h17L10 2ZM10 7v4m0 3h.01',
   down: 'm5 8 5 5 5-5',
   plus: 'M4 10h12M10 4v12',

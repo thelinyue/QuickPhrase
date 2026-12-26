@@ -261,9 +261,13 @@ try {
     }
     await patchSettings({ dockCommon: true }); await settings.locator('.dock-preview-common').waitFor(); await screenshot(settings, 'dock-bottom');
   });
-  await check('关于页保留品牌与版本，数据目录移入数据管理', async () => {
+  await check('关于页显示品牌、版本与可复制的项目地址，数据目录移入数据管理', async () => {
     await click(settings.getByRole('button', { name: '关于', exact: true })); await screenshot(settings, 'about');
     assert.equal(await settings.locator('.about-brand img').evaluate(el => el.clientWidth), 40);
+    const project = settings.getByRole('link', { name: 'github.com/thelinyue/QuickPhrase' });
+    assert.equal(await project.getAttribute('title'), 'https://github.com/thelinyue/QuickPhrase');
+    await within(project);
+    await within(settings.getByRole('button', { name: '复制项目地址', exact: true }));
     await click(settings.getByRole('button', { name: '数据管理', exact: true })); await within(settings.getByRole('button', { name: '打开数据文件夹', exact: true }));
   });
   await check('设置全部10栏目在七种主题与默认及最小尺寸可达，长路径与长账号不溢出', async () => {

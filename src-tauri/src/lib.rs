@@ -1948,6 +1948,41 @@ fn clear_cache(state: State<AppState>, kind: String) -> Result<()> {
     fs::create_dir_all(path).map_err(|e| format!("缓存目录无法重建：{e}"))?;
     Ok(())
 }
+const PROJECT_URL: &str = "https://github.com/thelinyue/QuickPhrase";
+
+// 关于页只允许打开项目主页，避免向 WebView 暴露任意协议或文件的启动入口。
+#[tauri::command]
+fn open_project_homepage() -> Result<()> {
+    use windows::{
+        core::{w, HSTRING},
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(PROJECT_URL),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result.0 as isize;
+    if code <= 32 {
+        return Err(format!(
+            "无法打开项目主页（Windows 错误码 {code}），请复制地址后在浏览器中打开。"
+        ));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn copy_project_address(window: tauri::Window, state: State<AppState>) -> Result<()> {
+    let _guard = state.delivery.acquire()?;
+    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as i64;
+    native::copy_text_exact(owner, PROJECT_URL)
+}
+
 #[tauri::command]
 fn open_directory(state: State<AppState>, kind: String) -> Result<()> {
     let path = if kind == "cache" {
@@ -2627,6 +2662,8 @@ pub fn run() {
                 export_template,
                 cache_info,
                 clear_cache,
+                open_project_homepage,
+                copy_project_address,
                 open_directory,
                 get_data_directory,
                 change_data_directory,

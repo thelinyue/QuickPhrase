@@ -287,10 +287,46 @@ describe('应用版本', () => {
     expect(brand.textContent).toBe('闪语0.1.1-rc.2');
     expect(brand.querySelector('small')?.textContent).toBe('0.1.1-rc.2');
   });
-  it('读取失败只保留应用名，不显示硬编码版本或空版本行', async () => {
+  it('拖选项目地址不打开浏览器，单击打开主页，复制成功后短暂显示对勾', async () => {
+    render(<SettingsWindow library={library} initialTab="关于" />);
+    const link = screen.getByRole('link', { name: 'github.com/thelinyue/QuickPhrase' });
+    expect(link.title).toBe('https://github.com/thelinyue/QuickPhrase');
+    const selection = window.getSelection()!;
+    selection.selectAllChildren(link);
+    fireEvent.click(link, { detail: 1 });
+    expect(call).not.toHaveBeenCalledWith('open_project_homepage');
+    fireEvent.pointerDown(link, { button: 0 });
+    expect(selection.isCollapsed).toBe(true);
+    fireEvent.click(link, { detail: 1 });
+    expect(call).toHaveBeenCalledWith('open_project_homepage');
+    const copy = screen.getByRole('button', { name: '复制项目地址' });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(copy); });
+      expect(call).toHaveBeenCalledWith('copy_project_address');
+      expect(copy.title).toBe('项目地址已复制');
+      act(() => vi.advanceTimersByTime(2000));
+      expect(copy.title).toBe('复制项目地址');
+    } finally { vi.useRealTimers(); }
+  });
+  it('打开或复制项目地址失败时给出提示，复制按钮仍可重试', async () => {
+    render(<SettingsWindow library={library} initialTab="关于" />);
+    await screen.findByText('v0.1.1');
+    vi.mocked(call).mockRejectedValueOnce(new Error('无法打开项目主页，请复制地址后在浏览器中打开。'));
+    fireEvent.click(screen.getByRole('link'));
+    expect((await screen.findByRole('alert')).textContent).toContain('无法打开项目主页');
+    fireEvent.click(screen.getByRole('button', { name: '关闭提示' }));
+    vi.mocked(call).mockRejectedValueOnce(new Error('剪贴板被占用'));
+    const copy = screen.getByRole('button', { name: '复制项目地址' });
+    fireEvent.click(copy);
+    expect((await screen.findByRole('alert')).textContent).toContain('剪贴板被占用');
+    expect(copy.title).toBe('复制项目地址');
+  });
+  it('读取版本失败时保留应用名和项目地址，不显示硬编码版本或空版本行', async () => {
     vi.mocked(getVersion).mockRejectedValue(new Error('版本服务不可用'));
     const { container } = render(<SettingsWindow library={library} initialTab="关于" />);
     expect((await screen.findByRole('alert')).textContent).toContain('无法读取应用版本');
+    expect(screen.getByRole('link', { name: 'github.com/thelinyue/QuickPhrase' })).toBeTruthy();
     expect(screen.queryByText(/v0\.1\.1| · 0\.1\.1/)).toBeNull();
     const brand = container.querySelector('.settings-brand')!;
     expect(brand.textContent).toBe('闪语');
