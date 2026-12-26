@@ -195,7 +195,7 @@ try {
     await until(() => invoke('get_team_view', { teamId: teamA }), v => v.phrases[0].title === 'QA同步更新', 5000); assert.ok(Date.now() - start < 5000);
     shared = await invoke('get_team_view', { teamId: teamA });
     await page.locator('[data-row]').filter({ hasText: 'QA同步更新' }).dispatchEvent('contextmenu'); await click(page.getByRole('menuitem', { name: '编辑话术', exact: true }));
-    const editor = await view('editor'); await editor.locator('.editor-form').waitFor(); await hideDynamicWindows(editor);
+    const editor = await view('editor'); await editor.locator('form.editor-form').waitFor(); await hideDynamicWindows(editor);
     assert.ok(await editor.getByText('共享话术 · 售前小组', { exact: true }).count()); await editor.locator('#phrase-title').fill('QA保留草稿');
     const remote2 = await api('GET', `teams/${teamA}/snapshot`); remote2.phrases[0].title = 'QA其他成员保存'; await publish(teamA, remote2);
     await until(() => invoke('get_team_view', { teamId: teamA }), v => v.phrases[0].title === 'QA其他成员保存');
@@ -221,7 +221,11 @@ try {
     assert.ok(await page.getByRole('menuitem', { name: '共享话术管理', exact: true }).isDisabled());
     assert.ok(await page.getByRole('menuitem', { name: /^售前小组/ }).isEnabled());
     await click(page.getByRole('menuitem', { name: /^售前小组/ }));
-    await invoke('window_action', { action: 'exit' }); await browser.close();
+    // 正常退出也可能先销毁 WebView，再返回 IPC。下方以进程退出和离线重启结果为准。
+    await invoke('window_action', { action: 'exit' }).catch(error => {
+      if (!page.isClosed()) throw error;
+    });
+    await browser.close();
     await until(() => app.exitCode !== null || app.signalCode !== null); pages.clear();
     await startClient();
     const restarted = await invoke('get_team_view', { teamId: teamA });

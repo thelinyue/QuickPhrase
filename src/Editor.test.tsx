@@ -1,15 +1,37 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { open } from '@tauri-apps/plugin-dialog';
-import { Editor } from './Editor';
-import { call } from './api';
+import { Editor, TeamEditor } from './Editor';
+import { call, closeWindow } from './api';
 import type { Block, Library, Phrase } from './types';
 
 vi.mock('./api', () => ({ call: vi.fn(async () => {}), closeWindow: vi.fn(async () => {}), useTeams: () => ({ status: { companyFiles: false }, version: 0 }) }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path }));
 const originalEdit = document.execCommand;
-afterEach(() => { cleanup(); vi.clearAllMocks(); document.execCommand = originalEdit; });
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.useRealTimers(); document.execCommand = originalEdit; });
+
+it('共享素材慢加载期间可以取消，失败重试后关闭不会再读取视图', async () => {
+  vi.useFakeTimers();
+  let fail!: (reason: Error) => void, finish!: () => void;
+  vi.mocked(call).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+    .mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  const page = render(<TeamEditor library={{} as Library} id="p" teamId="team" categoryId="" groupId="" afterId="" />);
+  expect(document.querySelector('.skeleton, .validation-error, form')).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(800));
+  expect(document.querySelector('.skeleton-form')?.getAttribute('data-phase')).toBe('pulse');
+  await act(() => vi.advanceTimersByTimeAsync(1200));
+  expect(screen.getByRole('status').className).toBe('loading-status');
+  await act(async () => fail(new Error('素材下载失败')));
+  expect(screen.getByRole('alert').textContent).toContain('素材下载失败');
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  expect(document.querySelector('.skeleton')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  expect(closeWindow).toHaveBeenCalledOnce();
+  page.unmount();
+  await act(async () => finish());
+  expect(call).not.toHaveBeenCalledWith('get_team_view', expect.anything());
+});
 const image: Block = { kind: 'image', path: 'C:/images/示例.png', name: '示例.png' };
 const phrase = (blocks: Block[]): Phrase => ({ id: 'P', rootId: 'root', groupId: null, title: '图文', color: '', background: '', shortcut: '', position: 0, segments: [{ blocks }] });
 function editor(blocks: Block[], creating = false) {

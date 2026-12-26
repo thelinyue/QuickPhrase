@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { call, closeWindow, useTeams } from './api';
+import { TeamEditorLoading, useLoadingPhase } from './Loading';
 import { IconButton, Button, Icon, nextPhraseBackground, PhraseBackgroundPalette, Titlebar } from './ui';
 import { ShortcutDialog } from './ShortcutDialog';
 import { useCloseGuard, useEditorEscape } from './close';
@@ -131,11 +132,30 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
 }
 
 /** 编辑前下载完整素材；加载完才建立草稿，后续同步不覆盖用户正在输入的内容。 */
-export function TeamEditor({ library, teamId, id, afterId, categoryId, groupId }: { library: Library; teamId: string; id: string; afterId: string; categoryId: string; groupId: string }) {
+export function TeamEditor({ library, teamId, id, afterId, categoryId, groupId, startedAt, setEditorReady }: {
+  library: Library; teamId: string; id: string; afterId: string; categoryId: string; groupId: string;
+  startedAt?: number; setEditorReady?: (ready: boolean) => void;
+}) {
   const { status } = useTeams();
   const [view, setView] = useState<TeamView | null>(null); const [error, setError] = useState('');
-  useEffect(() => { let active = true; void (async () => { if (id) await call('prepare_team_phrase', { id }); const view = await call<TeamView>('get_team_view', { teamId }); if (!view.team.editable) throw new Error('没有该共享话术的编辑权限。'); if (id && !view.phrases.some(p => p.id === id)) throw new Error('话术版本已变化，请回到列表重新选择。'); if (active) setView(view); })().catch(e => { if (active) setError(String(e)); }); return () => { active = false; }; }, [teamId, id]);
-  if (!view) return <section className="client-window"><Titlebar title="共享话术编辑" /><p className="validation-error">{error || '正在加载话术和素材…'}</p></section>;
+  const [attempt, setAttempt] = useState(0);
+  const phase = useLoadingPhase(view || error ? '' : 'editor-' + attempt, attempt ? undefined : startedAt);
+  const ready = !!view || !!error || phase !== 'waiting';
+  useEffect(() => { if (ready) setEditorReady?.(true); }, [ready, setEditorReady]);
+  useEffect(() => {
+    let active = true;
+    async function prepare() {
+      if (id) await call('prepare_team_phrase', { id });
+      if (!active) return;
+      const next = await call<TeamView>('get_team_view', { teamId });
+      if (!next.team.editable) throw new Error('没有该共享话术的编辑权限。');
+      if (id && !next.phrases.some(p => p.id === id)) throw new Error('话术版本已变化，请回到列表重新选择。');
+      if (active) setView(next);
+    }
+    void prepare().catch(e => { if (active) setError(String(e)); });
+    return () => { active = false; };
+  }, [teamId, id, attempt]);
+  if (!view) return <TeamEditorLoading id={id} phase={phase} error={error} retry={() => { setError(''); setAttempt(value => value + 1); }} />;
   const current = status.teams.find(t => t.teamId === teamId);
   const editable = !!current?.editable && !status.offline && current.lifecycleVersion === view.team.lifecycleVersion;
   return <><Editor library={{ ...library, categories: view.categories, phrases: view.phrases }} team={{ ...view.team, editable }} id={id} afterId={afterId} categoryId={categoryId} groupId={groupId} />{!editable && <div className="review-toast" role="status">该库已离线、权限或状态已变化，草稿保留，当前无法保存。</div>}</>;

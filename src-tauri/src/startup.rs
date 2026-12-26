@@ -81,7 +81,8 @@ pub struct GuideState {
     auto_open: bool,
 }
 
-#[tauri::command]
+// 设备库也参与主窗取数；等待锁时让界面线程继续处理首帧与窗口消息。
+#[tauri::command(async)]
 pub fn get_usage_guide_state(
     state: State<AppState>,
     intent: State<Arc<LaunchIntent>>,

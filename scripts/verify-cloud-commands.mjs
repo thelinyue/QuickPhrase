@@ -68,50 +68,60 @@ try {
   await invoke('plugin:webview|create_webview_window', { options: { label: 'company-files', url: 'index.html#company-files', title: '闪云隔离验收:company-files', width: 1000, height: 650, x: -20000, y: -20000, focus: false, skipTaskbar: true, decorations: false } });
   cloud = await until(() => browser.contexts()[0].pages().find(p => p.url().includes('#company-files')));
   await cloud.getByText('闪云中心', { exact: true }).waitFor();
-  await check('首次目录点阵真实渲染、隐藏模块停帧、减少动态效果静止，空目录与后续搜索不重播', async () => {
+  const release = command => cloud.evaluate(command => {
+    const qa = window.__cloudLoadingQA;
+    qa.hold.delete(command);
+    qa.pending[command]?.forEach(resolve => resolve());
+    delete qa.pending[command];
+  }, command);
+  await check('目录骨架按需显示，切换模块卸载占位，减少动态效果时静止，搜索结束显示真实空态', async () => {
     // 只延迟隔离客户端的真实 IPC 回执，返回内容仍由 Rust 和隔离 Hub 生成。
     await cloud.addInitScript(() => {
-      const original = window.fetch.bind(window), raf = window.requestAnimationFrame.bind(window), cancel = window.cancelAnimationFrame.bind(window);
-      const qa = window.__cloudLoadingQA = { hold: new Set(['get_company_files', 'get_cloud_commands']), pending: {}, frames: new Set() };
-      window.requestAnimationFrame = callback => { const id = raf(time => { qa.frames.delete(id); callback(time); }); qa.frames.add(id); return id; };
-      window.cancelAnimationFrame = id => { qa.frames.delete(id); cancel(id); };
+      const original = window.fetch.bind(window);
+      const qa = window.__cloudLoadingQA = { hold: new Set(['get_company_files', 'get_cloud_commands']), pending: {} };
       window.fetch = async (input, init) => {
         const url = new URL(typeof input === 'string' ? input : input.url), command = url.hostname === 'ipc.localhost' ? decodeURIComponent(url.pathname.slice(1)) : '';
         const held = qa.hold.has(command), response = await original(input, init);
-        if (held) await new Promise(resolve => { (qa.pending[command] ??= []).push(resolve); });
+        if (held && qa.hold.has(command)) await new Promise(resolve => { (qa.pending[command] ??= []).push(resolve); });
         return response;
       };
     });
     await cloud.reload(); await cloud.getByText('闪云中心', { exact: true }).waitFor();
     await until(() => cloud.evaluate(() => window.__cloudLoadingQA.pending.get_company_files?.length && window.__cloudLoadingQA.pending.get_cloud_commands?.length));
-    const release = command => cloud.evaluate(command => {
-      const qa = window.__cloudLoadingQA; qa.hold.delete(command); qa.pending[command]?.forEach(resolve => resolve()); delete qa.pending[command];
-    }, command);
-    const frames = () => cloud.evaluate(() => window.__cloudLoadingQA.frames.size);
-    const dots = module => cloud.locator(`#cloud-${module}-panel .cloud-loading-grid i`).evaluateAll(elements => elements.map(el => el.style.cssText).join('|'));
-    assert.equal(await cloud.getByRole('status').textContent(), '正在读取文件目录…'); await until(async () => await frames() === 1);
+    const files = cloud.locator('#cloud-files-panel .skeleton-files');
+    const commands = cloud.locator('#cloud-commands-panel .skeleton-records');
+    const animation = locator => locator.evaluate(el => getComputedStyle(el).animationName);
+    await files.waitFor();
+    assert.equal(await cloud.getByRole('status').textContent(), '正在读取文件目录…');
+    await until(async () => await animation(files) === 'skeleton-pulse');
     for (const theme of ['default','green','blue','black','pink','lavender','orange']) {
       await cloud.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-      const size = await cloud.locator('#cloud-files-panel .cloud-loading-grid').boundingBox(); assert.equal(size.width, 120); assert.equal(size.height, 120);
-      assert.equal(await cloud.locator('.cloud-loading:visible').count(), 1);
+      assert.ok(await files.evaluate(el => el.clientWidth > 0 && el.scrollWidth === el.clientWidth && el.firstElementChild.clientHeight > 0));
+      assert.equal(await commands.count(), 0);
     }
     await cloud.evaluate(() => { document.documentElement.dataset.theme = 'default'; });
     await cloud.screenshot({ path: path.join(evidence, 'files-initial-loading.png') });
     await cloud.getByRole('tab', { name: '云命令', exact: true }).click();
-    const paused = await dots('files'); await delay(100); assert.equal(await dots('files'), paused); await until(async () => await frames() === 1);
+    await commands.waitFor();
+    assert.equal(await files.count(), 0);
     assert.equal(await cloud.getByRole('status').textContent(), '正在加载命令…');
-    await cloud.emulateMedia({ reducedMotion: 'reduce' }); await until(async () => await frames() === 0);
-    const reduced = await dots('commands'); await delay(100); assert.equal(await dots('commands'), reduced);
+    await until(async () => await animation(commands) === 'skeleton-pulse');
+    await cloud.emulateMedia({ reducedMotion: 'reduce' });
+    await until(async () => await animation(commands) === 'none');
     await cloud.screenshot({ path: path.join(evidence, 'commands-initial-loading-reduced.png') });
-    await cloud.emulateMedia({ reducedMotion: 'no-preference' }); await until(async () => await frames() === 1);
-    await release('get_cloud_commands'); await cloud.getByText('暂无云命令', { exact: true }).waitFor(); await until(async () => await frames() === 0);
+    await cloud.emulateMedia({ reducedMotion: 'no-preference' });
+    await until(async () => await animation(commands) === 'skeleton-pulse');
+    await release('get_cloud_commands');
+    await cloud.getByText('暂无云命令', { exact: true }).waitFor();
+    assert.equal(await commands.count(), 0);
     await release('get_company_files'); await cloud.getByRole('tab', { name: '云文件', exact: true }).click(); await cloud.getByText('暂无云文件', { exact: true }).waitFor();
     for (const [module, command, search] of [['files', 'get_company_files', '搜索云文件'], ['commands', 'get_cloud_commands', '搜索云命令']]) {
       await cloud.getByRole('tab', { name: module === 'files' ? '云文件' : '云命令', exact: true }).click();
       await cloud.evaluate(command => window.__cloudLoadingQA.hold.add(command), command);
       await cloud.getByRole('textbox', { name: search, exact: true }).fill('加载状态验收');
       await until(() => cloud.evaluate(command => window.__cloudLoadingQA.pending[command]?.length, command));
-      assert.equal(await cloud.locator('.cloud-loading:visible').count(), 0); await release(command);
+      await (module === 'files' ? files : commands).waitFor();
+      await release(command);
       await cloud.getByText(module === 'files' ? '没有匹配的文件' : '没有匹配的命令', { exact: true }).waitFor();
       await cloud.getByRole('textbox', { name: search, exact: true }).fill('');
     }
@@ -133,9 +143,36 @@ try {
     await cloud.getByRole('tab', { name: '云命令', exact: true }).click(); await cloud.getByRole('button', { name: '新建命令', exact: true }).click();
     await cloud.getByRole('textbox', { name: '名称', exact: true }).fill('Linux工具安装'); await cloud.getByLabel('分类', { exact: true }).fill('Linux');
     await cloud.getByRole('textbox', { name: '说明', exact: true }).fill('核对来源与参数\n仅文本示例，不执行'); await cloud.getByRole('textbox', { name: '命令正文', exact: true }).fill(body);
+    await cloud.evaluate(() => { window.__cloudLoadingQA.hold.add('get_cloud_command'); });
     await cloud.getByRole('button', { name: '保存命令', exact: true }).click(); await until(async () => await cloud.getByRole('dialog').count() === 0);
     command = (await api('GET', 'cloud/commands')).commands[0]; assert.equal((await api('GET', `cloud/commands/${command.id}`)).body, body);
+    await cloud.locator('.command-detail .skeleton-detail').waitFor();
+    assert.equal(await cloud.locator('.command-list-row strong').textContent(), 'Linux工具安装');
+    assert.equal(await cloud.getByRole('button', { name: '复制命令' }).count(), 0);
+    await release('get_cloud_command');
     await until(async () => await cloud.locator('.command-code code').textContent() === body);
+  });
+  await check('说明支持拖选和快捷键复制选区，详情只保留原有正文复制按钮', async () => {
+    const description = cloud.locator('.command-description');
+    assert.equal(await description.evaluate(el => getComputedStyle(el).userSelect), 'text');
+    assert.equal(await cloud.getByRole('button', { name: '复制说明' }).count(), 0);
+    const bounds = await description.evaluate(el => {
+      // 只检查浏览器触发的复制事件和选区，避免覆盖系统剪贴板。
+      document.addEventListener('copy', event => {
+        event.preventDefault();
+        window.__cloudLoadingQA.selection = getSelection().toString();
+      }, { once: true });
+      const range = document.createRange();
+      range.setStart(el.firstChild, 2); range.setEnd(el.firstChild, 7);
+      const rect = range.getBoundingClientRect();
+      return { x: rect.left, end: rect.right, y: rect.top + rect.height / 2 };
+    });
+    await cloud.mouse.move(bounds.x + 1, bounds.y);
+    await cloud.mouse.down();
+    await cloud.mouse.move(bounds.end - 1, bounds.y, { steps: 8 });
+    await cloud.mouse.up();
+    await cloud.keyboard.press('Control+c');
+    assert.equal(await cloud.evaluate(() => window.__cloudLoadingQA.selection), '来源与参数');
   });
   await check('云命令弹窗×、取消、Esc和原生关闭共用草稿保护，七主题标题关闭入口完整可见', async () => {
     const trigger = cloud.getByRole('button', { name: '编辑', exact: true }); await trigger.focus(); await trigger.click();

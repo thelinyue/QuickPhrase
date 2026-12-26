@@ -1,14 +1,14 @@
 import { useRef } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { CloudLoading } from './CloudLoading';
+import { DataSkeleton } from './Loading';
 import { CommandSplitter } from './CommandSplitter';
 
-let width: number, hidden: boolean, media: MediaQueryList, resize: () => void, nextFrame: number;
+let width: number, media: MediaQueryList, resize: () => void, nextFrame: number;
 const frames = new Map<number, FrameRequestCallback>();
 const disconnect = vi.fn();
 beforeEach(() => {
-  width = 1000; hidden = false; nextFrame = 0; frames.clear();
+  width = 1000; nextFrame = 0; frames.clear();
   media = Object.assign(new EventTarget(), { matches: false }) as MediaQueryList;
   vi.stubGlobal('matchMedia', () => media);
   vi.stubGlobal('innerWidth', 1000);
@@ -16,7 +16,6 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
   vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { resize = callback; } observe() {} disconnect = disconnect; });
   vi.stubGlobal('PointerEvent', class extends MouseEvent { pointerId: number; constructor(type: string, init: PointerEventInit = {}) { super(type, init); this.pointerId = init.pointerId ?? 1; } });
-  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('commands-workspace') ? width : 0; });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
@@ -98,16 +97,18 @@ it('减少动态效果立即停止把手弹簧，卸载清理捕获、观察者�
   unmount(); expect(frames.size).toBe(0); expect(workspace.dataset.resizing).toBeUndefined(); expect(disconnect).toHaveBeenCalledOnce();
 });
 
-it('点阵保持可读状态文案，仅可见模块运行，后台、减少动态效果及卸载均停止帧', () => {
-  const { rerender, unmount } = render(<CloudLoading label="正在读取文件目录…" active={false} />);
-  expect(screen.getByRole('status').textContent).toBe('正在读取文件目录…'); expect(frames.size).toBe(0);
-  rerender(<CloudLoading label="正在读取文件目录…" active />); expect(frames.size).toBe(1);
-  tick(1000); expect(frames.size).toBe(1);
-  hidden = true; fireEvent(document, new Event('visibilitychange')); expect(frames.size).toBe(0);
-  hidden = false; fireEvent(document, new Event('visibilitychange')); expect(frames.size).toBe(1);
-  Object.assign(media, { matches: true }); act(() => media.dispatchEvent(new Event('change'))); expect(frames.size).toBe(0);
-  expect(screen.getByRole('status').textContent).toBe('正在读取文件目录…');
-  Object.assign(media, { matches: false }); act(() => media.dispatchEvent(new Event('change'))); expect(frames.size).toBe(1);
-  unmount(); expect(frames.size).toBe(0);
-  fireEvent(document, new Event('visibilitychange')); act(() => media.dispatchEvent(new Event('change'))); expect(frames.size).toBe(0);
+it('结构占位延迟呈现，慢请求播报中文状态，卸载清理计时器', () => {
+  vi.useFakeTimers();
+  try {
+    const { unmount } = render(<DataSkeleton kind="records" label="正在加载命令…" />);
+    act(() => vi.advanceTimersByTime(149));
+    expect(screen.queryByRole('status')).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(document.querySelector('.skeleton-records')?.getAttribute('data-phase')).toBe('static');
+    act(() => vi.advanceTimersByTime(650));
+    expect(document.querySelector('.skeleton-records')?.getAttribute('data-phase')).toBe('pulse');
+    expect(screen.getByRole('status').textContent).toBe('正在加载命令…');
+    expect(frames.size).toBe(0);
+    unmount(); expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
 });

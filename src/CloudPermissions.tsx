@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { call } from './api';
+import { DataSkeleton } from './Loading';
 import { useModalClose } from './close';
 import { Button, IconButton, DialogHeader, DialogWindowClose, Icon } from './ui';
 import type { CloudCommandPermissions, CompanyFilePermissions, TeamStatus, TeamUser } from './types';
@@ -18,11 +19,18 @@ export function CloudPermissions({ status, version, close }: { status: TeamStatu
   const dirty = () => Object.keys(draftRef.current).length > 0;
   const available = !!status.user?.admin && !status.offline && !status.user.mustChangePassword;
   const capability = module === 'files' ? status.companyFilePermissions : status.cloudCommands;
+  const [readError, setReadError] = useState('');
+  const [loaded, setLoaded] = useState(false);
   const load = useCallback(async () => {
     const request = ++sequence.current;
-    if (!available || !(status.companyFilePermissions || status.cloudCommands)) { setUsers([]); return; }
-    try { const next = await call<TeamUser[]>('team_admin', { action: 'users', sessionEpoch: epoch }); if (request === sequence.current && currentEpoch.current === epoch) { setUsers(next); } }
-    catch (e) { if (request === sequence.current && currentEpoch.current === epoch) { setUsers([]); setError(String(e)); } }
+    setReadError('');
+    if (!available || !(status.companyFilePermissions || status.cloudCommands)) { setUsers([]); setLoaded(false); return; }
+    try {
+      const next = await call<TeamUser[]>('team_admin', { action: 'users', sessionEpoch: epoch });
+      if (request === sequence.current && currentEpoch.current === epoch) { setUsers(next); setLoaded(true); }
+    } catch (e) {
+      if (request === sequence.current && currentEpoch.current === epoch) { setUsers([]); setLoaded(false); setReadError(String(e)); }
+    }
   }, [available, epoch, status.companyFilePermissions, status.cloudCommands]);
   useEffect(() => { void load(); return () => { ++sequence.current; }; }, [load, version]);
   const modal = useModalClose({ close, busy: () => busyRef.current, dirty });
@@ -65,7 +73,11 @@ export function CloudPermissions({ status, version, close }: { status: TeamStatu
           return result;
         });
       }} /></td>)}<td>{user.admin ? <span role="img" aria-label="固定全部权限" title="固定全部权限"><Icon name="shield" /></span> : <div className="company-permission-actions"><IconButton size="compact" aria-label={`保存${user.username}权限`} title="保存" disabled={!!busy || !available || !draft || conflict} onClick={() => void save(user)}><Icon name="save" /></IconButton>{draft && <IconButton size="compact" aria-label={conflict ? '采用最新' : '取消调整'} title={conflict ? '采用最新' : '取消调整'} disabled={!!busy} onClick={() => setDrafts(previous => { const next = { ...previous, [user.id]: { ...previous[user.id] } }; delete next[user.id][module]; if (!Object.keys(next[user.id]).length) delete next[user.id]; return next; })}><Icon name={conflict ? 'refresh' : 'close'} /></IconButton>}</div>}</td></tr>;
-    })}</tbody></table>{!filtered.length && <div className="company-empty">没有匹配的账号</div>}</div>
+    })}</tbody></table>
+      {available && capability && (readError ? <p role="alert" className="validation-error">{readError}</p>
+        : !loaded ? <DataSkeleton kind="members" label="正在读取权限列表…" />
+        : !filtered.length && <div className="company-empty">没有匹配的账号</div>)}
+    </div>
     <div className="dialog-actions"><span className="toolbar-spacer">{dirty() ? '有未保存的权限调整' : '按行保存，两个模块独立授权'}</span><Button disabled={!!busy} onClick={() => void modal.requestClose()}>关闭权限管理</Button></div>
   </dialog>;
 }

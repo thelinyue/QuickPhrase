@@ -23,8 +23,6 @@
 /* 正文显式允许复制，拖动分栏时也需覆盖子节点，防止跨列产生文字选区。 */
 .commands-workspace[data-resizing] * { user-select: none; }
 .commands-workspace[data-resizing] .command-splitter { color: var(--theme-accent); }
-.cloud-loading-grid { display: grid; grid-template: repeat(20, 6px) / repeat(20, 6px); place-items: center; width: 120px; height: 120px; color: var(--theme-muted); }
-.cloud-loading-grid i { display: block; width: 4px; height: 4px; border-radius: 50%; background: currentColor; transform: scale(.333); opacity: .25; }
 @media (prefers-reduced-motion: reduce) { .command-splitter svg { transition: none; } }
 .command-list-row { width: 100%; display: block; padding: 14px 12px; border: 0; border-bottom: 1px solid var(--theme-line); border-radius: 0; text-align: left; background: transparent; height: auto; color: var(--theme-text); }
 .command-list-row.selected { background: var(--selected-surface); color: var(--selected-ink); --theme-muted: var(--selected-muted); }
@@ -37,7 +35,7 @@
 .command-detail > header > div:first-child { min-width: 0; }
 .command-detail h1 { margin: 5px 0 0; font-size: var(--font-detail); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
 .command-detail small { color: var(--theme-muted); overflow-wrap: anywhere; }
-.command-description { line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; margin: 16px 0; }
+.command-description { line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; margin: 16px 0; user-select: text; }
 .command-code { min-width: 0; border: 1px solid var(--theme-line); border-radius: var(--theme-radius); overflow: hidden; }
 .command-code > div { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: 8px 10px; background: var(--theme-panel); border-bottom: 1px solid var(--theme-line); }
 .command-code pre { margin: 0; padding: 16px; overflow: auto; max-height: 350px; font: var(--font-body)/1.75 var(--font-code); white-space: pre; user-select: text; }

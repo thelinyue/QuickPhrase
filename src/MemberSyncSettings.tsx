@@ -1,4 +1,5 @@
 import { Button } from './ui';
+import { DataSkeleton } from './Loading';
 import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { confirm } from '@tauri-apps/plugin-dialog';
@@ -84,7 +85,7 @@ export function MemberSyncSettings({ account, syncPaused = false, onConnectionEr
     </div>
     {!usersOpen && errorNotice}
     {usersOpen && <AccountModal title={`使用成员（${users.length}）`} busy={false} close={() => setUsersOpen(false)} footer={requestClose => <Button onClick={requestClose}>关闭</Button>}>
-      {loading && <p role="status">加载中…</p>}{offline && <p className="account-hint">离线数据</p>}{errorNotice}
+      {loading && !users.length && <DataSkeleton kind="members" label="正在读取使用成员…" />}{offline && <p className="account-hint">离线数据</p>}{errorNotice}
       {!loading && !loadError && !users.length && <p>暂无成员使用</p>}
       {!!users.length && <table className="member-users"><thead><tr><th scope="col">成员</th><th scope="col">使用分类</th></tr></thead><tbody>{users.map(user => <tr key={user.userId}><td>{memberName(user)}</td><td>{usedCategories}</td></tr>)}</tbody></table>}
     </AccountModal>}

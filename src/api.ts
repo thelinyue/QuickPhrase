@@ -29,6 +29,7 @@ export function useLibrary(route = '') {
   const sequence = useRef(0); const settingsSnapshots = useRef(new Map<string, SettingsSnapshot>());
   const refresh = async () => {
     const request = ++sequence.current;
+    setError('');
     try {
       const params = new URLSearchParams(location.hash.split('?')[1]);
       const next = full ? await call<Library>('get_library', { cached: true, summary: true }) : await call<Library>('get_window_library', {
@@ -152,17 +153,27 @@ export function useTeams() {
   return { status, version, loaded };
 }
 
-export function useTeamView(teamId: string, status: TeamStatus, version: number, summary = false) {
-  const [loaded, setLoaded] = useState<{ teamId: string; userId: string; view: TeamView } | null>(null);
-  const [error, setError] = useState('');
-  const userId = status.user?.id || '';
-  const allowed = status.teams.some(t => t.teamId === teamId);
+export function useTeamView(teamId: string, status: TeamStatus, version: number, summary = false, retry = 0) {
+  const [loaded, setLoaded] = useState<{ scope: string; view: TeamView } | null>(null);
+  const [failure, setFailure] = useState<{ request: string; message: string }>();
+  const info = status.teams.find(t => t.teamId === teamId);
+  // 同一授权下的后台刷新可以沿用有效视图，切库、换号和权限变化必须立即撤掉旧行。
+  const scope = JSON.stringify([status.server, status.sessionEpoch, status.user?.id, teamId, info?.lifecycleVersion, info?.membershipVersion]);
+  const request = JSON.stringify([scope, version, retry, summary]);
   useEffect(() => {
     let active = true;
-    if (!teamId || !allowed) { setLoaded(null); return; }
-    void call<TeamView>('get_team_view', { teamId, summary }).then(view => { if (active) { setLoaded({ teamId, userId, view }); setError(''); } }).catch(e => { if (active) setError(String(e)); });
+    setFailure(undefined);
+    if (!teamId || !info) { setLoaded(null); return; }
+    void call<TeamView>('get_team_view', { teamId, summary }).then(view => {
+      if (!active) return;
+      if (view.team.lifecycleVersion !== info.lifecycleVersion || view.team.version < info.version) {
+        throw new Error('共享话术版本已变化，请重试。');
+      }
+      setLoaded({ scope, view });
+    }).catch(e => { if (active) setFailure({ request, message: String(e) }); });
     return () => { active = false; };
-  }, [teamId, userId, allowed, version, summary]);
-  const info = status.teams.find(t => t.teamId === teamId);
-  return { view: allowed && loaded?.teamId === teamId && loaded.userId === userId && loaded.view.team.lifecycleVersion === info?.lifecycleVersion && loaded.view.team.version >= info.version ? { ...loaded.view, team: { ...info, version: loaded.view.team.version } } : null, error };
+  }, [request, info?.version]);
+  const view = info && loaded?.scope === scope && loaded.view.team.version >= info.version
+    ? { ...loaded.view, team: { ...info, version: loaded.view.team.version } } : null;
+  return { view, error: failure?.request === request ? failure.message : '' };
 }

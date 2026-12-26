@@ -4,6 +4,7 @@ import { getCurrentWindow, currentMonitor } from '@tauri-apps/api/window';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { call, closeWindow, useTeams } from './api';
 import { CloudFileTable } from './CompanyFiles';
+import { DataSkeleton } from './Loading';
 import { Button, Titlebar } from './ui';
 import { useCloseGuard, useEditorEscape } from './close';
 import type { CompanyFile } from './types';
@@ -45,7 +46,7 @@ export function CompanyFilePicker({ limit, onConfirm, close, confirmLabel = '添
 }
 
 export function CompanyPickerWindow() {
-  const { status } = useTeams(); const [selected, setSelected] = useState<CompanyFile[]>([]), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const { status, loaded } = useTeams(); const [selected, setSelected] = useState<CompanyFile[]>([]), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const pending = useRef(false), delivered = useRef(false);
   useCloseGuard({ busy: () => pending.current, dirty: () => !delivered.current && selected.length > 0 });
   useEditorEscape(closeWindow);
@@ -58,5 +59,7 @@ export function CompanyPickerWindow() {
     try { const latest = await call<{ sessionEpoch: number }>('get_team_status'); if (latest.sessionEpoch !== epoch) throw new Error('账号已变化，请重新选择。'); await emitTo(params.get('parent')!, 'company-picker-result', { requestId: params.get('requestId'), files: selected, epoch }); delivered.current = true; pending.current = false; await closeWindow(); }
     catch (e) { setError(String(e)); } finally { pending.current = false; setBusy(false); }
   }
-  return <section className="client-window file-association-window"><Titlebar minimize maximize title="选择云文件" /><CloudFileTable status={status} limit={limit} selected={selected} onChange={files => { if (!pending.current) setSelected(files); }} />{error && <p role="alert" className="validation-error">{error}</p>}<footer className="association-footer"><span>已选择 {selected.length}/{limit}</span><span className="toolbar-spacer" /><Button disabled={busy} onClick={() => void closeWindow()}>取消</Button><Button variant="primary" disabled={!valid || busy || !selected.length} onClick={() => void finish()}>{params.get('confirmLabel') || '添加文件'}</Button></footer></section>;
+  return <section className="client-window file-association-window"><Titlebar minimize maximize title="选择云文件" />
+    {loaded ? <CloudFileTable status={status} limit={limit} selected={selected} onChange={files => { if (!pending.current) setSelected(files); }} /> : <DataSkeleton kind="picker" label="正在读取云文件账号…" />}
+    {error && <p role="alert" className="validation-error">{error}</p>}<footer className="association-footer"><span>已选择 {selected.length}/{limit}</span><span className="toolbar-spacer" /><Button disabled={busy} onClick={() => void closeWindow()}>取消</Button><Button variant="primary" disabled={!valid || busy || !selected.length} onClick={() => void finish()}>{params.get('confirmLabel') || '添加文件'}</Button></footer></section>;
 }

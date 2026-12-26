@@ -34,6 +34,32 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); listeners.clear(); });
 
 describe('按身份管理共享话术', () => {
+  it('成员和账号并行读取，成员失败可重试，账号到达后才能添加', async () => {
+    status.user = person('admin', { admin: true });
+    let finishUsers!: (value: TeamUser[]) => void, failMembers!: (error: Error) => void;
+    const users = new Promise<TeamUser[]>(resolve => { finishUsers = resolve; });
+    let first = true;
+    vi.mocked(call).mockImplementation(async (_, args) => {
+      if (args?.action === 'users') return users;
+      if (args?.action === 'members' && first) {
+        first = false;
+        return new Promise((_, reject) => { failMembers = reject; });
+      }
+      return members;
+    });
+    render(<TeamManagementWindow mode="teams" teamId="A" />);
+    await screen.findByText('正在读取成员…');
+    expect(actions('users')).toHaveLength(1);
+    expect(screen.queryByText('尚未分配成员')).toBeNull();
+    await act(async () => failMembers(new Error('读取成员超时')));
+    expect(screen.getByRole('alert').textContent).toContain('读取成员超时');
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await screen.findByText('经理甲');
+    const add = screen.getByRole('button', { name: '添加成员' });
+    expect(add.hasAttribute('disabled')).toBe(true);
+    await act(async () => finishUsers([person('004')]));
+    expect(add.hasAttribute('disabled')).toBe(false);
+  });
   it('逐库同步时间随搜索和分页展示，未记录的库不推算时间', () => {
     status.teams = Array.from({ length: 21 }, (_, i) => ({ ...team, teamId: `T${i}`, name: `团队${i}` }));
     status.teamSyncTimes = { T20: new Date(2026, 9, 14, 15, 30, 26).getTime() };

@@ -35,20 +35,21 @@ afterEach(() => { cleanup(); events.clear(); vi.clearAllMocks(); });
 async function openCommands() { fireEvent.click(screen.getByRole('tab', { name: '云命令' })); await screen.findByRole('button', { name: /安装工具.*Linux/ }); await screen.findByRole('button', { name: '复制命令' }); }
 function maintainer() { status = { ...status, user: { ...viewer, cloudCommandPermissions: { canUse: true, canManage: true, version: 1 } } }; }
 
-it('首次目录等待显示点阵，空目录也结束首次状态，后续筛选只用普通加载文案', async () => {
+it('目录和搜索慢加载时按列表占位，返回空结果再显示空态', async () => {
   let resolve!: (view: CloudCommandsView) => void;
   vi.mocked(call).mockImplementation(async (name, args) => name === 'get_cloud_commands' ? new Promise<CloudCommandsView>(done => { resolve = done; }) : api(name, args));
   render(<CloudCenter />); fireEvent.click(screen.getByRole('tab', { name: '云命令' }));
-  expect(screen.getByRole('status').textContent).toBe('正在加载命令…');
+  expect((await screen.findByRole('status')).textContent).toBe('正在加载命令…');
   expect(screen.getByRole('status').closest('[aria-busy="true"]')).toBeNull();
   await act(async () => resolve({ commands: [], categories: [], total: 0 }));
   expect(screen.getByText('暂无云命令')).toBeTruthy(); expect(screen.queryByRole('status')).toBeNull();
   fireEvent.change(screen.getByRole('textbox', { name: '搜索云命令' }), { target: { value: '未找到' } });
-  expect(screen.getByText('正在加载命令…')).toBeTruthy(); expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.queryByText('没有匹配的命令')).toBeNull();
+  expect(await screen.findByText('正在加载命令…')).toBeTruthy();
   await act(async () => resolve({ commands: [], categories: [], total: 0 })); expect(screen.getByText('没有匹配的命令')).toBeTruthy();
 });
 
-it('首次读取失败停止点阵，重试继续等待；断网及旧会话回执不能恢复点阵或正文', async () => {
+it('首次读取失败撤下骨架，重试继续等待；断网及旧会话回执不能恢复骨架或正文', async () => {
   let reject!: (error: Error) => void, resolve!: (view: CloudCommandsView) => void;
   vi.mocked(call).mockImplementation(async (name, args) => name === 'get_cloud_commands' ? new Promise<CloudCommandsView>((done, fail) => { resolve = done; reject = fail; }) : api(name, args));
   const view = render(<CloudCenter />); fireEvent.click(screen.getByRole('tab', { name: '云命令' }));
@@ -59,9 +60,59 @@ it('首次读取失败停止点阵，重试继续等待；断网及旧会话回�
   status = { ...status, offline: true }; view.rerender(<CloudCenter />); expect(screen.queryByRole('status')).toBeNull();
   await act(async () => old({ commands: [command], categories: [], total: 1 })); expect(screen.queryByText(command.name)).toBeNull();
   status = { ...status, sessionEpoch: 2, offline: false }; view.rerender(<CloudCenter />);
-  fireEvent.click(screen.getByRole('tab', { name: '云命令' })); expect(screen.getByRole('status').textContent).toBe('正在加载命令…');
+  fireEvent.click(screen.getByRole('tab', { name: '云命令' })); expect((await screen.findByRole('status')).textContent).toBe('正在加载命令…');
   await act(async () => resolve({ commands: [command], categories: [], total: 1 })); await screen.findByRole('button', { name: '复制命令' });
   expect(screen.queryByRole('status')).toBeNull();
+});
+
+it('命令详情读取独立于列表，慢请求不误报未选择，同版本刷新保留正文', async () => {
+  let finish!: (detail: CloudCommand) => void;
+  vi.mocked(call).mockImplementation(async (name, args) => name === 'get_cloud_command'
+    ? new Promise<CloudCommand>(resolve => { finish = resolve; }) : api(name, args));
+  render(<CloudCenter />);
+  fireEvent.click(screen.getByRole('tab', { name: '云命令' }));
+  await screen.findByText('正在读取命令详情…');
+  expect(screen.queryByText('选择命令，阅读详情后复制')).toBeNull();
+  expect(screen.queryByRole('button', { name: '复制命令' })).toBeNull();
+  await act(async () => finish(command));
+  const code = document.querySelector('.command-code code');
+  expect(code?.textContent).toBe(raw);
+  await act(async () => events.get('cloud-commands-changed')?.({ payload: 1 }));
+  expect(document.querySelector('.command-code code')).toBe(code);
+  expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'get_cloud_command')).toHaveLength(1);
+});
+
+it('连续选择命令时，先前的详情迟到不会覆盖当前正文和说明', async () => {
+  let finish!: (detail: CloudCommand) => void;
+  const second = { ...command, id: 'two', name: '查看版本', description: '查看工具版本', body: 'tool --version' };
+  vi.mocked(call).mockImplementation(async (name, args) => {
+    if (name === 'get_cloud_commands') return { commands: [command, second], categories: [], total: 2 };
+    if (name === 'get_cloud_command') return args?.id === second.id ? second : new Promise<CloudCommand>(resolve => { finish = resolve; });
+    return api(name, args);
+  });
+  render(<CloudCenter />);
+  fireEvent.click(screen.getByRole('tab', { name: '云命令' }));
+  fireEvent.click(await screen.findByRole('button', { name: /查看版本/ }));
+  await screen.findByText(second.body);
+  await act(async () => finish(command));
+  expect(document.querySelector('.command-code code')?.textContent).toBe(second.body);
+  expect(document.querySelector('.command-description')?.textContent).toBe(second.description);
+  expect(screen.queryByRole('button', { name: '复制说明' })).toBeNull();
+});
+
+it('读取详情失败保留目录和返回入口，重试恢复当前命令', async () => {
+  let failed = false;
+  vi.mocked(call).mockImplementation(async (name, args) => {
+    if (!failed && name === 'get_cloud_command') { failed = true; throw new Error('详情暂不可用'); }
+    return api(name, args);
+  });
+  render(<CloudCenter />);
+  fireEvent.click(screen.getByRole('tab', { name: '云命令' }));
+  await screen.findByText(/详情暂不可用/);
+  expect(document.querySelector('.command-list-row')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  await screen.findByRole('button', { name: '复制命令' });
+  expect(screen.queryByText(/详情暂不可用/)).toBeNull();
 });
 
 it('默认云文件，未授权普通账号不显示命令入口，旧服务端仅向管理员提示升级', async () => {

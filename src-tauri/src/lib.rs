@@ -759,7 +759,8 @@ fn delete_item(
     }
     changed(&app, &state)
 }
-#[tauri::command]
+// 大回收站要解码历史记录，后台读库让主线程仍能响应换页和窗口关闭。
+#[tauri::command(async)]
 fn get_recycle_bin(
     state: State<AppState>,
     query: Option<String>,
@@ -801,7 +802,7 @@ fn delete_local_content(
     changed(&app, &state)?;
     Ok(count)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn get_recycle_detail(
     state: State<AppState>,
     id: String,
@@ -1995,6 +1996,24 @@ fn change_data_directory(
     app.request_restart();
     Ok(())
 }
+/// 慢启动时只取已生效的外观，避免首帧排在读库锁之后，也不向占位界面传递业务内容。
+#[tauri::command]
+fn get_window_layout(state: State<AppState>) -> serde_json::Value {
+    let settings = state.native.settings.read().unwrap();
+    serde_json::json!({
+        "theme": settings.theme,
+        "windowsTheme": settings.windows_theme,
+        "appearance": settings.appearance,
+        "mainBlur": settings.main_blur,
+        "fontSize": settings.font_size,
+        "categoryHeight": settings.category_height,
+        "showSearch": settings.show_search,
+        "showCommon": settings.show_common,
+        "mainTabOrder": settings.main_tab_order,
+        "filesFirst": settings.files_first,
+        "teamsFirst": settings.teams_first,
+    })
+}
 #[tauri::command]
 fn get_minimized_float_theme(state: State<AppState>) -> (String, model::Appearance) {
     let settings = state.native.settings.read().unwrap();
@@ -2533,6 +2552,7 @@ pub fn run() {
                 save_member_shortcut,
                 set_shortcut_input,
                 sync_sequence_map,
+                get_window_layout,
                 get_minimized_float_theme,
                 hide_minimized_float,
                 get_shortcut_candidates,

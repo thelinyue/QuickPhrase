@@ -32,18 +32,20 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); callbacks.clear(); vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it('首次文件目录使用点阵，空目录结束首次状态，搜索不会重新播放点阵', async () => {
+it('首次目录和搜索慢加载使用文件骨架，真实空目录才显示空态', async () => {
   let resolve!: (value: unknown) => void;
   vi.mocked(call).mockImplementation(async command => command === 'get_company_files' ? new Promise(done => { resolve = done; }) : []);
-  render(<CompanyFilesWindow />); expect(screen.getByRole('status').textContent).toBe('正在读取文件目录…');
+  render(<CompanyFilesWindow />); expect(screen.queryByRole('status')).toBeNull();
+  expect((await screen.findByRole('status')).textContent).toBe('正在读取文件目录…');
   await act(async () => resolve({ version: 1, files: [], uploads: [] }));
   expect(screen.getByText('暂无云文件')).toBeTruthy(); expect(screen.queryByRole('status')).toBeNull();
   fireEvent.change(screen.getByRole('textbox', { name: '搜索云文件' }), { target: { value: '未找到' } });
-  expect(screen.queryByRole('status')).toBeNull(); expect(screen.getByText('正在加载…')).toBeTruthy();
+  expect(screen.queryByText('没有匹配的文件')).toBeNull();
+  expect(await screen.findByText('正在读取文件目录…')).toBeTruthy();
   await act(async () => resolve({ version: 1, files: [], uploads: [] })); expect(screen.getByText('没有匹配的文件')).toBeTruthy();
 });
 
-it('首次文件目录失败停止点阵，刷新可以重试，不可读取账号不显示加载动画', async () => {
+it('首次文件目录失败撤下骨架，刷新可以重试，不可读取账号不显示加载动画', async () => {
   let resolve!: (value: unknown) => void, reject!: (reason: Error) => void, reads = 0;
   vi.mocked(call).mockImplementation(async command => command === 'get_company_files' && ++reads <= 2 ? new Promise((done, fail) => { resolve = done; reject = fail; }) : command === 'get_company_transfers' ? [] : { version: 1, files: [], uploads: [] });
   const view = render(<CompanyFilesWindow />);
@@ -54,6 +56,14 @@ it('首次文件目录失败停止点阵，刷新可以重试，不可读取账�
   expect(screen.queryByRole('status')).toBeNull();
   await act(async () => old({ version: 1, files: [file], uploads: [] })); expect(screen.queryByText(file.name)).toBeNull();
 });
+it('手动刷新只读取一次文件目录，保留同账号的现有列表', async () => {
+  render(<CompanyFilesWindow />);
+  const name = await screen.findByText(file.name);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '刷新' })); });
+  expect(vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'get_company_files')).toHaveLength(2);
+  expect(screen.getByText(file.name)).toBe(name);
+});
+
 it('无共享话术用户可查看下载云文件，不能管理文件', async () => {
   render(<CompanyFilesWindow />); await screen.findByText(file.name); expect(screen.queryByRole('button', { name: '上传新文件' })).toBeNull(); expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '下载' })); await waitFor(() => expect(call).toHaveBeenCalledWith('download_company_file', { sessionEpoch: 1, id: 'cloud' }));

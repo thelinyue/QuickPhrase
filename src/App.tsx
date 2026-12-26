@@ -20,6 +20,7 @@ import { CompanyFilePicker } from './CompanyFiles';
 import { useDefaultTeam } from './useDefaultTeam';
 import { TeamSelector } from './TeamSelector';
 import { MainScopeTabs, mainTabOrder } from './MainScopeTabs';
+import { CategorySkeleton, LoadingError, PhraseSkeleton, useLoadingPhase } from './Loading';
 import { useMembers } from './useMembers';
 import { UpdateBadge } from './Updater';
 import { CommonPhraseBar } from './CommonPhrases';
@@ -67,10 +68,11 @@ async function searchAll(query: string, library: Library): Promise<SearchHit[]> 
 }
 
 /** 吸附、置顶与面板开关统一保存设置；快捷键打开搜索时会先展开被隐藏的搜索栏。 */
-export function MainWindow({ library: privateLibrary, refresh, guideError, consumeGuideError }: { library: Library; refresh: () => Promise<void>; guideError?: string; consumeGuideError?: (value: string) => void }) {
+export function MainWindow({ library: privateLibrary, refresh, guideError, consumeGuideError, pendingAction }: { library: Library; refresh: () => Promise<void>; pendingAction?: { current: string | null }; guideError?: string; consumeGuideError?: (value: string) => void }) {
   const { status: teamStatus, version: teamVersion } = useTeams(); const [teamId, setTeamId] = useState('');
   const defaultTeam = useDefaultTeam(teamStatus);
-  const { view: teamView, error: teamError } = useTeamView(teamId, teamStatus, teamVersion, true);
+  const [teamRetry, setTeamRetry] = useState(0);
+  const { view: teamView, error: teamError } = useTeamView(teamId, teamStatus, teamVersion, true, teamRetry);
   const members = useMembers(teamStatus, 'summary');
   const library = useMemo(() => {
     const files = privateLibrary.files.filter(f => !f.cloud || (f.cloud.server === teamStatus.server && f.cloud.userId === teamStatus.user?.id));
@@ -83,6 +85,8 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const sequenceGeneration = useRef(Date.now() * 1000);
   const [kind, setKind] = useState<'phrase' | 'file'>('phrase'); const [root, setRoot] = useState(() => library.categories.find(c => c.kind === 'phrase' && !c.parentId)?.id || ''); const [fileCategory, setFileCategory] = useState(() => library.categories.find(c => c.kind === 'file')?.id || '');
   const [selected, setSelected] = useState(''); const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const awaitingTeam = kind === 'phrase' && !!teamId && !teamView;
+  const teamPhase = useLoadingPhase(awaitingTeam && !teamError ? teamId + ':' + teamRetry : '');
   const canEdit = scopeCanEdit && !library.categories.find(c => c.id === root)?.readOnly;
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]); const fileAnchor = useRef('');
   const [query, setQuery] = useState(''); const [storedResults, setResults] = useState<SearchHit[]>([]); const [searchIndex, setSearchIndex] = useState(0); const [searching, setSearching] = useState(false);
@@ -337,7 +341,21 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   useEffect(() => {
     let disposed = false; const unlisteners: (() => void)[] = [];
     const on = <T,>(name: string, fn: (payload: T) => void) => { void listen<T>(name, e => fn(e.payload)).then(un => disposed ? un() : unlisteners.push(un)); };
-    on<string>('ui-action', action => { if (action === 'search') { setFocusSearch(true); if (!libraryRef.current.settings.showSearch) void changeSettings('showSearch', true); } if (action === 'show') { clearSearch(); setHistoryActive(false); listRef.current?.focus(); } if (action === 'common') { clearSearch(); setHistoryActive(false); scopeNavigation.current(); setKind('phrase'); setFocusCommon(true); if (!libraryRef.current.settings.showCommon) void changeSettings('showCommon', true); } if (action === 'settings') run(() => openWindow('settings')); });
+    const handleAction = (action: string) => {
+      if (action === 'search') {
+        setFocusSearch(true);
+        if (!libraryRef.current.settings.showSearch) void changeSettings('showSearch', true);
+      }
+      if (action === 'show') { clearSearch(); setHistoryActive(false); listRef.current?.focus(); }
+      if (action === 'common') {
+        clearSearch(); setHistoryActive(false); scopeNavigation.current(); setKind('phrase'); setFocusCommon(true);
+        if (!libraryRef.current.settings.showCommon) void changeSettings('showCommon', true);
+      }
+      if (action === 'settings') run(() => openWindow('settings'));
+    };
+    on<string>('ui-action', handleAction);
+    if (pendingAction?.current) handleAction(pendingAction.current);
+    if (pendingAction) pendingAction.current = null;
     on<DeliveryReport>('shortcut-delivery', report => { if (report.noticeStored) void pendingDeliveries.refresh(); if (report.status === 'submitted') { if (report.mode === 'insert' && report.draftProtected) notices.success('已有草稿，已改为插入'); if (libraryRef.current.settings.exitSearch) clearSearch(); } else if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '已中断，请核对聊天窗口'); else if (!report.noticeStored) setMessage(report.error || '快捷键操作已停止'); });
     on<{ scope: string; kind: 'success' | 'warning' | 'error'; message: string; title?: string }>('common-delivery-feedback', notice => {
       if (notice.scope === noticeScopeRef.current) notices.show(notice.message, notice.kind, notice.title);
@@ -836,13 +854,22 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
           onPointerDown={reorder ? e => drag.press('root', c.id, e) : undefined} onKeyDown={e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) categoryMenu(c, e); else if (reorder) drag.key('root', c.id, e); }}
           onClick={() => chooseCategory(c)} onContextMenu={e => categoryMenu(c, e)}>{c.name}{c.readOnly && <small className="member-source">{c.sourceLabel} · 只读</small>}</Button>;
       })}
-      <IconButton className="add-category" aria-label="新增一级分类" disabled={kind === 'phrase' && !scopeCanEdit} onClick={() => categoryDialog()}><Icon name="plus" /></IconButton>
+      {awaitingTeam ? <CategorySkeleton phase={teamPhase} /> : <IconButton className="add-category" aria-label="新增一级分类" disabled={kind === 'phrase' && !scopeCanEdit} onClick={() => categoryDialog()}><Icon name="plus" /></IconButton>}
     </nav>
     {kind === 'phrase' && categories.overflow && <Button variant="ghost" className="wrap-toggle" aria-expanded={categories.expanded} onMouseEnter={() => { if (drag.dragging) setDragExpanded(true); }} onClick={categories.toggle}>{categories.expanded ? '收起' : '更多'}</Button>}
     </div>
     <div ref={listAreaRef} className={`list-area${settings.showSearch || settings.showCommon ? ' floating-tools-enabled' : ''}`}>
     {drag.draggingPhrases && displayRoot && <div className="ungrouped-drop-target" data-drop-ungrouped={displayRoot} data-drop={drag.mark('root', displayRoot)}><Icon name="folder" />未分组</div>}
-    <div ref={listRef} tabIndex={0} className="content-list" role="listbox" aria-label={kind === 'phrase' ? '话术列表' : '文件列表'} aria-multiselectable={kind === 'file' || dragEnabled} onKeyDown={listKey} onContextMenu={listMenu}>{content.length ? content : <div className="empty-state"><img className="empty-illustration" src={`/illustrations/${kind === 'phrase' ? 'phrase' : 'files'}-empty.png`} width="96" height="96" alt="" draggable={false} /><span>{teamId && kind === 'phrase' && !teamView ? teamError || '正在加载共享话术…' : !hasCategory ? '还没有一级分类' : kind === 'phrase' ? '这个分类还没有话术' : '还没有关联文件'}</span><Button variant="ghost" disabled={kind === 'phrase' && !canEdit} onClick={() => hasCategory ? run(newContent) : categoryDialog()}>{!hasCategory ? '新增一级分类' : kind === 'phrase' ? '新增话术' : '新增关联文件'}</Button></div>}</div>
+    <div ref={listRef} tabIndex={awaitingTeam ? -1 : 0} className="content-list" role={awaitingTeam ? undefined : 'listbox'} aria-label={kind === 'phrase' ? '话术列表' : '文件列表'} aria-multiselectable={awaitingTeam ? undefined : kind === 'file' || dragEnabled} onKeyDown={awaitingTeam ? undefined : listKey} onContextMenu={awaitingTeam ? undefined : listMenu}>
+      {awaitingTeam ? teamError
+        ? <LoadingError message={teamError} retry={() => setTeamRetry(value => value + 1)} />
+        : <PhraseSkeleton phase={teamPhase} label="正在加载共享话术…" />
+        : content.length ? content : <div className="empty-state">
+          <img className="empty-illustration" src={`/illustrations/${kind === 'phrase' ? 'phrase' : 'files'}-empty.png`} width="96" height="96" alt="" draggable={false} />
+          <span>{!hasCategory ? '还没有一级分类' : kind === 'phrase' ? '这个分类还没有话术' : '还没有关联文件'}</span>
+          <Button variant="ghost" disabled={kind === 'phrase' && !canEdit} onClick={() => hasCategory ? run(newContent) : categoryDialog()}>{!hasCategory ? '新增一级分类' : kind === 'phrase' ? '新增话术' : '新增关联文件'}</Button>
+        </div>}
+    </div>
     {settings.showSearch && historyActive && <div className="search-backdrop" aria-hidden="true" />}
     {settings.showSearch && historyActive && query.trim() && <section className="search-panel" aria-label="搜索结果"><header><span>搜索结果{!searchPending && !searchFailed && <small className="search-result-count">{results.length}</small>}</span><IconButton aria-label="关闭搜索" onClick={clearSearch}><Icon name="close" /></IconButton></header><div id="search-results" aria-busy={searchPending && !searchFailed}>{results.length ? <SearchResults selectedIndex={searchIndex} results={results} renderRow={(hit, i) => row(hit.phrase, hit.file, i, true, hit)} /> : <div className="no-results">{searchFailed ? '搜索失败，请重新输入关键词' : searchPending ? '正在搜索…' : '没有找到匹配的内容'}</div>}</div></section>}
     {(settings.showCommon || settings.showSearch) && <div ref={floatingToolsRef} className="main-floating-tools">

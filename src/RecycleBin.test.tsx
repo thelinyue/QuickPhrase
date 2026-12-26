@@ -40,11 +40,28 @@ const sharedRow: TeamRecycle = { id: 'shared-old', teamId: 'A', label: '共享�
 beforeEach(() => {
   status = { sessionEpoch: 1, server: 'server', username: 'user', offline: false, user: { id: 'user', username: 'user', admin: false, disabled: false, mustChangePassword: false, displayName: '', contact: '', canCreateTeams: false }, teams: [{ teamId: 'A', name: '测试小组', editable: true, version: 1, role: 'editor', membershipVersion: 1, lifecycleVersion: 1 }, { teamId: 'view-only', name: '查看组', editable: false, version: 1, role: 'member', membershipVersion: 1, lifecycleVersion: 1 }] };
   vi.mocked(useTeams).mockImplementation(() => ({ status, version: 0, loaded: true }));
-  vi.mocked(call).mockImplementation(async command => command === 'get_recycle_bin' ? [privateRow] : command === 'get_team_recycle' ? [sharedRow] : command === 'get_recycle_detail' ? { ...privateRow, categories: [], phrases: [library.phrases[0]] } : command === 'get_team_view' ? { team: status.teams[0] } : command.startsWith('empty_') ? 1 : undefined);
+  vi.mocked(call).mockImplementation(async (command, args) => command === 'get_recycle_bin' ? [privateRow] : command === 'get_team_recycle' ? [sharedRow] : command === 'get_recycle_detail' ? { ...privateRow, id: args?.id, categories: [], phrases: [library.phrases[0]] } : command === 'get_team_view' ? { team: status.teams[0] } : command.startsWith('empty_') ? 1 : undefined);
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
 });
 
 describe('统一回收站', () => {
+  it('等待目录和详情时只占位当前区域，刷新同一记录保留详情', async () => {
+    let list!: (rows: RecycleItem[]) => void, detail!: (record: unknown) => void;
+    vi.mocked(call).mockImplementation(async name => name === 'get_recycle_bin'
+      ? new Promise<RecycleItem[]>(resolve => { list = resolve; }) : new Promise(resolve => { detail = resolve; }));
+    render(<RecycleWindow library={library} />);
+    await screen.findByText('正在读取回收站…');
+    expect(screen.queryByText('回收站为空')).toBeNull();
+    await act(async () => list([privateRow]));
+    await screen.findByText('正在读取回收记录…');
+    expect(screen.getByText(privateRow.label)).toBeTruthy();
+    await act(async () => detail({ ...privateRow, categories: [], phrases: [library.phrases[0]] }));
+    const title = screen.getByLabelText('回收话术标题');
+    fireEvent.click(screen.getByLabelText('刷新回收站'));
+    expect(screen.getByLabelText('回收话术标题')).toBe(title);
+    await act(async () => list([privateRow]));
+    expect(vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'get_recycle_detail')).toHaveLength(1);
+  });
   it('共享入口定位来源，查看者不在来源选项中，历史共享记录不推断类型', async () => {
     render(<RecycleWindow library={{ ...library, libraryId: 'private' }} initialTeamId="A" />);
     await screen.findByText('共享删除记录');

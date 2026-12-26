@@ -3,6 +3,7 @@ import { emit, listen } from '@tauri-apps/api/event';
 import { getVersion } from '@tauri-apps/api/app';
 import { open } from '@tauri-apps/plugin-dialog';
 import { call } from './api';
+import { accountTab, hasTab, initialSettingsTab, SettingsSidebar } from './SettingsSidebar';
 import { Button, CategoryColorPicker, Feedback, FormDialog, HelpPopover, Icon, IconButton, phraseTitleColor, Titlebar, type DialogSpec } from './ui';
 import { colorModes, defaultCategoryBackground } from './categoryColors';
 import { categoryLabel, type Category, type Library, type MainTab, type Settings } from './types';
@@ -33,13 +34,6 @@ function SequenceBinding({ index, value, disabled, save, error }: { index: numbe
   }} /><IconButton size="compact" aria-label={`清除序号${index + 1}快捷键`} title="清除快捷键" disabled={disabled || !(draft ?? value)} onClick={() => void record('')}><Icon name="close" /></IconButton></div>;
 }
 
-const tabIcons = {
-  常用设置: 'settings', 界面设置: 'eye', 吸附设置: 'dock', 账号与团队: 'users', 'AI 连接': 'spark',
-  导入数据: 'download', 导出数据: 'upload', 快捷键: 'keyboard', 数据管理: 'folder', 关于: 'info',
-};
-const tabs = Object.keys(tabIcons) as (keyof typeof tabIcons)[];
-const hasTab = (name: string): name is keyof typeof tabIcons => Object.hasOwn(tabIcons, name);
-const accountTab = (tab: string) => tab === '缓存管理' ? '数据管理' : ['账号', '共享话术', '账号与同步', '账号与共享'].includes(tab) ? '账号与团队' : tab;
 const FieldErrors = createContext<Record<string, string>>({});
 function BlurStatus() {
   const issue = useBlurIssue();
@@ -123,7 +117,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
   return <SettingsSaveScope><SettingsContent {...props} /></SettingsSaveScope>;
 }
 function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId = '', initialTeamId = '' }: SettingsWindowProps) {
-  const [tab, setTab] = useState(hasTab(accountTab(initialTab)) ? accountTab(initialTab) : tabs[0]); const [saving, setSaving] = useState(false);
+  const [tab, setTab] = useState<string>(() => initialSettingsTab(initialTab)); const [saving, setSaving] = useState(false);
   const notices = useNotices(); const setMessage = notices.error;
   const { settings, change, errors, busy, pending, flush } = useSettingsSave(library.settings, library.libraryId, library.settingsRevision);
   useEffect(() => { onCacheActive?.(tab === '数据管理'); }, [onCacheActive, tab]);
@@ -364,5 +358,5 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
   </>;
   if (tab === '账号与团队') content = <TeamSettings />;
   if (tab === 'AI 连接') content = <McpSettings library={library} />;
-  return <FieldErrors.Provider value={errors}><section className="client-window settings-window"><Titlebar title="设置" minimize /><div className="settings-layout"><aside className="settings-sidebar"><nav>{tabs.map(t => <Button variant="ghost" key={t} className={tab === t ? 'active' : ''} onClick={() => { if (tab !== t) void navigate(t); }}><Icon name={tabIcons[t]} />{t}</Button>)}</nav><div className="settings-brand"><span>闪语</span>{appVersion && <small>{appVersion}</small>}</div></aside><div key={`${tab}:${library.libraryId || ''}`} className="settings-content">{content}{[...new Set(Object.entries(errors).filter(([key]) => ['sequenceBindings', 'sequenceDirectSend', 'sequenceHotkeys', 'customHotkeys', 'globalPhraseHotkeys'].includes(key)).map(([, error]) => error))].map(error => <p key={error} role="alert" className="validation-error">{error}</p>)}</div></div>{dialog && <FormDialog spec={dialog} close={() => setDialog(null)} />}<Feedback message={notices.current?.message || ''} kind={notices.current?.kind} title={notices.current?.title} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} /></section></FieldErrors.Provider>;
+  return <FieldErrors.Provider value={errors}><section className="client-window settings-window"><Titlebar title="设置" minimize /><div className="settings-layout"><SettingsSidebar tab={tab} version={appVersion} onSelect={next => void navigate(next)} /><div key={`${tab}:${library.libraryId || ''}`} className="settings-content">{content}{[...new Set(Object.entries(errors).filter(([key]) => ['sequenceBindings', 'sequenceDirectSend', 'sequenceHotkeys', 'customHotkeys', 'globalPhraseHotkeys'].includes(key)).map(([, error]) => error))].map(error => <p key={error} role="alert" className="validation-error">{error}</p>)}</div></div>{dialog && <FormDialog spec={dialog} close={() => setDialog(null)} />}<Feedback message={notices.current?.message || ''} kind={notices.current?.kind} title={notices.current?.title} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} /></section></FieldErrors.Provider>;
 }

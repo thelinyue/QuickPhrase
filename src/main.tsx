@@ -11,6 +11,12 @@ function updateSystemAppearance() {
 }
 updateSystemAppearance();
 systemDark.addEventListener('change', updateSystemAppearance);
+// 云目录和详情可能同时等待。由窗口统一暂停动画，避免其中一处卸载时误恢复另一处。
+function updateLoadingVisibility() {
+  document.documentElement.toggleAttribute('data-loading-hidden', document.hidden);
+}
+updateLoadingVisibility();
+document.addEventListener('visibilitychange', updateLoadingVisibility);
 startWindowsTheme();
 
 

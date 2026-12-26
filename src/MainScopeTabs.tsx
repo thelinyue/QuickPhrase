@@ -3,7 +3,7 @@ import type { MainTab, Settings } from './types';
 
 export const mainTabLabels: Record<MainTab, string> = { personal: '个人话术', file: '文件', shared: '共享话术' };
 
-export function mainTabOrder(settings: Settings): MainTab[] {
+export function mainTabOrder(settings: Pick<Settings, 'mainTabOrder' | 'filesFirst' | 'teamsFirst'>): MainTab[] {
   if (settings.mainTabOrder) return settings.mainTabOrder;
   if (settings.filesFirst) return settings.teamsFirst ? ['file', 'shared', 'personal'] : ['file', 'personal', 'shared'];
   return settings.teamsFirst ? ['shared', 'personal', 'file'] : ['personal', 'file', 'shared'];

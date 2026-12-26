@@ -174,6 +174,37 @@ const teamFixture = () => {
   return status;
 };
 
+it('启动等待期间的搜索定位在主窗口接管时只消费一次', async () => {
+  const pendingAction = { current: 'search' as string | null };
+  render(<MainWindow library={library} refresh={vi.fn()} pendingAction={pendingAction} />);
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByPlaceholderText('搜索话术、文件')));
+  expect(pendingAction.current).toBeNull();
+});
+
+it('切库等待时移除旧话术和新增入口，失败后原位重试，切回个人库立即恢复', async () => {
+  teamFixture();
+  vi.mocked(useTeamView).mockImplementation((id, _status, _version, _summary, retry) => ({ view: null, error: id === 'B-team' && !retry ? '读取失败' : '' }));
+  view();
+  fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
+  expect(document.querySelector('.empty-state, [data-row], .add-category')).toBeNull();
+  await waitFor(() => expect(document.querySelector('.skeleton-rows')).toBeTruthy());
+  expect(mapping()).toEqual({ ids: [], loading: true });
+  fireEvent.click(screen.getByRole('button', { name: '个人话术' }));
+  fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
+  expect(document.querySelector('.skeleton')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /^售后小组/ }));
+  expect(screen.getByRole('alert').textContent).toBe('读取失败');
+  expect(document.querySelector('.skeleton')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  expect(screen.queryByRole('alert')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '个人话术' }));
+  expect(document.querySelector('[data-row="A"]')).toBeTruthy();
+  expect(document.querySelector('.skeleton')).toBeNull();
+});
+
 it('一键折叠支持只读共享话术并分别记忆个人及共享库状态', async () => {
   teamFixture(); view();
   fireEvent.click(screen.getByRole('button', { name: '全部折叠' }));

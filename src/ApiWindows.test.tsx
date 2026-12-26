@@ -1,8 +1,8 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { listen } from '@tauri-apps/api/event';
-import type { Library, Settings } from './types';
-import { openWindow, useLibrary } from './api';
+import type { Library, Settings, TeamStatus, TeamView } from './types';
+import { openWindow, useLibrary, useTeamView } from './api';
 
 const windows = vi.hoisted(() => ({ getByLabel: vi.fn(), created: vi.fn(), invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: windows.invoke }));
@@ -34,6 +34,30 @@ it('空闲编辑器接受新会话后等页面就绪再显示，不提前展示�
   expect(editor.show).not.toHaveBeenCalled();
   expect(editor.setFocus).not.toHaveBeenCalled();
   windows.invoke.mockReset();
+});
+
+it('有效共享视图在后台刷新时保留，换会话后旧回执和错误不能覆盖新库', async () => {
+  const team = { teamId: 'one', version: 1, membershipVersion: 1, lifecycleVersion: 1 } as TeamView['team'];
+  const status: TeamStatus = { server: 'server', teams: [team], user: null, username: '', offline: false };
+  let fail!: (reason: Error) => void;
+  windows.invoke.mockResolvedValueOnce({ team, phrases: [], categories: [] })
+    .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+    .mockRejectedValueOnce('新会话读取失败')
+    .mockResolvedValueOnce(undefined) // report_error
+    .mockResolvedValueOnce({ team, phrases: [], categories: [] });
+  const hook = renderHook(({ epoch, version, retry }) => useTeamView('one', { ...status, sessionEpoch: epoch }, version, true, retry),
+    { initialProps: { epoch: 1, version: 1, retry: 0 } });
+  await waitFor(() => expect(hook.result.current.view).toBeTruthy());
+  hook.rerender({ epoch: 1, version: 2, retry: 0 });
+  expect(hook.result.current.view).toBeTruthy();
+  hook.rerender({ epoch: 2, version: 2, retry: 0 });
+  expect(hook.result.current.view).toBeNull();
+  await waitFor(() => expect(hook.result.current.error).toContain('新会话读取失败'));
+  hook.rerender({ epoch: 2, version: 2, retry: 1 });
+  expect(hook.result.current.error).toBe('');
+  await waitFor(() => expect(hook.result.current.view).toBeTruthy());
+  await act(async () => fail(new Error('旧会话读取失败')));
+  expect(hook.result.current.error).toBe('');
 });
 
 it('云目录未返回时主窗口已可用，过期目录不会覆盖后续刷新', async () => {

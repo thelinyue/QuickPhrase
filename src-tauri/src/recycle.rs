@@ -3,7 +3,7 @@ use crate::{
     store::{check_categories, db_error, valid_category_background, write_phrase, Store},
 };
 use pinyin::ToPinyin;
-use rusqlite::{params, Transaction};
+use rusqlite::{params, OptionalExtension, Transaction};
 use std::{
     collections::{HashMap, HashSet},
     time::{SystemTime, UNIX_EPOCH},
@@ -132,10 +132,15 @@ impl Store {
         .collect()
     }
     pub fn recycle_items(&self, query: &str) -> Result<Vec<RecycleItem>> {
+        let query = query.trim();
         Ok(self
             .recycle_records()?
             .into_iter()
             .filter(|r| {
+                // 打开和刷新目录通常没有关键词，省去逐条拼接正文和全拼、首字母转换。
+                if query.is_empty() {
+                    return true;
+                }
                 matches_query(
                     &format!(
                         "{} {} {}",
@@ -161,10 +166,20 @@ impl Store {
             .collect())
     }
     pub fn recycle_record(&self, id: &str) -> Result<RecycleRecord> {
-        self.recycle_records()?
-            .into_iter()
-            .find(|r| r.id == id)
-            .ok_or_else(|| "回收站记录已不存在，请刷新后重试。".into())
+        let content: String = self
+            .conn
+            .query_row("SELECT content FROM recycle_bin WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(db_error)?
+            .ok_or("回收站记录已不存在，请刷新后重试。")?;
+        let record: RecycleRecord =
+            serde_json::from_str(&content).map_err(|e| format!("回收站记录无法读取：{e}"))?;
+        if record.id != id {
+            return Err("回收站记录标识不一致，请核对数据。".into());
+        }
+        Ok(record)
     }
     pub fn restore_recycled(&mut self, ids: &[String], without_shortcuts: bool) -> Result<usize> {
         check_selection(ids)?;
@@ -525,6 +540,11 @@ mod tests {
         assert!(store.phrase(&id).is_err());
         assert_eq!(store.recycle_items("jinq").unwrap().len(), 1);
         assert_eq!(store.recycle_items("jqhy").unwrap().len(), 1);
+        let rows = store.recycle_items("  ").unwrap();
+        assert_eq!(rows.len(), 1);
+        let detail = store.recycle_record(&rows[0].id).unwrap();
+        assert_eq!(detail.phrases[0].id, original.id);
+        assert!(store.recycle_record("missing").is_err());
         drop(store);
         let mut store = Store::open(dir.path()).unwrap();
         let mut c = store

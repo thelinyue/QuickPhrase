@@ -8,7 +8,8 @@ use tauri::{Manager, State};
 pub fn get_team_status(state: State<AppState>) -> team::Status {
     state.teams.status()
 }
-#[tauri::command]
+// 大库的视图构造和摘要裁剪放到后台，避免阻塞窗口绘制和切库操作。
+#[tauri::command(async)]
 pub fn get_team_view(
     state: State<AppState>,
     team_id: String,

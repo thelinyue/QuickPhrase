@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTeams } from './api';
+import { DataSkeleton } from './Loading';
 import { CompanyFilesPanel } from './CompanyFiles';
 import { CloudCommands, canUseCloudCommands } from './CloudCommands';
 import { CloudPermissions } from './CloudPermissions';
@@ -7,7 +8,7 @@ import { Button, Icon, Titlebar } from './ui';
 
 /** 两个模块保留各自状态；隐藏文件页不会卸载监听或中断 Rust 传输队列。 */
 export function CloudCenter() {
-  const { status, version } = useTeams();
+  const { status, version, loaded } = useTeams();
   const [module, setModule] = useState('files'), [permissionsEpoch, setPermissionsEpoch] = useState<number | null>(null);
   const epoch = status.sessionEpoch || 0, commands = canUseCloudCommands(status);
   const active = commands && module === `commands:${epoch}` ? 'commands' : 'files';
@@ -24,7 +25,7 @@ export function CloudCenter() {
     </div><span className="toolbar-spacer" /><span className="cloud-account">{status.user?.displayName || status.user?.username || status.username}</span>
     {status.user?.admin && <Button onClick={() => setPermissionsEpoch(epoch)}><Icon name="shield" />权限管理</Button>}</div>
     {status.user?.admin && !status.cloudCommands && <p className="company-message">当前闪云版本不支持云命令，升级服务端后可用；云文件不受影响。</p>}
-    <div className="cloud-module" role="tabpanel" id="cloud-files-panel" aria-labelledby="cloud-files-tab" hidden={active !== 'files'}><CompanyFilesPanel active={active === 'files'} /></div>
+    <div className="cloud-module" role="tabpanel" id="cloud-files-panel" aria-labelledby="cloud-files-tab" hidden={active !== 'files'}>{loaded ? <CompanyFilesPanel status={status} active={active === 'files'} /> : <DataSkeleton kind="files" label="正在读取闪云账号…" />}</div>
     {commands && <div className="cloud-module" role="tabpanel" id="cloud-commands-panel" aria-labelledby="cloud-commands-tab" hidden={active !== 'commands'}><CloudCommands key={epoch} status={status} active={active === 'commands'} /></div>}
     {permissionsEpoch === epoch && status.user?.admin && <CloudPermissions key={epoch} status={status} version={version} close={() => setPermissionsEpoch(current => current === epoch ? null : current)} />}
   </section>;

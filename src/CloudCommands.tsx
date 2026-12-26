@@ -5,7 +5,7 @@ import { AccountNotice } from './AccountControls';
 import { IconButton, Button, FormDialog, DialogHeader, DialogWindowClose, Icon, type DialogSpec } from './ui';
 import { useNotices } from './notices';
 import { useCloseGuard, useModalClose } from './close';
-import { CloudLoading } from './CloudLoading';
+import { DataSkeleton, LoadingError } from './Loading';
 import { CommandSplitter } from './CommandSplitter';
 import type { CloudCommand, CloudCommandDraft, CloudCommandSummary, CloudCommandsView, TeamStatus } from './types';
 
@@ -21,9 +21,9 @@ export function CloudCommands({ status, active = true }: { status: TeamStatus; a
   const [selected, setSelected] = useState(''), [detail, setDetail] = useState<CloudCommand | null>(null), [mobileDetail, setMobileDetail] = useState(false);
   const [error, setError] = useState(''), [loading, setLoading] = useState(false), [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<{ id: string | null; draft: CloudCommandDraft } | null>(null), [action, setAction] = useState<DialogSpec | null>(null);
-  const [detailRevision, setDetailRevision] = useState(0);
+  const [detailError, setDetailError] = useState('');
   const catalogSequence = useRef(0), detailSequence = useRef(0), busyRef = useRef(false), listRef = useRef<HTMLDivElement>(null), scrollTop = useRef(0);
-  const workspace = useRef<HTMLDivElement>(null), loadedEpoch = useRef<number | null>(null);
+  const workspace = useRef<HTMLDivElement>(null);
   const latest = useRef({ epoch, status, permissionVersion }); latest.current = { epoch, status, permissionVersion };
   useCloseGuard({ busy: () => busyRef.current });
   const notices = useNotices(), online = canUseCloudCommands(status) && !status.offline, manage = canManage(status);
@@ -35,40 +35,57 @@ export function CloudCommands({ status, active = true }: { status: TeamStatus; a
   const currentFilter = useRef(filter); currentFilter.current = filter;
   const loaded = useRef('');
   const refresh = useCallback(async () => {
+    if (currentFilter.current !== filter) return;
     const request = ++catalogSequence.current;
     if (!online) { setView(null); setDetail(null); setLoading(false); return; }
     setLoading(true); setError('');
     try {
       const next = await call<CloudCommandsView>('get_cloud_commands', { sessionEpoch: epoch, query: { q: query, category, recycled, offset, limit: size } });
       if (request !== catalogSequence.current || currentFilter.current !== filter) return;
-      loaded.current = filter; loadedEpoch.current = epoch; setView(next);
+      loaded.current = filter; setView(next);
       if (offset && offset >= next.total) { setOffset(Math.max(0, Math.ceil(next.total / size) - 1) * size); return; }
       setSelected(previous => next.commands.some(c => c.id === previous) ? previous : next.commands[0]?.id || '');
-      setDetailRevision(n => n + 1);
+      setDetailError('');
     } catch (e) { if (request === catalogSequence.current && currentFilter.current === filter) { setView(null); setDetail(null); setError(String(e)); } }
     finally { if (request === catalogSequence.current && currentFilter.current === filter) setLoading(false); }
   }, [online, epoch, filter, recycled, query, category, offset, size]);
-  useEffect(() => { setDetail(null); void refresh(); return () => { ++catalogSequence.current; }; }, [refresh]);
+  useEffect(() => { setDetail(null); setDetailError(''); void refresh(); return () => { ++catalogSequence.current; }; }, [refresh]);
   useEffect(() => {
     let disposed = false, stop: (() => void) | undefined;
     void listen<number>('cloud-commands-changed', e => { if (!disposed && e.payload === epoch) void refresh(); }).then(fn => { if (disposed) fn(); else stop = fn; });
     return () => { disposed = true; stop?.(); };
   }, [epoch, refresh]);
+  const catalog = online && loaded.current === filter ? view : null;
+  const target = catalog?.commands.find(command => command.id === selected);
+  const visibleDetail = target && detail?.id === target.id && detail.revision === target.revision ? detail : null;
+  const needDetail = !!target && !visibleDetail && !detailError;
   useEffect(() => {
-    const request = ++detailSequence.current; setDetail(null);
-    if (!online || !selected) return;
+    // 等本次目录确认选中行再读取正文。刷新后修订未变可直接复用，旧筛选不能提前发出详情请求。
+    if (!needDetail) return;
+    const request = ++detailSequence.current;
     void call<CloudCommand>('get_cloud_command', { sessionEpoch: epoch, id: selected }).then(next => {
-      if (request === detailSequence.current && currentScope.current === scope) setDetail(next);
-    }).catch(e => { if (request === detailSequence.current && currentScope.current === scope) { setDetail(null); setView(null); setError(String(e)); } });
+      if (request !== detailSequence.current || currentFilter.current !== filter) return;
+      if (next.id !== selected || next.revision !== target?.revision) {
+        setDetailError('命令已更新，请刷新目录。');
+        return;
+      }
+      setDetail(next);
+    }).catch(e => {
+      if (request === detailSequence.current && currentFilter.current === filter) setDetailError(String(e));
+    });
     return () => { ++detailSequence.current; };
-  }, [online, epoch, scope, selected, detailRevision, filter]);
+  }, [needDetail, epoch, selected, target?.revision, filter]);
   useEffect(() => { if (!canUseCloudCommands(status) || !manage) { setEditing(null); setAction(null); } if (!online) { ++catalogSequence.current; ++detailSequence.current; setView(null); setDetail(null); setAction(null); } }, [online, manage, scope]);
   useEffect(() => () => { ++catalogSequence.current; ++detailSequence.current; }, []);
   async function run(work: () => Promise<void>) {
     if (busyRef.current || !valid()) return;
     busyRef.current = true; setBusy(true); notices.clear();
     try { await work(); }
-    catch (e) { if (currentScope.current === scope) { notices.error(String(e)); setDetail(null); setView(null); } }
+    catch (e) {
+      if (currentScope.current !== scope) return;
+      if (currentFilter.current === filter) { setError(String(e)); setDetail(null); setView(null); }
+      else notices.error(String(e));
+    }
     finally { if (currentScope.current === scope) { busyRef.current = false; setBusy(false); } }
   }
   function edit(command?: CloudCommand) {
@@ -79,12 +96,11 @@ export function CloudCommands({ status, active = true }: { status: TeamStatus; a
     setAction({ title: operation === 'purge' ? '永久删除云命令' : operation === 'restore' ? '恢复云命令' : '删除云命令', danger: operation !== 'restore', fields: <><p>{command.name}</p><p>{operation === 'purge' ? '永久删除后无法恢复，已复制到他处的文本无法收回。' : operation === 'restore' ? '恢复后，有使用权限的账号可立即查看和复制。' : '移入命令回收站，维护者可以恢复；已经复制的文本无法收回。'}</p></>, onSubmit: async () => {
       if (!valid() || !canManage(latest.current.status) || (operation === 'purge' && !latest.current.status.user?.admin)) throw new Error('权限或连接已变化，请刷新后重试。');
       await call('manage_cloud_command', { sessionEpoch: epoch, id: command.id, operation, request: { expectedRevision: command.revision, confirmName: operation === 'purge' ? command.name : null } });
-      if (valid()) { setDetail(null); await refresh(); }
+      if (valid()) { setView(null); setDetail(null); await refresh(); }
     } });
   }
-  const catalog = online && loaded.current === filter ? view : null, visibleDetail = online && catalog && detail?.id === selected ? detail : null;
   const pages = Math.max(1, Math.ceil((catalog?.total || 0) / size)), page = Math.floor(offset / size);
-  function resetFilter(work: () => void) { ++detailSequence.current; setDetail(null); setMobileDetail(false); setOffset(0); scrollTop.current = 0; work(); }
+  function resetFilter(work: () => void) { setMobileDetail(false); setOffset(0); scrollTop.current = 0; work(); }
   return <main className="company-content commands-content">
     <div className="company-toolbar"><div className="company-search"><input aria-label="搜索云命令" placeholder="搜索名称或说明" maxLength={200} value={query} onChange={e => resetFilter(() => setQuery(e.target.value))} /><Icon name="search" /></div>
       <select aria-label="命令分类" value={category == null ? '*' : `=${category}`} onChange={e => resetFilter(() => setCategory(e.target.value === '*' ? null : e.target.value.slice(1)))}><option value="*">全部分类</option>{[...new Set([...(category == null ? [] : [category]), ...(catalog?.categories || [])])].map(c => <option key={c} value={`=${c}`}>{c || '未分类'}</option>)}</select>
@@ -95,22 +111,27 @@ export function CloudCommands({ status, active = true }: { status: TeamStatus; a
     {!online && <p className="company-message" role="alert">云命令仅在线可用，连接中断后不显示旧目录或复制正文。请重连后刷新。</p>}
     {error && <p className="company-message" role="alert">{error}</p>}
     <AccountNotice message={notices.current?.message || ''} error={notices.current?.kind !== 'success'} clear={() => notices.current && notices.dismiss(notices.current.id)} />
-    <div className={`commands-workspace${mobileDetail && visibleDetail ? ' commands-show-detail' : ''}`} ref={workspace}>
+    <div className={`commands-workspace${mobileDetail && target ? ' commands-show-detail' : ''}`} ref={workspace}>
       <div className="commands-list" id="cloud-command-list" ref={listRef} aria-label="命令列表" onScroll={e => { scrollTop.current = e.currentTarget.scrollTop; }}>
-        {catalog?.commands.map(c => <Button variant="ghost" className={`command-list-row${selected === c.id ? ' selected' : ''}`} key={c.id} aria-pressed={selected === c.id} onClick={() => { setSelected(c.id); setMobileDetail(true); }}><span><strong>{c.name}</strong><small>{c.category || '未分类'}</small></span><p>{c.description || '暂无说明'}</p></Button>)}
-        {!catalog?.commands.length && (loading && online && loadedEpoch.current !== epoch ? <CloudLoading label="正在加载命令…" active={active} /> : <div className="company-empty"><Icon name="document" /><p>{loading && online ? '正在加载命令…' : error ? '加载失败，请刷新重试' : !online ? '联网后可查看云命令' : query || category != null ? '没有匹配的命令' : recycled ? '命令回收站为空' : '暂无云命令'}</p></div>)}
+        {catalog?.commands.map(c => <Button variant="ghost" className={`command-list-row${selected === c.id ? ' selected' : ''}`} key={c.id} aria-pressed={selected === c.id} onClick={() => { setDetailError(''); setSelected(c.id); setMobileDetail(true); }}><span><strong>{c.name}</strong><small>{c.category || '未分类'}</small></span><p>{c.description || '暂无说明'}</p></Button>)}
+        {!catalog && loading && online && active && <DataSkeleton key={filter} kind="records" label="正在加载命令…" />}
+        {!catalog?.commands.length && (!online || error || catalog) && <div className="company-empty"><Icon name="document" /><p>{error ? '加载失败，请刷新重试' : !online ? '联网后可查看云命令' : query || category != null ? '没有匹配的命令' : recycled ? '命令回收站为空' : '暂无云命令'}</p></div>}
       </div>
-      <article className="command-detail" aria-label="命令详情">{visibleDetail ? <>
-        <Button variant="secondary" className="command-back" onClick={() => { const top = scrollTop.current; setMobileDetail(false); requestAnimationFrame(() => { if (listRef.current) listRef.current.scrollTop = top; }); }}><Icon name="back" />返回列表</Button>
-        <header><div><small>{visibleDetail.category || '未分类'}</small><h1>{visibleDetail.name}</h1></div>{manage && <div className="company-actions">{!recycled && <Button disabled={busy} onClick={() => edit(visibleDetail)}><Icon name="pencil" />编辑</Button>}<details className="cloud-module-more"><summary className="ui-disclosure" aria-label="命令管理操作"><Icon name="more" /></summary><div>{recycled ? <><Button variant="ghost" disabled={busy} onClick={() => change(visibleDetail, 'restore')}>恢复命令</Button>{status.user?.admin && <Button variant="ghost" disabled={busy} danger onClick={() => change(visibleDetail, 'purge')}>永久删除</Button>}</> : <Button variant="ghost" disabled={busy} danger onClick={() => change(visibleDetail, 'recycle')}>删除命令</Button>}</div></details></div>}</header>
+      <article className="command-detail" aria-label="命令详情">
+        {target && <Button variant="secondary" className="command-back" onClick={() => { const top = scrollTop.current; setMobileDetail(false); requestAnimationFrame(() => { if (listRef.current) listRef.current.scrollTop = top; }); }}><Icon name="back" />返回列表</Button>}
+        {visibleDetail && <><header><div><small>{visibleDetail.category || '未分类'}</small><h1>{visibleDetail.name}</h1></div>{manage && <div className="company-actions">{!recycled && <Button disabled={busy} onClick={() => edit(visibleDetail)}><Icon name="pencil" />编辑</Button>}<details className="cloud-module-more"><summary className="ui-disclosure" aria-label="命令管理操作"><Icon name="more" /></summary><div>{recycled ? <><Button variant="ghost" disabled={busy} onClick={() => change(visibleDetail, 'restore')}>恢复命令</Button>{status.user?.admin && <Button variant="ghost" disabled={busy} danger onClick={() => change(visibleDetail, 'purge')}>永久删除</Button>}</> : <Button variant="ghost" disabled={busy} danger onClick={() => change(visibleDetail, 'recycle')}>删除命令</Button>}</div></details></div>}</header>
         <p className="command-description">{visibleDetail.description || '暂无说明'}</p>
         <div className="command-code"><div><span>命令正文</span><Button variant="primary" disabled={busy || recycled} onClick={() => void run(async () => { await call('copy_cloud_command', { sessionEpoch: epoch, id: visibleDetail.id, expectedRevision: visibleDetail.revision }); if (valid()) notices.success('命令已原样复制，尚未执行。'); })}>复制命令</Button></div><pre tabIndex={0}><code>{visibleDetail.body}</code></pre></div>
         <p className="command-risk">授权不代表脚本经过安全审查。请核对来源和参数，再自行在目标终端运行；已复制的文本无法收回。</p>
         <footer>维护人：{visibleDetail.maintainerName || '未知'}<span>更新于 {date(visibleDetail.updatedAt)}</span></footer>
-      </> : <div className="company-empty"><Icon name="document" /><p>{loading ? '正在读取…' : '选择命令，阅读详情后复制'}</p></div>}</article>
+        </>}
+        {active && needDetail && <DataSkeleton key={selected} kind="detail" label="正在读取命令详情…" />}
+        {target && detailError && <LoadingError message={detailError} retry={() => void refresh()} />}
+        {catalog && !target && <div className="company-empty"><Icon name="document" /><p>选择命令，阅读详情后复制</p></div>}
+      </article>
       <CommandSplitter workspace={workspace} active={active} />
     </div>
-    <div className="company-pagination"><span>共 {catalog?.total || 0} 条 · 第 {Math.min(page + 1, pages)} / {pages} 页</span><IconButton aria-label="命令上一页" disabled={!catalog || page === 0} onClick={() => setOffset(offset - size)}>‹</IconButton><IconButton aria-label="命令下一页" disabled={!catalog || page + 1 >= pages} onClick={() => setOffset(offset + size)}>›</IconButton><select aria-label="命令每页条数" value={size} onChange={e => resetFilter(() => setSize(Number(e.target.value)))}>{[10,20,50].map(n => <option key={n} value={n}>{n}条/页</option>)}</select></div>
+    <div className="company-pagination"><span>{catalog ? <>共 {catalog.total} 条 · 第 {Math.min(page + 1, pages)} / {pages} 页</> : '—'}</span><IconButton aria-label="命令上一页" disabled={!catalog || page === 0} onClick={() => setOffset(offset - size)}>‹</IconButton><IconButton aria-label="命令下一页" disabled={!catalog || page + 1 >= pages} onClick={() => setOffset(offset + size)}>›</IconButton><select aria-label="命令每页条数" value={size} onChange={e => resetFilter(() => setSize(Number(e.target.value)))}>{[10,20,50].map(n => <option key={n} value={n}>{n}条/页</option>)}</select></div>
     {editing && <CommandEditor key={`${editing.id}:${epoch}`} draft={editing.draft} categories={catalog?.categories || []} online={online && manage} close={async () => { if (!busyRef.current) setEditing(null); }} changed={draft => setEditing(previous => previous && { ...previous, draft })} save={async draft => {
       if (!valid() || !canManage(latest.current.status)) throw new Error('当前离线或权限已变化，草稿仅保留在本窗口。');
       busyRef.current = true; setBusy(true);

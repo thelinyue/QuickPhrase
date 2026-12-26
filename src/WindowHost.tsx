@@ -3,7 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { call, openWindow, useLibrary } from './api';
-import { Button } from './ui';
+import { Button, Titlebar } from './ui';
+import { LoadingError, MainSkeleton, SettingsSkeleton, TeamEditorLoading, useLoadingPhase, type WindowLayout } from './Loading';
 import { WindowCloseScope } from './close';
 import { dismissPhrasePreview, PhrasePreviewWindow } from './PhrasePreview';
 import { UsageGuideWindow } from './UsageGuide';
@@ -11,6 +12,9 @@ import { ReusableWindow } from './ReusableWindow';
 import type { Library } from './types';
 
 type PageProps = {
+  startedAt: number;
+  pendingAction: { current: string | null };
+  setEditorReady: (ready: boolean) => void;
   library: Library; params: URLSearchParams; refresh: () => Promise<void>;
   setCacheActive: (active: boolean) => void;
   guideError: string; consumeGuideError: (value: string) => void;
@@ -22,10 +26,10 @@ async function loadPage(route: string): Promise<Page> {
   switch (route) {
     case 'editor': {
       const { Editor, TeamEditor } = await import('./Editor');
-      return ({ library, params }) => {
+      return ({ library, params, startedAt, setEditorReady }) => {
         const props = { library, id: params.get('id') || '', afterId: params.get('afterId') || '', categoryId: params.get('categoryId') || '', groupId: params.get('groupId') || '' };
         const teamId = params.get('teamId');
-        return teamId ? <TeamEditor {...props} teamId={teamId} /> : <Editor {...props} />;
+        return teamId ? <TeamEditor {...props} teamId={teamId} startedAt={startedAt} setEditorReady={setEditorReady} /> : <Editor {...props} />;
       };
     }
     case 'quick-search': case 'search-preload': {
@@ -85,7 +89,13 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
   const route = location.hash.slice(1).split('?')[0];
   const [cacheActive, setCacheActive] = useState(false);
   const { library, error, refresh } = useLibrary(cacheActive ? 'settings-cache' : route);
-  useWindowBlur(library?.settings.mainBlur);
+  const params = new URLSearchParams(location.hash.split('?')[1]);
+  const [selectedTab, setSelectedTab] = useState('');
+  if (selectedTab) params.set('tab', selectedTab);
+  const [startedAt, setStartedAt] = useState(() => performance.now());
+  const [initialLayout, setInitialLayout] = useState<WindowLayout>();
+  const layout = library?.settings ?? initialLayout;
+  useWindowBlur(layout?.mainBlur);
   const [Page, setPage] = useState<Page>();
   const [loadError, setLoadError] = useState('');
   useEffect(() => {
@@ -94,8 +104,20 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
       .catch(() => { if (!disposed) setLoadError('窗口模块加载失败，请关闭后重新打开。'); });
     return () => { disposed = true; };
   }, [route]);
-  const ready = !!(library && Page) || !!error || !!loadError;
-  const present = reusable || new URLSearchParams(location.hash.split('?')[1]).has('present');
+  const teamEditor = route === 'editor' && !!params.get('teamId');
+  const [editorReady, setEditorReady] = useState(false);
+  const loading = (!route || route === 'settings' || teamEditor) && !(library && Page) && !error && !loadError;
+  const phase = useLoadingPhase(loading ? 'window' : '', startedAt);
+  const showSkeleton = loading && phase !== 'waiting';
+  useEffect(() => {
+    if (!showSkeleton || layout) return;
+    let active = true;
+    // 快速首帧不追加 IPC。外观预读失败时沿用原来的页面就绪和超时显示路径。
+    void call<WindowLayout>('get_window_layout').then(value => { if (active) setInitialLayout(value); }).catch(() => {});
+    return () => { active = false; };
+  }, [showSkeleton, layout]);
+  const ready = !!(library && Page && (!teamEditor || editorReady)) || !!error || !!loadError || (showSkeleton && !!layout);
+  const present = reusable || params.has('present');
   const shown = useRef(false);
   useEffect(() => {
     const native = !route || route === 'update' || route === 'search-history-confirm' || route === 'common-dock';
@@ -121,6 +143,7 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
     return () => { disposed = true; };
   }, [present, ready, route]);
   const [guideError, setGuideError] = useState('');
+  const pendingAction = useRef<string | null>('');
   useEffect(() => {
     if (route) return;
     let disposed = false, opening = false, requested = false, stop: (() => void) | undefined;
@@ -139,10 +162,14 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
       finally { opening = false; }
     };
     // 先订阅再读取快照，覆盖原生窗口先显示和页面先订阅两种顺序。
-    void listen<string>('ui-action', e => { if (['launch', 'show', 'search', 'common'].includes(e.payload)) void check(); }).then(fn => { if (disposed) fn(); else { stop = fn; void check(); } }).catch(e => { if (!disposed) setGuideError(String(e)); });
+    void listen<string>('ui-action', e => {
+      // 首帧可见后快捷键已经生效。主窗接管前只保留最后一次定位意图，避免重复执行。
+      if (pendingAction.current !== null && ['show', 'search', 'common', 'settings'].includes(e.payload)) pendingAction.current = e.payload;
+      if (['launch', 'show', 'search', 'common'].includes(e.payload)) void check();
+    }).then(fn => { if (disposed) fn(); else { stop = fn; void check(); } }).catch(e => { if (!disposed) setGuideError(String(e)); });
     return () => { disposed = true; stop?.(); };
   }, [route]);
-  const params = new URLSearchParams(location.hash.split('?')[1]);
+
   useEffect(() => {
     if (route === 'phrase-preview' || route === 'shortcut-candidates') return;
     const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) dismissPhrasePreview(); };
@@ -152,11 +179,11 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
     return () => { document.removeEventListener('pointerdown', dismissPhrasePreview); document.removeEventListener('scroll', dismissPhrasePreview, true); document.removeEventListener('keydown', escape); };
   }, [route]);
   useLayoutEffect(() => {
-    if (!library) return;
-    document.documentElement.dataset.theme = library.settings.windowsTheme ? 'windows' : library.settings.theme || 'default';
-    document.documentElement.dataset.appearance = library.settings.appearance || 'light';
-    document.documentElement.style.setProperty('--phrase-size', `${library.settings.fontSize || 14}px`);
-  }, [library?.settings.theme, library?.settings.windowsTheme, library?.settings.appearance, library?.settings.fontSize]);
+    if (!layout) return;
+    document.documentElement.dataset.theme = layout.windowsTheme ? 'windows' : layout.theme || 'default';
+    document.documentElement.dataset.appearance = layout.appearance || 'light';
+    document.documentElement.style.setProperty('--phrase-size', `${layout.fontSize || 14}px`);
+  }, [layout?.theme, layout?.windowsTheme, layout?.appearance, layout?.fontSize]);
   useEffect(() => {
     if (route === 'phrase-preview' || route === 'shortcut-candidates') return;
     // 失焦窗口保留的 DOM activeElement 不能覆盖另一窗口的输入状态；OS 切窗也重新同步。
@@ -168,6 +195,17 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
     return () => { observer.disconnect(); document.removeEventListener('focusin', changeFocus); document.removeEventListener('focusout', changeFocus); window.removeEventListener('focus', changeFocus); window.removeEventListener('blur', changeFocus); };
   }, [route]);
   if (route === 'usage-guide') return <UsageGuideWindow settings={library?.settings} />;
-  if (!library || !Page) return <div className="loading-screen"><strong>闪语</strong><span>{loadError || error || '正在读取本地话术…'}</span>{error && <Button onClick={() => void refresh()}>重试</Button>}</div>;
-  return <Page setCacheActive={setCacheActive} library={library} params={params} refresh={refresh} guideError={guideError} consumeGuideError={setGuideError} />;
+  if (!library || !Page) {
+    const retry = loadError ? undefined : () => { setStartedAt(performance.now()); void refresh(); };
+    if (teamEditor) return <TeamEditorLoading id={params.get('id') || ''} phase={phase} error={loadError || error} retry={retry} />;
+    if (route === 'settings') {
+      if (showSkeleton) return <SettingsSkeleton phase={phase} tab={params.get('tab') || ''} onSelect={setSelectedTab} />;
+      return <section className="client-window settings-window"><Titlebar title="设置" minimize />
+        {(error || loadError) && <LoadingError message={loadError || error} retry={retry} />}
+      </section>;
+    }
+    if (showSkeleton && !route && layout) return <MainSkeleton phase={phase} layout={layout} />;
+    return <div className="loading-screen"><strong>闪语</strong><span role={loadError || error ? 'alert' : 'status'}>{loadError || error || '正在读取本地话术…'}</span>{error && retry && <Button onClick={retry}>重试</Button>}</div>;
+  }
+  return <Page startedAt={startedAt} setEditorReady={setEditorReady} pendingAction={pendingAction} setCacheActive={setCacheActive} library={library} params={params} refresh={refresh} guideError={guideError} consumeGuideError={setGuideError} />;
 }

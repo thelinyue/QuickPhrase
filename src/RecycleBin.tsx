@@ -1,3 +1,4 @@
+import { DataSkeleton, LoadingError } from './Loading';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { convertFileSrc } from '@tauri-apps/api/core';
@@ -62,7 +63,7 @@ export function RecycleWindow({ library, initialTeamId = '' }: { library: Librar
   useEffect(() => { if (loaded && requestedTeam && !team) setRequestedTeam(''); }, [loaded, requestedTeam, team]);
   return <section className="client-window recycle-window" onContextMenu={e => e.preventDefault()}><Titlebar title="回收站" minimize />
     <div className="recycle-source"><div className="scope-bar" aria-label="回收站来源"><Button variant="ghost" type="button" className={`scope-name${!team ? ' active' : ''}`} aria-pressed={!team} disabled={busyKey === sourceKey || !loaded} onClick={() => navigateRef.current('')}>个人话术</Button><TeamSelector status={{ ...status, teams: status.teams.filter(t => t.editable) }} teamId={team?.teamId || ''} disabled={busyKey === sourceKey || !loaded || !status.teams.some(t => t.editable)} showManagement={false} onChange={id => navigateRef.current(id)} onError={() => {}} /></div></div>
-    {!loaded ? <p className="recycle-empty">正在读取来源…</p> : <RecycleContent key={sourceKey} library={library} team={team} status={status} version={version} onBusy={value => { if (sourceRef.current === sourceKey) { busyRef.current = value ? sourceKey : ''; setBusyKey(value ? sourceKey : ''); } }} />}
+    {!loaded ? <div className="recycle-layout"><aside className="recycle-sidebar"><DataSkeleton kind="records" label="正在读取回收站来源…" /></aside></div> : <RecycleContent key={sourceKey} library={library} team={team} status={status} version={version} onBusy={value => { if (sourceRef.current === sourceKey) { busyRef.current = value ? sourceKey : ''; setBusyKey(value ? sourceKey : ''); } }} />}
   </section>;
 }
 
@@ -70,7 +71,8 @@ type RecycleRow = RecycleItem & { teamRecord?: TeamRecycle };
 /** 私人记录使用本机路径，共享记录只读显示素材名；不要推断历史共享记录的删除类型。
  * 清空的 ID 清单在确认前读取，提交后新增记录不属于本次删除范围。 */
 function RecycleContent({ library, team, status, version, onBusy }: { library: Library; team?: TeamInfo; status: TeamStatus; version: number; onBusy: (value: boolean) => void }) {
-  const [items, setItems] = useState<RecycleRow[]>([]); const [selected, setSelected] = useState(''); const [detail, setDetail] = useState<RecycleRecord | null>(null);
+  const [items, setItems] = useState<RecycleRow[]>([]); const [selected, setSelected] = useState(''); const [record, setRecord] = useState<RecycleRecord | null>(null);
+  const [detailError, setDetailError] = useState('');
   const [input, setInput] = useState(''); const [query, setQuery] = useState(''); const [page, setPage] = useState(0); const [loading, setLoading] = useState(true); const [readError, setReadError] = useState(''); const [revision, setRevision] = useState(0);
   const notices = useNotices(); const setMessage = notices.error;
   const [action, setAction] = useState<'restore' | 'remove' | 'empty' | null>(null); const [actionItem, setActionItem] = useState<RecycleRow | null>(null); const [clearIds, setClearIds] = useState<string[]>([]);
@@ -85,18 +87,33 @@ function RecycleContent({ library, team, status, version, onBusy }: { library: L
     return records.map(record => ({ id: record.id, label: record.label, kind: 'phrase' as const, location: '', deletedAt: record.deletedAt * 1000, phraseCount: record.phrases.length, teamRecord: record }));
   }
   useEffect(() => {
-    let active = true; setLoading(true); setReadError(''); setItems([]); setDetail(null);
+    let active = true; setLoading(true); setReadError('');
     if (blocked) { setLoading(false); return; }
-    void read(query).then(rows => { if (active) { setItems(rows); setSelected(previous => rows.some(r => r.id === previous) ? previous : rows[0]?.id || ''); } }).catch(e => { if (active) setReadError(String(e)); }).finally(() => { if (active) setLoading(false); });
+    void read(query).then(rows => {
+      if (!active) return;
+      setItems(rows); setDetailError('');
+      setSelected(previous => rows.some(r => r.id === previous) ? previous : rows[0]?.id || '');
+    }).catch(e => { if (active) { setItems([]); setRecord(null); setReadError(String(e)); } }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [library, team?.teamId, query, revision, version, blocked]);
   const pageSize = 10; const pages = Math.max(1, Math.ceil(items.length / pageSize)); const current = Math.min(page, pages - 1); const visible = items.slice(current * pageSize, (current + 1) * pageSize); const item = items.find(i => i.id === selected);
   useEffect(() => { const index = items.findIndex(i => i.id === selected); if (index >= 0) setPage(Math.floor(index / pageSize)); }, [selected, items]);
+  // 回收记录在当前来源内按 ID 固定。刷新保留当前详情，切换时同步撤下旧记录及其操作入口。
+  const detail = item && record?.id === item.id ? record : null;
+  const detailId = team ? undefined : item?.id;
   useEffect(() => {
-    let active = true; setDetail(null);
-    if (!team && selected && item) void call<RecycleRecord>('get_recycle_detail', { ...binding, id: selected }).then(value => { if (active) setDetail(value); }).catch(e => { if (active) setMessage(String(e)); });
+    if (!detailId || detail || detailError) return;
+    let active = true;
+    void call<RecycleRecord>('get_recycle_detail', { ...binding, id: detailId }).then(value => {
+      if (!active) return;
+      if (value.id !== detailId) { setDetailError('回收记录已变化，请刷新回收站。'); return; }
+      setRecord(value);
+    }).catch(e => { if (active) setDetailError(String(e)); });
     return () => { active = false; };
-  }, [selected, items]);
+  }, [detailId, detail, detailError]);
+  function selectRecord(id: string) {
+    setDetailError(''); setSelected(id);
+  }
   async function begin(value: 'restore' | 'remove' | 'empty') {
     if (busyRef.current || blocked || loading || readError) return;
     setActionItem(item || null); setWithoutShortcuts(false); setError('');
@@ -120,7 +137,7 @@ function RecycleContent({ library, team, status, version, onBusy }: { library: L
         else if (action === 'remove') await call('remove_recycled', { ...binding, ids: [actionItem!.id] });
         else count = await call<number>('empty_recycle', { ...binding, ids: clearIds });
       }
-      if (alive.current) { setAction(null); setRevision(v => v + 1); notices.success(action === 'restore' ? `已还原到${source}` : action === 'remove' ? '已永久删除所选记录' : `已删除 ${count} 条回收记录`); }
+      if (alive.current) { setAction(null); setItems([]); setRecord(null); setLoading(true); setRevision(v => v + 1); notices.success(action === 'restore' ? `已还原到${source}` : action === 'remove' ? '已永久删除所选记录' : `已删除 ${count} 条回收记录`); }
     } catch (e) { if (alive.current) setError(String(e)); }
     finally { if (alive.current) { busyRef.current = false; setBusy(false); onBusy(false); } }
   }
@@ -130,10 +147,11 @@ function RecycleContent({ library, team, status, version, onBusy }: { library: L
   const label = (row: RecycleRow) => row.teamRecord ? '回收记录' : recycleLabel(row.kind);
   const restoreLocation = actionItem?.teamRecord ? actionItem.teamRecord.categories.map(c => c.name).join(' / ') : actionItem?.kind === 'primary-category' ? actionItem.label : [actionItem?.location, actionItem?.kind === 'secondary-category' ? actionItem.label : ''].filter(Boolean).join(' / ');
   const available = !!item && !busy && !loading && !readError && !blocked;
-  return <><div className="recycle-layout"><aside className="recycle-sidebar"><form className="recycle-search" onSubmit={e => { e.preventDefault(); if (busyRef.current) return; setQuery(input.trim()); setPage(0); setSelected(''); setRevision(v => v + 1); }}><Icon name="search" /><input aria-label="搜索回收站" placeholder="输入拼音或关键词，按回车搜索" disabled={busy || blocked} value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if ((e.nativeEvent.isComposing || e.keyCode === 229) && e.key === 'Enter') e.preventDefault(); }} /><IconButton type="button" aria-label="刷新回收站" disabled={busy || blocked} onClick={() => setRevision(v => v + 1)}><Icon name="refresh" /></IconButton></form>
-      <div className="recycle-list" role="listbox" aria-label="回收站记录">{visible.map(row => <Button variant="ghost" key={row.id} role="option" aria-selected={selected === row.id} disabled={busy} title={row.label} onClick={() => setSelected(row.id)}><strong>{row.label || '图片或附件话术'}</strong><time dateTime={new Date(row.deletedAt).toISOString()}>{timestamp(row.deletedAt)}</time><small>{label(row)} · {row.phraseCount} 条话术</small></Button>)}{blocked ? <p className="recycle-empty">{status.offline ? '共享话术的回收记录需要联网查看，可以切换到个人话术。' : '请先修改初始密码。'}</p> : loading ? <p className="recycle-empty">正在读取回收站…</p> : readError ? <p className="recycle-empty" role="alert">{readError}</p> : !items.length && (query ? <p className="recycle-empty">没有匹配的回收记录</p> : <div className="recycle-empty recycle-empty-illustrated"><img className="empty-illustration" src="/illustrations/recycle-empty.png" width="120" height="120" alt="" draggable={false} /><span>回收站为空</span></div>)}</div>
-      <footer className="recycle-pagination"><Button variant="text" danger className="recycle-clear" disabled={busy || loading || !!readError || blocked} onClick={() => void begin('empty')}>清空当前回收站</Button><span /><Button disabled={current === 0 || busy} onClick={() => { setPage(current - 1); setSelected(items[(current - 1) * pageSize]?.id || ''); }}>上一页</Button><span className="recycle-page-number">{current + 1}／{pages}</span><Button disabled={current + 1 >= pages || busy} onClick={() => { setPage(current + 1); setSelected(items[(current + 1) * pageSize]?.id || ''); }}>下一页</Button></footer>
+  return <><div className="recycle-layout"><aside className="recycle-sidebar"><form className="recycle-search" onSubmit={e => { e.preventDefault(); if (busyRef.current) return; setQuery(input.trim()); setPage(0); selectRecord(''); setItems([]); setRecord(null); setLoading(true); setRevision(v => v + 1); }}><Icon name="search" /><input aria-label="搜索回收站" placeholder="输入拼音或关键词，按回车搜索" disabled={busy || blocked} value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if ((e.nativeEvent.isComposing || e.keyCode === 229) && e.key === 'Enter') e.preventDefault(); }} /><IconButton type="button" aria-label="刷新回收站" disabled={busy || blocked} onClick={() => { setDetailError(''); setRevision(v => v + 1); }}><Icon name="refresh" /></IconButton></form>
+      <div className="recycle-list" role="listbox" aria-label="回收站记录">{visible.map(row => <Button variant="ghost" key={row.id} role="option" aria-selected={selected === row.id} disabled={busy} title={row.label} onClick={() => selectRecord(row.id)}><strong>{row.label || '图片或附件话术'}</strong><time dateTime={new Date(row.deletedAt).toISOString()}>{timestamp(row.deletedAt)}</time><small>{label(row)} · {row.phraseCount} 条话术</small></Button>)}{blocked ? <p className="recycle-empty">{status.offline ? '共享话术的回收记录需要联网查看，可以切换到个人话术。' : '请先修改初始密码。'}</p> : loading && !items.length ? <DataSkeleton key={query} kind="records" label="正在读取回收站…" /> : readError ? <LoadingError message={readError} retry={() => setRevision(v => v + 1)} /> : !items.length && (query ? <p className="recycle-empty">没有匹配的回收记录</p> : <div className="recycle-empty recycle-empty-illustrated"><img className="empty-illustration" src="/illustrations/recycle-empty.png" width="120" height="120" alt="" draggable={false} /><span>回收站为空</span></div>)}</div>
+      <footer className="recycle-pagination"><Button variant="text" danger className="recycle-clear" disabled={busy || loading || !!readError || blocked} onClick={() => void begin('empty')}>清空当前回收站</Button><span /><Button disabled={current === 0 || busy} onClick={() => { setPage(current - 1); selectRecord(items[(current - 1) * pageSize]?.id || ''); }}>上一页</Button><span className="recycle-page-number">{current + 1}／{pages}</span><Button disabled={current + 1 >= pages || busy} onClick={() => { setPage(current + 1); selectRecord(items[(current + 1) * pageSize]?.id || ''); }}>下一页</Button></footer>
     </aside><main className="recycle-detail"><header><span>详情</span><Button variant="primary" disabled={!available} onClick={() => void begin('restore')}>还原</Button></header>
+      {detailId && !detail && (detailError ? <LoadingError message={detailError} retry={() => setDetailError('')} /> : <DataSkeleton key={detailId} kind="detail" label="正在读取回收记录…" />)}
       {(detail || item?.teamRecord) && <p>来源：<span>{source}</span></p>}
       {item?.teamRecord && <><p>类型：回收记录</p><p>原分类：{item.teamRecord.categories.map(c => c.name).join(' / ') || '无分类信息'}</p><p>包含话术：{item.phraseCount} 条</p><div className="recycle-content">{item.teamRecord.phrases.map((phrase, index) => <div className="recycle-segment" key={index}><strong>{phrase.title || '图片或附件话术'}</strong>{phrase.segments.map((segment, n) => <div key={n}>{phrase.segments.length > 1 && <small>第 {n + 1} 段</small>}{segment.blocks.map((block, i) => <p key={i}>{block.kind === 'text' ? block.text : `${block.kind === 'image' ? '图片' : '附件'}：${block.name}`}</p>)}</div>)}</div>)}</div></>}
       {detail && <><p>{detail.kind === 'primary-category' ? '一级分类名称：' : '所属一级分类：'}{detail.kind !== 'primary-category' && primary}</p>{detail.kind === 'primary-category' ? <input aria-label="一级分类名称" value={primary || ''} readOnly /> : secondary && <p>所属二级分类：{secondary}</p>}{detail.kind === 'secondary-category' && <label>二级分类名称：<input aria-label="二级分类名称" value={detail.label} readOnly /></label>}

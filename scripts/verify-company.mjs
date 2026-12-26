@@ -73,6 +73,13 @@ const api = async (method, route, data, auth = token) => {
   assert.ok(response.ok, `接口拒绝请求：${response.status}`); return response.status === 204 ? null : response.json();
 };
 const invoke = async (command, args = {}, view = page) => view.evaluate(({ command, args }) => window.__TAURI_INTERNALS__.invoke(command, args), { command, args });
+// 托盘主窗可能暂停绘制，沿用团队专项的 DOM 点击，避免等待不可见窗口的动画帧。
+async function clickMain(control) {
+  await control.evaluate(button => {
+    if (button.disabled) throw new Error('主窗操作尚不可用。');
+    button.click();
+  });
+}
 const draft = (title, rootId, blocks = [{ kind: 'file', path: '', name: '价格表.xlsx' }]) => ({ id: '', rootId, groupId: null, title, color: '', background: '', shortcut: '', position: 0, segments: [{ blocks }] });
 const selections = () => [{ segment: 0, block: 0, assetId: asset.assetId, sessionEpoch: epoch }];
 async function window(label, route) {
@@ -112,7 +119,7 @@ async function verifyProgressLayout() {
 }
 async function startClient() {
   const debug = await port(); app = spawn(path.join(repo, 'src-tauri/target/debug/QuickPhrase.exe'), ['--autostart'], { cwd: repo, windowsHide: true, stdio: 'ignore', env: { ...process.env, SHANYU_TEST_DATA_DIR: path.join(evidence, 'client'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debug}` } });
-  browser = await until(() => chromium.connectOverCDP(`http://127.0.0.1:${debug}`)); page = await until(() => browser.contexts()[0].pages().find(p => !new URL(p.url()).hash)); await page.locator('.main-window').waitFor();
+  browser = await until(() => chromium.connectOverCDP(`http://127.0.0.1:${debug}`)); page = await until(() => browser.contexts()[0].pages().find(p => !new URL(p.url()).hash)); await page.locator('.settings-button').waitFor();
 }
 const transferSnapshot = async () => (await invoke('get_company_transfers', { sessionEpoch: epoch })).filter(task => task.direction === 'upload');
 const companyCached = () => until(async () => (await invoke('get_company_files', { sessionEpoch: epoch, recycled: false, query: '' })).files.every(file => file.cached));
@@ -303,10 +310,11 @@ try {
   await check('话术右键从云文件新建话术带入分组，取消无写入，已有草稿不覆盖，真实保存附件', async () => {
     const group = await invoke('save_category', { category: { id: '', name: '右键云文件分组', kind: 'phrase', parentId: root, position: 0, background: '' }, libraryId });
     const original = await invoke('save_phrase', { phrase: { ...draft('右键入口样本', root, [{ kind: 'text', text: '入口样本' }]), groupId: group }, afterId: null, libraryId, expectedRevision: null });
-    await page.getByRole('button', { name: '资料', exact: true }).click(); const row = page.locator(`[data-row="${original}"]`); await row.waitFor();
+    await clickMain(page.getByRole('button', { name: '资料', exact: true })); const row = page.locator(`[data-row="${original}"]`); await row.waitFor();
     const selectCloud = async () => {
       await row.evaluate(el => { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 10 })); });
-      await page.getByRole('menuitem', { name: '从云文件新建话术', exact: true }).click(); const picker = await pickerWindow(); await picker.getByRole('checkbox', { name: `选择 ${asset.name}`, exact: true }).waitFor(); return picker;
+      await clickMain(page.getByRole('menuitem', { name: '新建话术', exact: true }));
+      await clickMain(page.getByRole('menuitem', { name: '从云文件新建话术', exact: true })); const picker = await pickerWindow(); await picker.getByRole('checkbox', { name: `选择 ${asset.name}`, exact: true }).waitFor(); return picker;
     };
     const before = (await invoke('get_library')).phrases.length; let picker = await selectCloud(); await picker.getByRole('button', { name: '取消' }).click(); await until(() => picker.isClosed()); assert.equal((await invoke('get_library')).phrases.length, before);
     picker = await selectCloud(); await picker.getByRole('checkbox', { name: `选择 ${asset.name}`, exact: true }).check(); await picker.getByRole('button', { name: '下一步' }).click();
@@ -340,9 +348,9 @@ try {
   });
   await check('统一文件窗口关联云文件、公共改名与显示名分离、搜索和账号隔离', async () => {
     const category = await invoke('save_category', { category: { id: '', name: '关联资料', kind: 'file', parentId: null, position: 0, background: '' }, libraryId });
-    await page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true }).click();
-    await page.getByRole('button', { name: '关联资料', exact: true }).click();
-    await page.getByRole('button', { name: '新增关联文件', exact: true }).click();
+    await clickMain(page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true }));
+    await clickMain(page.getByRole('button', { name: '关联资料', exact: true }));
+    await clickMain(page.getByRole('button', { name: '新增关联文件', exact: true }));
     const files = await until(() => browser.contexts()[0].pages().find(p => !p.isClosed() && p.url().includes('#file-editor?')));
     await files.getByRole('button', { name: '关联云文件', exact: true }).click();
     await files.getByRole('checkbox', { name: `选择 ${asset.name}`, exact: true }).check();
@@ -381,7 +389,7 @@ try {
     assert.equal((await invoke('get_library')).files.find(f => f.id === link.id).name, '个人显示名');
     await invoke('remove_linked_files', { ids: [link.id] });
     assert.equal((await api('GET', `company/files/${asset.assetId}`)).name, asset.name);
-    await page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true }).click();
+    await clickMain(page.locator('.main-scope-tabs').getByRole('button', { name: '个人话术', exact: true }));
     for (const teamId of teams) await until(() => invoke('get_team_view', { teamId }));
   });
   await check('混合关联移动排序与切换来源保留源文件，下载中改名复用同一份字节', async () => {
@@ -416,16 +424,17 @@ try {
     await api('POST', `company/files/${id}/recycle`); await api('DELETE', `company/files/${id}`, { confirmName: renamed });
   });
   await check('共享话术右键从云文件新建话术仍引用原本体并保存到当前共享库', async () => {
-    const teamId = teams[0]; await page.getByRole('button', { name: '共享话术', exact: true }).click(); await page.getByRole('menuitem', { name: /^销售/ }).click();
+    const teamId = teams[0]; await clickMain(page.getByRole('button', { name: '共享话术', exact: true })); await clickMain(page.getByRole('menuitem', { name: /^销售/ }));
     const row = page.locator('.content-row').filter({ hasText: '公司资料' }); await row.waitFor();
     await row.evaluate(el => { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 10 })); });
-    await page.getByRole('menuitem', { name: '从云文件新建话术', exact: true }).click(); const picker = await pickerWindow(); await picker.getByRole('checkbox', { name: `选择 ${asset.name}`, exact: true }).check(); await picker.getByRole('button', { name: '下一步' }).click();
+    await clickMain(page.getByRole('menuitem', { name: '新建话术', exact: true }));
+    await clickMain(page.getByRole('menuitem', { name: '从云文件新建话术', exact: true })); const picker = await pickerWindow(); await picker.getByRole('checkbox', { name: `选择 ${asset.name}`, exact: true }).check(); await picker.getByRole('button', { name: '下一步' }).click();
     editor = await until(() => browser.contexts()[0].pages().find(p => p.url().includes('#editor?'))); await editor.getByRole('button', { name: `删除附件 ${asset.name}`, exact: true }).waitFor();
     assert.equal(new URLSearchParams(new URL(editor.url()).hash.split('?')[1]).get('teamId'), teamId);
     await editor.getByLabel('话术标题（可不填）').fill('共享右键文件'); await editor.getByRole('button', { name: '确定', exact: true }).click(); await until(() => sessionClosed(editor));
     const snapshot = await until(async () => { const snapshot = await api('GET', `teams/${teamId}/snapshot`); return snapshot.phrases.some(p => p.title === '共享右键文件') && snapshot; });
     assert.equal(snapshot.phrases.find(p => p.title === '共享右键文件').segments[0].blocks.find(b => b.kind === 'file').assetId, asset.assetId);
-    await page.getByRole('button', { name: '个人话术', exact: true }).click();
+    await clickMain(page.getByRole('button', { name: '个人话术', exact: true }));
   });
   await check('共享话术ZIP包含实际公司附件，普通导入成为目标私人附件', async () => {
     const teamId = teams[0], view = await invoke('get_team_view', { teamId }), target = { source: 'team', teamId, version: view.team.version, lifecycleVersion: 1, sessionEpoch: epoch }, zip = path.join(evidence, '公司话术.zip');
