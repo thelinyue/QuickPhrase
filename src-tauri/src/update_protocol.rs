@@ -125,7 +125,17 @@ pub const SIGNED_FILES: [(&str, u64); 3] = [
     ("release-manifest.json", 512 * 1024),
 ];
 pub fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    finish_sha256(Sha256::new_with_prefix(bytes))
+}
+
+// 清单、流式下载和安装前复核都使用 SHA256SUMS 的小写、定宽十六进制格式。
+pub(crate) fn finish_sha256(hash: Sha256) -> String {
+    use std::fmt::Write;
+    let mut hex = String::with_capacity(64);
+    for byte in hash.finalize() {
+        write!(&mut hex, "{byte:02x}").expect("写入字符串不会失败");
+    }
+    hex
 }
 pub fn verify_metadata(
     public_key: &str,
@@ -402,7 +412,7 @@ async fn save_download(
     if cancel.is_cancelled() {
         return Err("下载已取消。".into());
     }
-    if format!("{:x}", hash.finalize()) != expected {
+    if finish_sha256(hash) != expected {
         return Err("安装包校验失败，已拒绝安装。请切换线路重新下载。".into());
     }
     Ok(())
@@ -412,7 +422,8 @@ async fn save_download(
 pub(super) mod tests {
     use super::*;
     pub(crate) fn fixture() -> (String, Vec<u8>, Vec<u8>, Vec<u8>) {
-        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .unwrap();
         let manifest = serde_json::to_vec(&Manifest {
             version: "1.2.3".into(),
             rid: "win-x64".into(),

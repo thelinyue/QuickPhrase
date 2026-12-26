@@ -2010,6 +2010,7 @@ mod platform {
                         .focused(false)
                         .visible(false)
                         .general_autofill_enabled(false)
+                        .browser_accelerator_keys(false)
                         .build()
                         .map_err(|e| e.to_string())?;
                         let init = (|| -> Result<()> {
@@ -2188,8 +2189,12 @@ mod platform {
                 MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST)
             } else {
                 let mut point = POINT::default();
-                GetCursorPos(&mut point).map_err(|e| format!("无法确定当前屏幕：{e}"))?;
-                MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST)
+                if GetCursorPos(&mut point).is_ok() {
+                    MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST)
+                } else {
+                    // 切换输入桌面时可能同时失去前台窗口和鼠标读取权限，仍需完成唤醒。
+                    MonitorFromWindow(main, MONITOR_DEFAULTTONEAREST)
+                }
             };
             let mut info = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,

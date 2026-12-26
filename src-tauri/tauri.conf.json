@@ -3,7 +3,7 @@
   "productName": "闪语 (QuickPhrase)", "version": "0.3.3", "identifier": "com.quickphrase.desktop",
   "build": { "beforeDevCommand": "npm run dev", "beforeBuildCommand": "npm run build", "devUrl": "http://localhost:1420", "frontendDist": "../dist" },
   "app": {
-    "windows": [{ "label": "main", "title": "闪语", "width": 304, "height": 718, "minWidth": 300, "minHeight": 400, "decorations": false, "resizable": true, "maximizable": false, "visible": false, "transparent": true, "noRedirectionBitmap": true, "backgroundColor": [0, 0, 0, 0], "focus": false, "skipTaskbar": true, "generalAutofillEnabled": false }],
+    "windows": [{ "label": "main", "title": "闪语", "width": 304, "height": 718, "minWidth": 300, "minHeight": 400, "decorations": false, "resizable": true, "maximizable": false, "visible": false, "transparent": true, "noRedirectionBitmap": true, "backgroundColor": [0, 0, 0, 0], "focus": false, "skipTaskbar": true, "generalAutofillEnabled": false, "browserAcceleratorKeys": false }],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost blob: data:; connect-src ipc: http://ipc.localhost 'self'",
       "assetProtocol": { "enable": true, "scope": ["$APPLOCALDATA/images/**", "$APPLOCALDATA/thumbnails/**", "$APPLOCALDATA/teams/*/*/images/**"] }

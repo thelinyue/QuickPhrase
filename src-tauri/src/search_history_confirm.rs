@@ -82,6 +82,7 @@ pub async fn open_search_history_confirm(
                 .skip_taskbar(true)
                 .visible(false)
                 .general_autofill_enabled(false)
+                .browser_accelerator_keys(false)
                 .build()
                 .map_err(|e| format!("无法打开清空确认：{e}"))?;
         // 先移到来源显示器，再使用窗口实际 DPI 限制尺寸和位置。

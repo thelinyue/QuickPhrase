@@ -13,7 +13,7 @@ it('独立窗口服从工作区，旧请求和旧账号结果不能写入草稿'
   const view = render(<CompanyFilePicker limit={2} onConfirm={onConfirm} close={close} />);
   await waitFor(() => expect(fixture.created).toHaveBeenCalledOnce());
   const options = fixture.created.mock.calls[0][1];
-  expect(options).toMatchObject({ width: 700, height: 450, minWidth: 700, minHeight: 450 });
+  expect(options).toMatchObject({ width: 700, height: 450, minWidth: 700, minHeight: 450, browserAcceleratorKeys: false });
   const requestId = new URLSearchParams(options.url.split('?')[1]).get('requestId');
   const listener = fixture.listeners.get('company-picker-result')!;
   const files = [{ assetId: 'a', name: '资料.pdf' }];

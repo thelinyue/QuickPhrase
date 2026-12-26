@@ -10,7 +10,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let password = env::var("QUICKPHRASE_UPDATE_KEY_PASSWORD")
                 .map_err(|_| "缺少签名密码环境变量。")?;
-            let pair = minisign::KeyPair::generate_encrypted_keypair(Some(password))?;
+            // 沿用已发布客户端支持的签名格式，避免随新版库的默认算法变化。
+            let pair = minisign::KeyPair::generate_encrypted_keypair(
+                minisign::KeyAlgorithm::Ed25519,
+                Some(password),
+            )?;
             fs::write(dir.join("update.key"), pair.sk.to_box(None)?.to_bytes())?;
             fs::write(dir.join("update.pub"), pair.pk.to_box()?.to_bytes())?;
         }

@@ -734,11 +734,7 @@ fn validate_database_copy(
             table.replace('"', "\"\"")
         );
         let mut statement = from.prepare(&sql).map_err(error)?;
-        let columns: Vec<_> = statement
-            .column_names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let columns: Vec<_> = statement.column_names().map(str::to_owned).collect();
         let count = columns.len();
         let rows =
             |statement: &mut rusqlite::Statement<'_>| -> Result<Vec<Vec<rusqlite::types::Value>>> {

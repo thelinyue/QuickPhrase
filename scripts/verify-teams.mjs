@@ -168,11 +168,15 @@ try {
     await page.screenshot({ path: path.join(evidence, 'team-entry.png') });
   });
   await check('入口交换保持当前共享话术及选中话术，窄窗下拉不越界', async () => {
-    const original = await invoke('get_library'); const currentRow = page.locator('.content-row').filter({ hasText: 'QA图文附件' }); await click(currentRow);
+    const original = await invoke('get_library');
+    // 单击会触发投递，只有键盘选中才应在调整入口顺序后保留。
+    await page.getByRole('listbox', { name: '话术列表' }).press('ArrowDown');
+    const selected = page.getByRole('option', { selected: true }).filter({ hasText: 'QA图文附件' });
+    await selected.waitFor();
     const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     await invoke('save_settings', { settings: { ...original.settings, teamsFirst: true }, libraryId: original.libraryId });
     await page.waitForFunction(() => document.querySelector('.main-scope-tabs').firstElementChild.dataset.mainTab === 'shared');
-    assert.equal(await page.locator('.content-row.selected').filter({ hasText: 'QA图文附件' }).count(), 1);
+    assert.equal(await selected.count(), 1);
     assert.ok(await page.getByRole('button', { name: '共享话术', exact: true }).getByText('共享话术：售前小组', { exact: true }).count());
     await page.setViewportSize({ width: 300, height: 400 });
     const geometry = await page.locator('.scope-bar').evaluate(el => ({ width: el.clientWidth, scroll: el.scrollWidth })); assert.ok(geometry.scroll <= geometry.width + 1);

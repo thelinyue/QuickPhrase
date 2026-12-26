@@ -1846,3 +1846,46 @@ Windows x64 隔离桌面使用真实微信输入法组件、标记的测试键�
 - 前端 507 项、Rust 284 项和发布脚本 12 项通过。TypeScript、Vite、Rust 格式、全目标 Clippy 和 Windows Debug／Release 构建通过。
 - 隔离 WebView2 41 项通过。分组展开箭头与拖动手柄分离，拖到一级标签、现有未分组行或临时落点均写入对应一级分类的未分组。选中行使用全宽直角底色。自动配色默认关闭，开启后个人库的新建编辑器读取候选颜色资料。设置备份可恢复自动配色开关。隐藏主窗口的部分截图未生成，相关功能及计算尺寸断言已执行。[界面验收](../.build/category-menus-1798024819345/report.json)
 - 本地未签名 Windows x64 体验包 `0.3.0-rc.5`，15,975,146 字节，SHA256 为 `74504065E9020BF63A38DDF301C671A5FDF2A003FCC6D05F1851CF8922479E98`。已核对安装器与程序版本。覆盖安装及真实企微窗口中的拖放待实机验收。[体验安装包](../artifacts/QuickPhrase-Setup-0.3.0-rc.5-x64.exe)
+
+## 2026-12-26 客户端依赖升级与 Windows 回归
+
+基于 `3e12647` 的 0.3.3 客户端，按两个锁文件实际解析的版本统计。npm 更新 13 个直接依赖，Rust 更新 20 个外部直接依赖。Tauri、Tao 和 WebView2 COM 共用的 Windows 类型绑定沿用 `windows 0.62.2`，窗口效果库与 Tauri 对齐在 `window-vibrancy 0.8.1`。
+
+| 范围 | 升级前 → 升级后 |
+| --- | --- |
+| 前端 | React、React DOM 19.3.0 → 19.3.1，@types/react 19.3.0 → 19.3.4，TypeScript 7.0.2 → 7.1.2 |
+| 构建与测试 | Vite 8.3.4 → 8.4.6，@vitejs/plugin-react 6.1.2 → 6.4.0，Vitest 5.0.3 → 5.1.2，jsdom 30.1.2 → 31.3.0，Playwright 1.64.0 → 1.66.1，@testing-library/user-event 14.6.7 → 14.6.15 |
+| Tauri JS | API 2.12.3 → 2.13.0，CLI 2.12.2 → 2.13.1，plugin-dialog 2.8.2 → 2.9.0 |
+| Tauri Rust | tauri 2.12.3 → 2.13.1，tauri-build 2.7.2 → 2.8.1，tauri-plugin-dialog 2.8.2 → 2.9.0，tauri-plugin-single-instance 2.5.3 → 2.5.5 |
+| 存储及表格 | rusqlite 0.40.2 → 0.44.0，calamine 0.36.1 → 0.41.0，rust_xlsxwriter 0.99.1 → 0.107.0，zip 9.0.1 → 9.10.1 |
+| 网络与同步 | reqwest 0.12.28 → 0.13.5，tokio 1.53.2 → 1.55.0，rmcp 3.5.1 → 3.17.0，serde 1.0.229 → 1.0.230，serde_json 1.0.152 → 1.0.157 |
+| 编码和签名 | base64 0.22.1 → 0.23.1，sha2 0.10.9 → 0.11.3，minisign-verify 0.3.0 → 0.3.2，minisign 0.10.0 → 0.11.0 |
+| 其他直接依赖 | uuid 1.28.0 → 1.30.0，log 0.4.34 → 0.4.35，zeroize 1.9.1 → 1.9.2 |
+| 主要间接依赖 | Tao 0.37.1 → 0.38.0，Wry 0.57.0 → 0.58.2，libsqlite3-sys 0.38.2 → 0.41.0，rustls 0.23.45 → 0.23.49，rustls-webpki 0.103.15 → 0.103.17，url 2.5.8 → 2.5.9，cookie 0.18.2 → 0.18.4 |
+| CI 工具链 | Node.js 24.18.0 → 24.24.0，Rust 1.99.0 → 1.101.0，checkout、setup-node、upload-artifact v4 → v7，download-artifact v4 → v8，setup-python v6 → v7 |
+
+npm 完整审计从 3 项降至 0，`npm outdated` 为空。Cargo Audit 漏洞命中从 25 条降至 0。剩余 3 条停止维护提示涉及 zvariant、zbus_names、zvariant_derive（RUSTSEC-2026-0370 至 0372），由单实例插件的 Linux 依赖 zbus 引入，Windows x64 依赖树中没有这三个包。Excel 和备份共用 zip 9.10.1，Tauri 和客户端共用 reqwest 0.13.5。MCP 仅启用服务端和 Streamable HTTP 所需功能。
+
+### 本机回归
+
+- Windows x64、Rust 1.101.0、Node.js 24.24.0。前端 525 项、客户端 Rust 282 项、协议 6 项、发布脚本 12 项通过。TypeScript、Vite、rustfmt、全目标 Clippy、Debug 及 Release 构建通过。远端 CI 待运行。
+- 本机保留的 0.3.0、0.3.1、0.3.2、0.3.3 四个正式版的更新清单、签名和安装包校验通过。直连 GitHub 的更新检查成功，更新窗口居中、复用和关闭正常。生成签名显式指定 Ed25519，摘要统一为 64 位小写十六进制。
+- 隔离桌面没有前台窗口且读取鼠标位置返回 0x80070005 时，原版和初次升级版本都无法完成主窗定位。改为回退到主窗所在显示器后，Win32 实测隐藏、直接唤醒、重复启动均复用同一窗口句柄。保留原生快捷键匹配与 Alt 菜单保护，WebView2 的浏览器快捷键设置负责防止窗口刷新。七套主题的编辑器、设置和常用短语窗口复用通过，CDP 发送 F5 和 Ctrl+R 后草稿仍在。[唤醒](../.build/deps-recheck-deps-single.log) · [主题](../.build/deps-recheck-deps-themes.log)
+- 分类、设置及 Windows 磨砂效果 46 项，文件库、图文编辑与回收站 33 项，主窗搜索 4 项，数据目录 5 项。使用独立库进行跨盘迁移和重启，核对迁移结果自动显示在数据管理页、图片路径、库身份与外部文件。隐藏主窗部分截图未生成，相应 DOM 和布局断言已执行。[分类](../.build/category-menus-1798247992724/report.json) · [文件库](../.build/library-ui-1798248099299/report.json) · [搜索](../.build/search-history-1798248170111/report.json) · [目录](../.build/data-directory-1798247975900/report.json)
+- 使用隔离 Hub 检查个人同步 10 项、共享话术 20 项、云文件 31 项、云命令 11 项、备份与 Excel 等传输 15 项、自动缓存 3 项。覆盖 MCP 发现、授权和撤权，HTTP/SSE 同步、冲突、离线恢复、切号与下载取消。首发缺失素材等待及中断由 Rust 测试覆盖。[个人同步](../.build/private-1798248185848/report.json) · [共享话术](../.build/teams-1798248213539/report.json) · [云文件](../.build/company-1798248307244/report.json) · [云命令](../.build/cloud-commands-1798248267125/report.json) · [传输](../.build/transfer-1798248287494/report.json) · [自动缓存](../.build/cache-1798248161444/report.json)
+
+### 窗口开关与资源占用
+
+在同一台 Windows x64 机器上，使用独立数据和 Debug 客户端，确认两版主窗口均可见。每个窗口连续打开 12 次，记录点击到界面就绪且窗口可见的耗时。手动触发已有的空闲窗口释放逻辑，分别测量 QuickPhrase 及其 WebView2 子进程的私有工作集总和、主进程句柄和 WebView 数量。
+
+| 窗口 | 首次打开，毫秒 | 后 11 次中位数，毫秒 | 后 11 次最大值，毫秒 |
+| --- | ---: | ---: | ---: |
+| 话术编辑器 | 177 → 174 | 44 → 30 | 46 → 45 |
+| 设置 | 175 → 168 | 43 → 45 | 46 → 45 |
+| 常用短语编辑器 | 155 → 152 | 29 → 28 | 44 → 31 |
+| 闪云中心 | 216 → 190 | 104 → 104 | 121 → 105 |
+
+- 三个本地窗口释放后均从 5 个 WebView 回到 4 个，私有工作集总和为 178.49 → 174.50 MiB。旧版句柄从 437 到 438，新版从 424 到 425。再通过事件挂载和卸载预览正文 12 次，两版 WebView 数和句柄数都保持稳定。[原版](../.build/deps-perf-deps-stable-visible-before.log) · [升级后](../.build/deps-perf-deps-stable-visible-after.log)
+- 闪云中心独立测试，两版释放后均回到 4 个 WebView，私有工作集总和为 177.02 → 176.70 MiB，私有提交量为 305.86 → 375.60 MiB。旧版句柄从 463 回到 463，新版从 453 到 454。其他轮次受机器负载和主窗可见状态影响，闪云复用中位数曾达 171 毫秒。单轮样本不足以判断长期内存趋势或整体提速。[原版](../.build/deps-perf-deps-repeat-visible-before.log) · [升级后](../.build/deps-perf-deps-repeat-visible-after.log)
+
+后台桌面无法读取真实鼠标位置，预览使用窗口事件验证。左右吸附、拖动和贴边几何、输入法组合状态、快捷键候选由逻辑或界面测试覆盖。实体键鼠、系统中文输入法、全局热键、真实悬停与贴边交互、跨屏 DPI、首次投递到真实聊天软件、企业代理证书及安装升级仍待实机验收。

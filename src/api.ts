@@ -4,6 +4,12 @@ import { getCurrentWindow, currentMonitor } from '@tauri-apps/api/window';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { useEffect, useRef, useState } from 'react';
 import type { Library, Settings, TeamStatus, TeamView } from './types';
+
+// Tauri 2.13 已将该选项透传给 WebView2，JS 2.13.0 的类型声明尚未包含它。
+declare module '@tauri-apps/api/webview' {
+  interface WebviewOptions { browserAcceleratorKeys?: boolean }
+}
+
 let activeLibraryId = '';
 const privateWrites = new Set(['save_phrase', 'save_category', 'save_common_phrase', 'reorder_common_phrases', 'delete_category', 'move_copy_category', 'reorder_categories', 'reorder_phrases', 'move_phrases', 'delete_item', 'delete_local_content', 'restore_recycled', 'remove_recycled', 'empty_recycle', 'move_copy_phrase', 'sort_item', 'save_settings', 'patch_settings', 'import_images', 'import_pasted_images']);
 
@@ -129,6 +135,8 @@ async function showWindow(route: WindowRoute, query: URLSearchParams) {
     decorations: false, resizable: route !== 'common-editor' && !deleting, center: true,
     // 在 WebView2 层关闭所有动态窗口的“保存的信息”建议，autocomplete="off" 不能可靠禁止它。
     generalAutofillEnabled: false,
+    // 避免 F5、Ctrl+R 等浏览器操作刷新窗口并丢失未保存的草稿。
+    browserAcceleratorKeys: false,
     ...(route === 'file-editor' ? { width: Math.min(900, available.width), height: Math.min(600, available.height), minWidth: Math.min(760, available.width), minHeight: Math.min(480, available.height) } : {}),
     ...(route === 'company-files' ? { title: '闪云中心 · 闪语', width: 1000, height: 650, minWidth: 760, minHeight: 480 } : {}),
     ...(route === 'usage-guide' ? { title: '使用指引 · 闪语', width: 760, height: 620, minWidth: 620, minHeight: 440 } : {}),

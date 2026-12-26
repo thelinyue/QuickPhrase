@@ -36,7 +36,7 @@ export function CompanyFilePicker({ limit, onConfirm, close, confirmLabel = '添
       if (disposed) return;
       const available = monitor ? { width: monitor.workArea.size.width / monitor.scaleFactor, height: monitor.workArea.size.height / monitor.scaleFactor } : { width: 900, height: 600 };
       const query = new URLSearchParams({ requestId, parent, epoch: String(epoch), limit: String(limit), confirmLabel });
-      child = new WebviewWindow(`company-picker-${requestId}`, { url: `index.html#company-picker?${query}&present=1`, visible: false, focus: false, transparent: true, noRedirectionBitmap: true, backgroundColor: [0, 0, 0, 0], parent, title: '选择云文件 · 闪语', width: Math.min(900, available.width), height: Math.min(600, available.height), minWidth: Math.min(760, available.width), minHeight: Math.min(480, available.height), decorations: false, resizable: true, center: true, generalAutofillEnabled: false });
+      child = new WebviewWindow(`company-picker-${requestId}`, { url: `index.html#company-picker?${query}&present=1`, visible: false, focus: false, transparent: true, noRedirectionBitmap: true, backgroundColor: [0, 0, 0, 0], parent, title: '选择云文件 · 闪语', width: Math.min(900, available.width), height: Math.min(600, available.height), minWidth: Math.min(760, available.width), minHeight: Math.min(480, available.height), decorations: false, resizable: true, center: true, generalAutofillEnabled: false, browserAcceleratorKeys: false });
       await child.once('tauri://destroyed', () => { if (!disposed) handlers.current.close(); });
       await child.once('tauri://error', e => { if (!disposed) setError(`窗口无法打开：${String(e.payload)}`); });
     })().catch(e => { if (!disposed) setError(String(e)); });

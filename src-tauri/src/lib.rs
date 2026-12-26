@@ -2262,6 +2262,7 @@ pub fn run() {
             .always_on_top(true)
             .visible(false)
             .general_autofill_enabled(false)
+            .browser_accelerator_keys(false)
             .build()?;
             let search =
                 quick_search::prepare_window(app.handle()).map_err(std::io::Error::other)?;
@@ -2350,7 +2351,7 @@ pub fn run() {
             });
             log::info!("闪语已启动，用户数据目录：{}", dir.display());
             if show_directory_result {
-                let mut url = String::from("index.html#settings?tab=%E5%85%B3%E4%BA%8E");
+                let mut url = String::from("index.html#settings?tab=数据管理");
                 if !cfg!(debug_assertions) || std::env::var_os("SHANYU_TEST_DATA_DIR").is_none() {
                     url.push_str("&present=1");
                 }
@@ -2370,6 +2371,7 @@ pub fn run() {
                 .decorations(false)
                 .center()
                 .general_autofill_enabled(false)
+                .browser_accelerator_keys(false)
                 .build()?;
             }
             Ok(())

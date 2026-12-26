@@ -688,6 +688,7 @@ pub async fn open_update_window(app: tauri::AppHandle, source: tauri::Window) ->
     .maximizable(false)
     .visible(false)
     .general_autofill_enabled(false)
+    .browser_accelerator_keys(false)
     .build()
     .map_err(db_error)?;
     let _ = frame.await;
@@ -743,7 +744,7 @@ fn verified_installer(path: &std::path::Path, expected: &str) -> Result<fs::File
         }
         hash.update(&buffer[..n]);
     }
-    if format!("{:x}", hash.finalize()) != expected {
+    if protocol::finish_sha256(hash) != expected {
         return Err("安装包已变化，已拒绝执行，请重新下载。".into());
     }
     Ok(file)

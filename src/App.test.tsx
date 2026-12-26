@@ -104,8 +104,8 @@ it('跨分组选中多条后拖到一级分类只提交一次；Esc 取消拖放
   const root = screen.getByRole('button', { name: '其他' });
   const descriptor = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
   Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => root });
-  const pointer = (target: Element | Document, type: string, x = 0, options: MouseEventInit = {}) =>
-    fireEvent(target, new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, ...options }));
+  const pointer = (target: Element | Document, type: string, x = 0, options: PointerEventInit = {}) =>
+    fireEvent(target, new PointerEvent(type, { pointerId: 1, pointerType: 'mouse', bubbles: true, cancelable: true, clientX: x, ...options }));
   try {
     pointer(grip('B'), 'pointerdown', 0, { ctrlKey: true });
     pointer(document, 'pointerup');

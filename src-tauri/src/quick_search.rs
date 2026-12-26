@@ -432,6 +432,7 @@ pub fn prepare_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow> {
     .always_on_top(true)
     .visible(false)
     .general_autofill_enabled(false)
+    .browser_accelerator_keys(false)
     .build()
     .map_err(|e| format!("无法创建搜索窗口：{e}"))
 }

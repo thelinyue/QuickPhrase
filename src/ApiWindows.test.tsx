@@ -18,7 +18,7 @@ it('普通窗口先隐藏创建，由页面在主题就绪后显示', async () =
   windows.getByLabel.mockResolvedValueOnce(null);
   await openWindow('usage-guide');
   expect(windows.created).toHaveBeenCalledWith('usage-guide', expect.objectContaining({
-    visible: false, focus: false, transparent: true, noRedirectionBitmap: true,
+    visible: false, focus: false, transparent: true, noRedirectionBitmap: true, browserAcceleratorKeys: false,
     url: expect.stringContaining('&present=1'),
   }));
 });

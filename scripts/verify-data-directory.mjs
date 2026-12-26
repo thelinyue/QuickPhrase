@@ -68,11 +68,12 @@ async function createWindow(label, route) {
   } });
   return until(() => context.pages().find(view => !view.isClosed() && view.url().includes(`#${route}`)));
 }
-async function directorySettings() {
-  let view = context.pages().find(view => !view.isClosed() && view.url().includes('#settings'));
-  if (!view) view = await createWindow('settings', 'settings?tab=%E5%85%B3%E4%BA%8E');
+async function directorySettings(afterMigration = false) {
+  const findSettings = () => context.pages().find(view => !view.isClosed() && view.url().includes('#settings'));
+  // 迁移后应由客户端主动展示结果，测试创建窗口会掩盖启动路由错误。
+  const view = afterMigration ? await until(findSettings) : findSettings() ?? await createWindow('settings', 'settings?tab=' + encodeURIComponent('数据管理'));
   await view.locator('.settings-sidebar').waitFor();
-  await view.getByRole('button', { name: '关于', exact: true }).click();
+  assert.equal(await view.locator('.settings-sidebar button.active').innerText(), '数据管理');
   await until(async () => view.getByRole('button', { name: '更换目录', exact: true }).isEnabled());
   return view;
 }
@@ -96,7 +97,7 @@ async function choose(view, selected) {
 let identity, phraseId, categoryId, imagePath, external;
 try {
   launch(); await connect(source);
-  await check('关于页显示根目录，选择及确认取消不修改定位', async () => {
+  await check('数据管理页显示根目录，选择及确认取消不修改定位', async () => {
     const view = await directorySettings();
     assert.ok(samePath(await view.locator('.setting-block > .data-path').innerText(), source));
     await choose(view, null);
@@ -132,7 +133,7 @@ try {
     await invoke('add_files', { categoryId: fileCategory, paths: [external] });
     await fs.writeFile(path.join(source, '用户保留.txt'), 'unknown-file');
   });
-  await check('界面确认触发跨卷完整迁移、真实自动重启及关于页结果', async () => {
+  await check('界面确认触发跨卷完整迁移、真实自动重启及数据管理页结果', async () => {
     const view = await directorySettings(); await choose(view, crossVolume);
     await view.getByRole('dialog').waitFor();
     await view.screenshot({ path: path.join(evidence, 'confirmation.png') });
@@ -140,8 +141,8 @@ try {
       if (!/closed|disconnected|destroyed/i.test(String(error))) throw error;
     });
     await connect(crossVolume);
-    const about = await directorySettings();
-    await about.getByText('目录已更换，原数据已清理。', { exact: true }).waitFor();
+    const settings = await directorySettings(true);
+    await settings.getByText('目录已更换，原数据已清理。', { exact: true }).waitFor();
     const library = await invoke('get_library'); assert.equal(library.libraryId, identity);
     const blocks = library.phrases.find(phrase => phrase.id === phraseId).segments[0].blocks;
     assert.equal(blocks[0].text, imagePath);
@@ -154,7 +155,7 @@ try {
     assert.equal(await fs.readFile(path.join(source, '用户保留.txt'), 'utf8'), 'unknown-file');
     await assert.rejects(fs.access(path.join(source, 'shanyu.sqlite3')));
     await fs.access(path.join(source, 'data-directory.json'));
-    await about.screenshot({ path: path.join(evidence, 'about.png') });
+    await settings.screenshot({ path: path.join(evidence, 'data-directory.png') });
   });
   await check('再次更换目录继续保留身份与新写入内容，默认定位文件持续生效', async () => {
     await invoke('save_common_phrase', { libraryId: identity, phrase: { id: '', text: '迁移后保存', position: 0 } });

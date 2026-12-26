@@ -424,7 +424,7 @@ async function mainChecks() {
           assert.deepEqual(await page.locator('.category-tabs button.active').evaluate(el => {
             const style = getComputedStyle(el);
             return [style.backgroundColor, style.color, style.boxShadow];
-          }), ['rgb(68, 81, 96)', 'rgb(255, 255, 255)', 'none']);
+          }), [topTab.background, 'rgb(255, 255, 255)', 'none']);
           const layout = await row.evaluate(el => {
             const box = selector => document.querySelector(selector).getBoundingClientRect();
             const title = el.querySelector('.row-title'), key = el.querySelector('.row-shortcut').getBoundingClientRect();

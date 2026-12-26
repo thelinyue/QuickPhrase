@@ -285,9 +285,7 @@ pub(super) async fn download(
     if cancel.is_cancelled() {
         return Err("下载已取消。".to_string().into());
     }
-    if total.is_some_and(|total| total != count)
-        || format!("{:x}", digest.finalize()) != release.hash
-    {
+    if total.is_some_and(|total| total != count) || finish_sha256(digest) != release.hash {
         return Err("安装包长度或签名摘要不符，已停止安装。".to_string().into());
     }
     Ok(())

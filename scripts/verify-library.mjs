@@ -12,7 +12,11 @@ const repo = process.cwd(), evidence = path.join(repo, '.build', 'library-ui-' +
 await fs.mkdir(evidence, { recursive: true });
 const server = net.createServer(); await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port; await new Promise(resolve => server.close(resolve));
-const app = spawn(path.join(repo, 'src-tauri/target/debug/QuickPhrase.exe'), ['--autostart'], { cwd: repo, windowsHide: true, stdio: 'ignore', env: { ...process.env, SHANYU_TEST_DATA_DIR: path.join(evidence, 'data'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port } });
+// 后台桌面上的主窗常被子窗口遮挡，保持渲染以便等待动画帧和截图。
+const app = spawn(path.join(repo, 'src-tauri/target/debug/QuickPhrase.exe'), ['--autostart'], { cwd: repo, windowsHide: true, stdio: 'ignore', env: {
+  ...process.env, SHANYU_TEST_DATA_DIR: path.join(evidence, 'data'),
+  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--disable-backgrounding-occluded-windows --remote-debugging-port=' + port,
+} });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let browser, context, page; const results = [], views = new Set();
 const check = async (label, fn) => { await fn(); results.push(label); console.log('通过：' + label); };
@@ -63,7 +67,7 @@ const pasteImage = (input, bytes) => input.evaluate((el, bytes) => {
 }, bytes);
 async function deletion(id, isCategory = false) {
   if (isCategory) await right(page.getByRole('button', { name: id, exact: true })); else await right(row(id));
-  await menu(isCategory ? '移入回收站' : '删除'); return view('delete-confirm', '.deletion-window');
+  await menu('移入回收站'); return view('delete-confirm', '.deletion-window');
 }
 async function searchRecycle(target, query) {
   await target.getByRole('textbox', { name: '搜索回收站' }).fill(query);
@@ -205,7 +209,7 @@ try {
     assert.deepEqual(saved.segments[0].blocks.map(b => b.kind), ['text', 'image', 'text']);
     assert.equal(saved.segments[0].blocks[0].text, '前文'); assert.equal(saved.segments[0].blocks[2].text, '后文');
     assert.ok(saved.segments[0].blocks[1].path.startsWith(path.join(evidence, 'data', 'images')));
-    await right(row(saved.id)); await menu('编辑'); editor = await view('editor', '.editor-window');
+    await right(row(saved.id)); await menu('编辑话术'); editor = await view('editor', '.editor-window');
     await editor.waitForFunction(() => document.querySelector('.inline-image img')?.naturalWidth > 0);
     await click(editor.getByRole('button', { name: '添加分段', exact: true })); input = editor.getByRole('textbox', { name: '第2段文字', exact: true });
     await input.fill('第二段内容'); await input.evaluate(el => { el.focus(); const range = document.createRange(); range.setStart(el.firstChild, 2); range.collapse(true); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); });
@@ -215,12 +219,12 @@ try {
     assert.equal(saved.segments.length, 2); assert.deepEqual(saved.segments[1].blocks.map(b => b.kind), ['text', 'image', 'text']);
     assert.equal(saved.segments[1].blocks[0].text, '第二'); assert.equal(saved.segments[1].blocks[2].text, '段内容');
     for (const segment of saved.segments) for (const block of segment.blocks) if (block.kind === 'image') assert.ok((await fs.stat(block.path)).size > 0);
-    await right(row(saved.id)); await menu('编辑'); editor = await view('editor', '.editor-window');
+    await right(row(saved.id)); await menu('编辑话术'); editor = await view('editor', '.editor-window');
     await editor.waitForFunction(() => [...document.querySelectorAll('.inline-image img')].length === 2 && [...document.querySelectorAll('.inline-image img')].every(img => img.naturalWidth > 0));
     await finish(editor, '取消'); await invoke('delete_item', { id: saved.id, kind: 'phrase', recycle: false });
   });
   await check('图片插入选区、撤销重做、日期、文件和分段按原顺序保存', async () => {
-    await right(row(imageId)); await menu('编辑'); const editor = await view('editor', '.editor-window');
+    await right(row(imageId)); await menu('编辑话术'); const editor = await view('editor', '.editor-window');
     const input = editor.getByRole('textbox', { name: '第1段文字', exact: true }); await input.fill('前文选区后文');
     await input.evaluate(el => { el.focus(); const range = document.createRange(); range.setStart(el.firstChild, 2); range.setEnd(el.firstChild, 4); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true })); });
     await editor.evaluate(paths => window.__libraryQA.paths = paths, [sample]); await click(editor.getByRole('button', { name: '图片', exact: true }));
@@ -243,7 +247,7 @@ try {
     await page.locator('[data-row="' + imageId + '"] .row-icon[title="含图片话术"]').waitFor();
     assert.equal(await row(textId).locator('.row-icon').count(), 0);
     await page.screenshot({ path: path.join(evidence, 'phrase-image-icons.png') });
-    await right(row(imageId)); await menu('编辑'); const editor = await view('editor', '.editor-window');
+    await right(row(imageId)); await menu('编辑话术'); const editor = await view('editor', '.editor-window');
     await editor.waitForFunction(() => document.querySelector('.inline-image img')?.naturalWidth > 0);
     await click(editor.getByRole('button', { name: '删除附件 icon.png', exact: true })); await editor.locator('.inline-image').waitFor({ state: 'detached' });
     await click(editor.getByRole('button', { name: '确定', exact: true })); await page.locator('[data-row="' + imageId + '"] .row-icon[title="含文件话术"]').waitFor();
@@ -321,6 +325,7 @@ try {
     await searchRecycle(recycle, '分页10'); if (!(await recycleIds(recycle)).length) await searchRecycle(recycle, '分页9');
     await click(recycle.getByRole('button', { name: '清空当前回收站', exact: true })); assert.ok((await recycle.locator('dialog').textContent()).includes('搜索结果之外')); await form(recycle); assert.equal((await invoke('get_recycle_bin')).length, 0);
   });
+  await invoke('window_action', { action: 'show' });
   await click(page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true })); await invoke('add_files', { categoryId: fileRoot, paths: sourceFiles });
   const targetCategory = await category('目标文件', 'file'); let files = (await invoke('get_library')).files; const fileIds = files.map(f => f.id);
   await check('本地文件和分类菜单完整，显示名修改保留源文件', async () => {
@@ -410,9 +415,13 @@ try {
     await choose(fileIds[0]); await choose(fileIds[1], { ctrlKey: true }); await right(row(fileIds[0])); await menu('移动到其它分类'); await page.locator('dialog select[name="target"]').selectOption(targetCategory); await form(page);
     await page.getByRole('button', { name: '目标文件', exact: true }).waitFor(); const moved = (await invoke('get_library')).files.filter(f => f.categoryId === targetCategory); assert.equal(moved.length, 2);
     await choose(fileIds[0]); await choose(fileIds[1], { ctrlKey: true }); await page.evaluate(() => window.__libraryQA.confirm = false); await right(row(fileIds[0])); await menu('移除关联'); await delay(100); assert.equal((await invoke('get_library')).files.length, 4);
-    await page.evaluate(() => window.__libraryQA.confirm = true); await right(row(fileIds[0])); await menu('移除关联'); await page.waitForFunction(() => document.querySelectorAll('.content-list .file-row').length === 0); assert.equal((await invoke('get_library')).files.length, 2);
+    await page.evaluate(() => window.__libraryQA.confirm = true); await right(row(fileIds[0])); await menu('移除关联');
+    // 后台 WebView 可能暂停动画帧，直接等待文件行从 DOM 移除。
+    await page.locator('.content-list .file-row').first().waitFor({ state: 'detached' });
+    assert.equal((await invoke('get_library')).files.length, 2);
     for (const file of sourceFiles.slice(0, 3)) assert.ok(await fs.stat(file)); assert.equal((await invoke('get_recycle_bin')).length, 0);
   });
+  await invoke('window_action', { action: 'show' });
   await check('文件菜单在小窗口内滚动，所有界面保留直角', async () => {
     await click(page.locator('.category-tabs').getByRole('button', { name: fileCategoryName, exact: true })); await page.setViewportSize({ width: 300, height: 400 }); await right(row(fileIds[2]));
     const bounds = await page.locator('.context-menu').evaluate(el => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, right: b.right, bottom: b.bottom, height: b.height, scroll: el.scrollHeight, overflow: getComputedStyle(el).overflowY }; });
@@ -440,13 +449,15 @@ try {
     for (let i = 0; i < retainedSources.length; i++) assert.deepEqual(await fs.readFile(retainedSources[i]), sourceContents[i]);
   };
   await check('缓存页按参考图分区，展示本地删除与缓存清理入口', async () => {
-    assert.deepEqual(await cacheView.locator('.cache-settings h2').allTextContents(), ['本地缓存', '删除内容']);
-    assert.deepEqual(await cacheView.locator('.cache-settings .setting-buttons button').allTextContents(), ['清理缩略图', '清理临时文件', '打开缓存文件夹', '删除个人话术', '删除常用短语']);
+    assert.deepEqual(await cacheView.locator('.cache-settings h2').allTextContents(), ['本地数据目录', '本地缓存', '删除内容']);
+    const actions = cacheView.locator('.cache-settings .setting-buttons button');
+    assert.deepEqual(await actions.allTextContents(), ['打开数据文件夹', '更换目录', '清理缩略图', '清理临时文件', '打开缓存文件夹', '删除个人话术', '删除常用短语']);
     assert.equal(await cacheView.getByText(/云端|公司话术|共享话术|表情/).count(), 0);
     await click(cacheView.getByRole('button', { name: '打开缓存文件夹', exact: true }));
     assert.deepEqual((await requests(cacheView)).filter(c => c.cmd === 'open_directory').at(-1).args, { kind: 'cache' });
-    const buttons = await cacheView.locator('.setting-buttons button').evaluateAll(els => els.map(el => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; }));
-    assert.equal(buttons[0].y, buttons[1].y); assert.equal(buttons[3].y, buttons[4].y); for (const button of buttons) assert.equal(button.height, 32);
+    const buttons = await actions.evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
+    for (const index of [0, 2, 5]) assert.equal(buttons[index].y, buttons[index + 1].y);
+    for (const button of buttons) assert.equal(button.height, 32);
     assert.equal(await cacheView.locator('.cache-settings').count(), 1);
     await cacheView.screenshot({ path: path.join(evidence, 'cache-management-aligned.png') });
   });

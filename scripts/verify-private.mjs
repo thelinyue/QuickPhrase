@@ -121,7 +121,12 @@ try {
     const groups = await until(() => invoke('get_team_status'), s => s.teamSyncTimes?.[groupA] > 0 && s.teamSyncTimes?.[groupB] > 0);
     assert.equal(Object.keys(groups.teamSyncTimes).length, 2);
     const settings = await accountSettings(); await settings.getByText('可管理：2', { exact: true }).waitFor();
-    assert.equal(await settings.getByText('时间验收一', { exact: true }).count(), 0);
+    // 账号页只在默认库选择器中列出组名，逐库同步时间仍由管理窗口展示。
+    const defaults = settings.getByRole('combobox', { name: '默认共享话术' });
+    for (const name of ['时间验收一', '时间验收二']) {
+      assert.equal(await defaults.getByRole('option', { name, exact: true }).count(), 1);
+      assert.equal(await settings.getByText(name, { exact: true }).count(), 1);
+    }
     await settings.screenshot({ path: path.join(evidence, 'sync-times.png') });
     await settings.getByRole('button', { name: '管理话术', exact: true }).click();
     const management = await until(() => context.pages().find(p => !p.isClosed() && p.url().includes('#team-management')));

@@ -28,7 +28,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.dry_run && github.sha || format('refs/tags/v{0}', inputs.version) }}
           fetch-depth: 0
@@ -58,21 +58,21 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout immutable release tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate.outputs.revision }}
           fetch-depth: 0
 
-      - name: Setup Node 24.18.0
-        uses: actions/setup-node@v4
+      - name: Setup Node 24.24.0
+        uses: actions/setup-node@v7
         with:
-          node-version: 24.18.0
+          node-version: 24.24.0
           cache: npm
 
-      - name: Setup Rust 1.99.0
+      - name: Setup Rust 1.101.0
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.99.0
+          toolchain: 1.101.0
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
@@ -103,7 +103,7 @@ jobs:
         run: cargo build --locked --manifest-path src-tauri/Cargo.toml --example update-sign
 
       - id: bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-build-${{ needs.validate.outputs.revision }}-${{ github.run_attempt }}
           retention-days: 1
@@ -121,23 +121,24 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate.outputs.revision }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 24.18.0
+          node-version: 24.24.0
+          package-manager-cache: false
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.99.0
+          toolchain: 1.101.0
       - name: Require immutable build artifact ID
         env:
           BUNDLE_ID: ${{ needs.build-release.outputs.bundle }}
         run: |
           if ($env:BUNDLE_ID -notmatch '^[0-9]+$') { throw '缺少本次构建产物编号。' }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ needs.build-release.outputs.bundle }}
           merge-multiple: true
@@ -160,7 +161,7 @@ jobs:
 
       - name: Upload release bundle
         if: ${{ !inputs.dry_run }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: QuickPhrase-${{ inputs.version }}-unsigned
           if-no-files-found: error
