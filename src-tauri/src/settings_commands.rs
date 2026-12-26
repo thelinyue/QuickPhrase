@@ -172,7 +172,7 @@ pub fn patch_settings(
         if next.sequence_bindings != old.sequence_bindings {
             reserved.sequence_hotkeys = true;
         }
-        crate::shortcut_conflict(&reserved, &store.library()?.phrases)?;
+        crate::shortcut_conflict(&reserved, &store.shortcut_phrases()?)?;
         crate::shortcut_conflict(
             &reserved,
             &state

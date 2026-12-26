@@ -67,6 +67,7 @@ struct AppState {
     native: Arc<NativeState>,
     teams: Arc<team::TeamClient>,
     sequence_generation: Mutex<u64>,
+    search_requests: [Arc<std::sync::atomic::AtomicU64>; 2],
 }
 fn changed(app: &tauri::AppHandle, state: &AppState) -> Result<()> {
     refreshed(app, state)?;
@@ -75,6 +76,12 @@ fn changed(app: &tauri::AppHandle, state: &AppState) -> Result<()> {
 }
 /// 远端落盘只刷新视图与绑定；再次唤醒同步会让空队列不断拉取快照。
 fn refreshed(app: &tauri::AppHandle, state: &AppState) -> Result<()> {
+    refresh_bindings(app, state)?;
+    material_cache::wake(app);
+    app.emit("library-changed", ())
+        .map_err(|e| format!("界面刷新通知失败：{e}"))
+}
+fn refresh_bindings(app: &tauri::AppHandle, state: &AppState) -> Result<()> {
     let mut library = {
         let store = state.store.lock().unwrap();
         let device = state.device_store.lock().unwrap();
@@ -125,10 +132,23 @@ fn refreshed(app: &tauri::AppHandle, state: &AppState) -> Result<()> {
     }
     state
         .native
-        .update_bindings(&library, Some(members.session_epoch))?;
-    material_cache::wake(app);
-    app.emit("library-changed", ())
-        .map_err(|e| format!("界面刷新通知失败：{e}"))
+        .update_bindings(&library, Some(members.session_epoch))
+}
+
+// 广播只携带变化范围。主窗从当前库重读对应行，窗口重载、切库或通知重叠时回退全量刷新。
+fn notify_edit(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    library_id: Option<String>,
+    route: &str,
+    id: &str,
+) -> Result<()> {
+    state.private_sync.wake();
+    app.emit(
+        "library-changed",
+        serde_json::json!({"libraryId": library_id,"route":route,"id":id}),
+    )
+    .map_err(|e| format!("界面刷新通知失败：{e}"))
 }
 fn shortcut_conflict(settings: &Settings, phrases: &[Phrase]) -> Result<()> {
     for p in phrases.iter().filter(|p| !p.shortcut.is_empty()) {
@@ -144,9 +164,11 @@ async fn get_library(
     state: State<'_, AppState>,
     cached: Option<bool>,
     summary: Option<bool>,
+    compact: Option<bool>,
 ) -> Result<private_commands::ClientLibrary> {
     let epoch = state.teams.status().session_epoch;
-    let mut library = private_commands::library(&state)?;
+    let mut library =
+        private_commands::library(&state, compact.unwrap_or(false) && summary.unwrap_or(false))?;
     if summary.unwrap_or(false) {
         for phrase in &mut library.library.phrases {
             phrase.retain_summary();
@@ -556,9 +578,45 @@ fn save_phrase(
     }) {
         return Err("话术已更新，请核对新版；当前草稿已保留。".into());
     }
+    let editing = !phrase.id.is_empty();
+    let library_id = Some(private_local::identity(&store)?);
+    let binding_changed = (!editing && after_id.is_some())
+        || !phrase.shortcut.is_empty()
+        || (editing
+            && store
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM phrases WHERE id=?1 AND shortcut<>'')",
+                    [&phrase.id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(store::db_error)?);
+    let has_materials = phrase
+        .segments
+        .iter()
+        .flat_map(|s| &s.blocks)
+        .any(|b| !matches!(b, Block::Text { .. }));
     let id = store.save_phrase(phrase, after_id.as_deref())?;
     drop(store);
-    changed(&app, &state)?;
+    if binding_changed {
+        refresh_bindings(&app, &state)?;
+    }
+    if has_materials {
+        material_cache::wake(&app);
+    }
+    if editing || after_id.is_none() {
+        let route = if editing {
+            "phrase-row"
+        } else {
+            "phrase-added"
+        };
+        notify_edit(&app, &state, library_id, route, &id)?;
+    } else {
+        // 新增可能向中间插入并改变其他行的顺序和修订。
+        state.private_sync.wake();
+        app.emit("library-changed", ())
+            .map_err(|e| format!("界面刷新通知失败：{e}"))?;
+    }
     Ok(id)
 }
 /// 列表只携带摘要。快捷键和背景色更新在同一库和修订下读回完整正文，避免把摘要写入数据库。
@@ -605,7 +663,7 @@ fn save_category(
         private_commands::active_store(&state, library_id.as_deref())?
             .save_category_with_color(category, color_source.as_deref())?
     };
-    changed(&app, &state)?;
+    notify_edit(&app, &state, library_id, "categories", &id)?;
     Ok(id)
 }
 #[tauri::command]
@@ -1091,8 +1149,16 @@ fn delivery_target_status(state: State<AppState>) -> String {
     state.native.delivery_target_status()
 }
 #[tauri::command]
-fn get_target(state: State<AppState>) -> Option<TargetContext> {
-    resolve_delivery_target(&state)
+fn get_target(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    prepare_id: Option<String>,
+) -> Option<TargetContext> {
+    let target = resolve_delivery_target(&state);
+    if let Some(key) = prepare_id.filter(|_| target.is_some()) {
+        material_cache::prepare_click(app, key);
+    }
+    target
 }
 
 #[tauri::command]
@@ -1880,7 +1946,7 @@ fn save_settings(
     if settings.sequence_bindings != old.sequence_bindings {
         reserved.sequence_hotkeys = true;
     }
-    shortcut_conflict(&reserved, &store.library()?.phrases)?;
+    shortcut_conflict(&reserved, &store.shortcut_phrases()?)?;
     shortcut_conflict(
         &reserved,
         &members
@@ -2237,13 +2303,6 @@ pub fn run() {
                 delivery.busy.clone(),
                 delivery.cancelled.clone(),
             ));
-            native
-                .update_bindings(
-                    &private_sync::binding_library(&store, settings.clone())
-                        .map_err(std::io::Error::other)?,
-                    None,
-                )
-                .map_err(std::io::Error::other)?;
             let teams = team::TeamClient::new(&dir).map_err(std::io::Error::other)?;
             data_directory
                 .finish_cleanup()
@@ -2265,6 +2324,7 @@ pub fn run() {
                 native: native.clone(),
                 teams,
                 sequence_generation: Mutex::new(0),
+                search_requests: Default::default(),
             });
             match native.window_size.lock().unwrap().load(window_size_dir) {
                 Ok(Some(size)) => {
@@ -2275,6 +2335,14 @@ pub fn run() {
                 Ok(None) => {}
                 Err(error) => log::warn!("{error}"),
             }
+            // 先恢复本机和离线成员绑定。利用预览、搜索窗口创建的时间准备主窗数据。
+            refresh_bindings(app.handle(), &app.state::<AppState>())
+                .map_err(std::io::Error::other)?;
+            let preload = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = preload.state::<AppState>();
+                let _ = state.store.lock().unwrap().phrase_index();
+            });
             updater::start_background(app.handle().clone());
             mcp::start(app.handle().clone());
             // 无激活浮层可以滚动和关闭，查看正文不会替换当前聊天输入目标。
@@ -2305,10 +2373,8 @@ pub fn run() {
             for window in [&preview, &search] {
                 windows_theme::prepare(window, &settings);
             }
+            material_cache::wake(app.handle());
             native.start(app.handle()).map_err(std::io::Error::other)?;
-            // 成员缓存和本机绑定在 TeamClient 创建时已恢复；必须在后台同步前加入监听表。
-            // 未开启本人同步、离线或服务端内容未变化时，不会有后续内容通知补做这次刷新。
-            refreshed(app.handle(), &app.state::<AppState>()).map_err(std::io::Error::other)?;
             team_commands::start(app.handle());
             private_sync.start(app.handle().clone());
             material_cache::start(app.handle().clone());
@@ -2390,24 +2456,7 @@ pub fn run() {
                 if !cfg!(debug_assertions) || std::env::var_os("SHANYU_TEST_DATA_DIR").is_none() {
                     url.push_str("&present=1");
                 }
-                tauri::WebviewWindowBuilder::new(
-                    app,
-                    "settings",
-                    tauri::WebviewUrl::App(url.into()),
-                )
-                .visible(false)
-                .focused(false)
-                .transparent(true)
-                .no_redirection_bitmap(true)
-                .background_color(tauri::window::Color(0, 0, 0, 0))
-                .title("设置 · 闪语")
-                .inner_size(594.0, 620.0)
-                .min_inner_size(480.0, 480.0)
-                .decorations(false)
-                .center()
-                .general_autofill_enabled(false)
-                .browser_accelerator_keys(false)
-                .build()?;
+                window_sessions::settings_builder(app.handle(), url).build()?;
             }
             Ok(())
         })
@@ -2570,6 +2619,7 @@ pub fn run() {
                 team_commands::team_admin,
                 team_commands::backup_team_server,
                 team_commands::search_scoped_content,
+                team_commands::quick_phrase_rows,
                 member_commands::get_member_view,
                 member_commands::get_member_overview,
                 member_commands::save_member_share,
@@ -2577,6 +2627,7 @@ pub fn run() {
                 member_commands::download_member_materials,
                 get_library,
                 window_sessions::begin_window_session,
+                window_sessions::open_settings_window,
                 window_sessions::window_session,
                 window_sessions::finish_window_session,
                 window_sessions::release_idle_window,

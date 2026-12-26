@@ -72,7 +72,7 @@ export function usePhraseClicks(options: {
     }
   }
 
-  function press(id: string, detail: number) {
+  function press(id: string, detail: number, missingMaterials = false) {
     const last = previous.current;
     if (detail > 1 && last?.id === id) {
       // 系统仍可能把超过应用判定时间的第二下识别为双击。只提升仍在等待的单击，避免补发或重复插入。
@@ -86,7 +86,7 @@ export function usePhraseClicks(options: {
     // 第一次点击时固定目标，等待连击期间切换聊天也不会改用新目标。
     const click: Click = {
       id, timer: 0,
-      target: call<TargetContext | null>('get_target').then(value => ({ value }), error => ({ error })),
+      target: call<TargetContext | null>('get_target', missingMaterials ? { prepareId: id } : undefined).then(value => ({ value }), error => ({ error })),
     };
     queue.current.push(click);
     previous.current = click;

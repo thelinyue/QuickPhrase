@@ -849,7 +849,7 @@ impl TeamClient {
         let Ok(view) = self.member_view() else {
             return vec![];
         };
-        view.phrases.into_iter().filter_map(|p| {
+        view.phrases.into_iter().take_while(|_| !query.obsolete()).filter_map(|p| {
             let filenames = p.phrase.segments.iter().flat_map(|s| &s.blocks).filter_map(|b| match b {
                 local::Block::Image { name, .. } | local::Block::File { name, .. } => Some(name.as_str()), _ => None }).collect::<Vec<_>>().join(" ");
             let text = format!("{} {} {} {}", p.phrase.title, p.phrase.text(), p.phrase.shortcut, filenames).to_lowercase();

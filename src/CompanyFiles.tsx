@@ -9,6 +9,7 @@ import { AccountNotice } from './AccountControls';
 import { useNotices } from './notices';
 import { useCloseGuard } from './close';
 import { DataSkeleton } from './Loading';
+import { useCatalogRefresh } from './useCatalogRefresh';
 import type { CompanyFile, CompanyFilePermissions, CompanyTransfer, CompanyView, TeamStatus } from './types';
 
 export const fileSize = (size: number) => size < 1024 ? `${size} B` : size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`;
@@ -42,12 +43,9 @@ function useCompanyCatalog(status: TeamStatus, recycled: boolean, query: string,
     catch (e) { if (valid()) { loadedFilter.current = filter; setView(null); setError(String(e)); } }
     finally { if (valid()) setPending(''); }
   }, [filter, epoch, userId, blocked, status.offline, status.companyFiles, status.user?.mustChangePassword, recycled, query, enabled]);
-  useEffect(() => { setView(null); void refresh(); let disposed = false, stop: (() => void) | undefined;
-    void listen<number>('company-files-changed', e => { if (!disposed && e.payload === epoch) void refresh(); }).then(fn => { if (disposed) fn(); else stop = fn; });
-    return () => { disposed = true; ++sequence.current; stop?.(); };
-  }, [refresh, epoch]);
+  useCatalogRefresh('company-files-changed', epoch, query, refresh, () => { ++sequence.current; });
   const matched = loadedFilter.current === filter;
-  return { view: matched ? view : null, loading: pending === filter, offline: connection.epoch === epoch && connection.offline, error: matched ? error : '', refresh };
+  return { view: matched ? view : null, loading: pending === filter || (!matched && enabled && !!query.trim() && !blocked), offline: connection.epoch === epoch && connection.offline, error: matched ? error : '', refresh };
 }
 type Page = 'files' | 'recycled' | 'upload' | 'download';
 const date = (seconds: number | null) => seconds == null ? '—' : new Date(seconds * 1000).toLocaleString('zh-CN', { hour12: false });

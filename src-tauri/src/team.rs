@@ -2712,6 +2712,9 @@ impl TeamClient {
         let teams = self.status().teams;
         let mut hits = vec![];
         for t in teams {
+            if query.obsolete() {
+                break;
+            }
             if team.is_some_and(|id| id != t.team_id) {
                 continue;
             }
@@ -2719,6 +2722,9 @@ impl TeamClient {
                 continue;
             };
             for p in view.phrases {
+                if query.obsolete() {
+                    return vec![];
+                }
                 let content = format!(
                     "{} {} {} {}",
                     p.phrase.title,

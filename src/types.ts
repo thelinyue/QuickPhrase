@@ -1,3 +1,12 @@
+// 与 Rust CompactPhrase 对应，仅用于列表展示。预览、编辑和投递仍按修订读取原文。
+export type CompactPhrase = [string, string, string | null, string, string, string, string, number, number, Block[], number, boolean | null];
+export function expandPhrase(row: CompactPhrase, libraryId: string): Phrase {
+  const [id, rootId, groupId, title, color, background, shortcut, position, count, blocks, revision, ready] = row;
+  const segments = Array.from({ length: count }, (_, i) => ({ blocks: i ? [] : blocks }));
+  return { id, rootId, groupId, title, color, background, shortcut, position, segments, ready: ready ?? undefined,
+    contentRef: { source: 'private', libraryId, id, revision } };
+}
+
 export type Block = { kind: 'text'; text: string } | { kind: 'image' | 'file'; path: string; name: string; companyAssetId?: string; companySessionEpoch?: number };
 export interface Segment { blocks: Block[] }
 export type ContentRef = { source: 'team'; teamId: string; id: string; revision: number; lifecycleVersion: number } | { source: 'private'; libraryId: string; id: string; revision: number; teamId?: never; lifecycleVersion?: never } | { source: 'member'; grantId: string; grantVersion: number; subscriptionVersion: number; generation: string; id: string; revision: number; teamId?: never; lifecycleVersion?: never };

@@ -12,6 +12,7 @@ export function CommandSplitter({ workspace, active }: { workspace: RefObject<HT
   useEffect(() => {
     const container = workspace.current!, separator = handle.current!, ink = path.current!;
     const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    let widthFrame = 0;
     let width = 0, frame = 0, last = 0, bend = 0, bendVelocity = 0, offset = 0, offsetVelocity = 0;
     let drag: { id: number; start: number; origin: number; x: number; time: number; speed: number; excess: number } | null = null;
     const enabled = () => active && !document.hidden && window.innerWidth >= 900;
@@ -28,6 +29,7 @@ export function CommandSplitter({ workspace, active }: { workspace: RefObject<HT
     }
     function choose(value: number) { ratio.current = legal(value) / width; updateWidth(); }
     function stopMotion() {
+      if (widthFrame) { cancelAnimationFrame(widthFrame); widthFrame = 0; updateWidth(); }
       cancelAnimationFrame(frame); frame = 0; bend = bendVelocity = offset = offsetVelocity = 0; draw();
     }
     function animate(now: number) {
@@ -52,7 +54,10 @@ export function CommandSplitter({ workspace, active }: { workspace: RefObject<HT
     function finish(cancel = false) {
       if (!drag) return;
       const previous = drag; drag = null;
-      if (cancel) { ratio.current = previous.start; updateWidth(); }
+      if (widthFrame) cancelAnimationFrame(widthFrame);
+      widthFrame = 0;
+      if (cancel) ratio.current = previous.start;
+      updateWidth();
       delete container.dataset.resizing;
       if (separator.hasPointerCapture(previous.id)) separator.releasePointerCapture(previous.id);
       wake();
@@ -75,7 +80,9 @@ export function CommandSplitter({ workspace, active }: { workspace: RefObject<HT
       const now = performance.now(), raw = event.clientX - drag.origin;
       drag.speed = clamp((event.clientX - drag.x) / Math.max((now - drag.time) / 1000, .008), -2200, 2200);
       drag.x = event.clientX; drag.time = now; drag.excess = raw - legal(raw);
-      choose(raw); wake();
+      ratio.current = legal(raw) / width;
+      if (!widthFrame) widthFrame = requestAnimationFrame(() => { widthFrame = 0; updateWidth(); });
+      wake();
     }
     function up(event: PointerEvent) { if (event.pointerId === drag?.id) finish(event.type === 'pointercancel'); }
     const end = () => finish();

@@ -98,9 +98,14 @@
 :root[data-theme="windows"] .settings-options label:hover:has(input[type="radio"]:enabled:not(:checked)) { background: var(--theme-hover); }
 :root[data-theme="windows"] .settings-options label:has(input[type="radio"]:checked) {
   background: var(--windows-segment); font-weight: 500;
-  box-shadow: inset 0 0 0 1px var(--segment-line, var(--theme-line)), 0 1px 2px #00000012;
+  box-shadow: 0 1px 2px #00000012;
 }
-:root[data-theme="windows"] .settings-options label:has(input[type="radio"]:focus-visible) { box-shadow: inset 0 0 0 1px var(--theme-accent); }
+/* WebView2 首次绘制圆角内阴影开销较大。内边线独立绘制，保留原有尺寸和整块点击区域。 */
+:root[data-theme="windows"] .settings-options label:has(input[type="radio"]:is(:checked, :focus-visible))::before {
+  content: ''; position: absolute; inset: 0; border: 1px solid var(--segment-line, var(--theme-line));
+  border-radius: inherit; pointer-events: none;
+}
+:root[data-theme="windows"] .settings-options label:has(input[type="radio"]:focus-visible) { box-shadow: none; --segment-line: var(--theme-accent); }
 :root[data-theme="windows"] .general-settings .account-switch i {
   width: 40px; height: 20px; border: 1px solid var(--theme-muted); background: transparent;
 }
@@ -251,7 +256,10 @@
   background: color-mix(in srgb, var(--theme-text) 3%, transparent);
 }
 /* 分段组和普通按钮共享原生磨砂，只混合底色，字形及用户色样保持清晰。 */
-:root[data-theme="windows"][data-native-acrylic] :is(.settings-options:has(> label > input[type="radio"]), .interval-presets, .cloud-segments) {
+:root[data-theme="windows"][data-native-acrylic] :is(.settings-options:has(> label > input[type="radio"]), .interval-presets) {
+  background: var(--segment-track); border: 1px solid var(--theme-line); padding: 2px;
+}
+:root[data-theme="windows"][data-native-acrylic] .cloud-segments {
   background: var(--segment-track);
   box-shadow: inset 0 0 0 1px var(--theme-line);
 }

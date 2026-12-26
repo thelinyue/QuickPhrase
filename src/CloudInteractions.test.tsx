@@ -57,9 +57,11 @@ it('分隔条键盘调宽、边界与恢复默认均保留正文节点和列表�
 it('指针拖动到边界只限制内容宽度，正常松手和丢失捕获后不再跟随', () => {
   const { separator, workspace, pixels } = setup();
   fireEvent.pointerDown(separator, { button: 0, clientX: 340 });
-  fireEvent.pointerMove(separator, { clientX: 460 }); expect(pixels()).toBe(460);
-  fireEvent.pointerMove(separator, { clientX: 2000 }); expect(pixels()).toBe(680);
-  fireEvent.pointerMove(separator, { clientX: -100 }); expect(pixels()).toBe(240);
+  fireEvent.pointerMove(separator, { clientX: 420 });
+  fireEvent.pointerMove(separator, { clientX: 460 }); expect(pixels()).toBe(340);
+  tick(16); expect(pixels()).toBe(460);
+  fireEvent.pointerMove(separator, { clientX: 2000 }); tick(32); expect(pixels()).toBe(680);
+  fireEvent.pointerMove(separator, { clientX: -100 }); tick(48); expect(pixels()).toBe(240);
   fireEvent.pointerUp(separator); expect(workspace.dataset.resizing).toBeUndefined();
   fireEvent.pointerMove(separator, { clientX: 600 }); expect(pixels()).toBe(240);
   fireEvent.pointerDown(separator, { button: 0, clientX: 240 }); fireEvent.pointerMove(separator, { clientX: 500 });

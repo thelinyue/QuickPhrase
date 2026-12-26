@@ -1,6 +1,6 @@
 [package]
 name = "quickphrase"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 description = "闪语 QuickPhrase Windows 本地话术工具"
 
@@ -19,7 +19,8 @@ tauri-build = { version = "2.8.1", features = [] }
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
-tauri = { version = "2.13.1", features = ["tray-icon", "protocol-asset"] }
+# 安装器已有 LZMA2 压缩。前端资源直接嵌入，避免每次新建 WebView 都重新解压脚本和样式。
+tauri = { version = "2.13.1", default-features = false, features = ["wry", "common-controls-v6", "dynamic-acl", "x11", "dbus", "tray-icon", "protocol-asset"] }
 tauri-plugin-dialog = "2.9.0"
 tauri-plugin-single-instance = "2.5.5"
 serde = { version = "1.0.230", features = ["derive"] }

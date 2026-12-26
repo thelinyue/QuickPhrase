@@ -5,7 +5,8 @@ import { revealSelectedRow, WindowedRows } from './WindowedRows';
 /** 两处搜索共用先话术后文件的顺序；选中、编号和投递均使用该顺序，组内保持查询顺序。 */
 export const orderSearchResults = (hits: SearchHit[]) => [...hits.filter(hit => hit.kind === 'phrase'), ...hits.filter(hit => hit.kind === 'file')];
 
-export function SearchResults({ results, selectedIndex, renderRow }: {
+export function SearchResults({ results, selectedIndex, renderRow, onPhraseRange }: {
+  onPhraseRange?: (range: { start: number; end: number }) => void;
   results: SearchHit[]; selectedIndex: number; renderRow: (hit: SearchHit, index: number) => ReactNode;
 }) {
   const firstGroup = useRef<HTMLDivElement>(null);
@@ -18,6 +19,6 @@ export function SearchResults({ results, selectedIndex, renderRow }: {
   const groups = [{ label: '话术', count: phrases, offset: 0 }, { label: '文件', count: results.length - phrases, offset: phrases }];
   return <>{groups.filter(group => group.count).map(group => <div ref={group.offset === 0 ? firstGroup : undefined} className="search-result-group" role="group" aria-label={group.label} key={group.label}>
     <div className="search-group-title" aria-hidden="true">{group.label}</div>
-    <WindowedRows count={group.count} total={results.length} offset={group.offset} renderRow={i => renderRow(results[i], i)} />
+    <WindowedRows onRange={group.offset === 0 ? onPhraseRange : undefined} count={group.count} total={results.length} offset={group.offset} renderRow={i => renderRow(results[i], i)} />
   </div>)}</>;
 }

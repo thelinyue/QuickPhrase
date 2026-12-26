@@ -48,6 +48,8 @@ fn writable_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
 pub struct Store {
     pub conn: Connection,
     pub dir: PathBuf,
+    pub(crate) search_index:
+        std::cell::RefCell<Option<std::sync::Arc<crate::search_match::PhraseIndex>>>,
 }
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
@@ -137,6 +139,7 @@ impl Store {
         let store = Self {
             conn,
             dir: dir.to_path_buf(),
+            search_index: Default::default(),
         };
         crate::private_local::init(&store)?;
         // 不记住吸附状态时，仅在启动读取库时关闭左右吸附，当前会话仍可手动开启。
@@ -495,14 +498,54 @@ impl Store {
         Ok(result)
     }
     pub(crate) fn phrases(&self) -> Result<Vec<Phrase>> {
-        let mut stmt = self.conn.prepare("SELECT id,root_id,group_id,title,color,background,shortcut,position FROM phrases ORDER BY position,rowid").map_err(db_error)?;
-        // 保持外层读游标，分段和内容复用预编译语句及同一个 SQLite 读取快照。
+        self.read_phrases(false, None)
+    }
+
+    pub(crate) fn shortcut_phrases(&self) -> Result<Vec<Phrase>> {
+        self.read_phrases(true, None)
+    }
+
+    pub(crate) fn read_phrases(
+        &self,
+        shortcuts_only: bool,
+        after: Option<i64>,
+    ) -> Result<Vec<Phrase>> {
+        // 一次读完有序块，保留旧库的空段、无段话术以及同序号下的插入顺序。
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT p.id,p.root_id,p.group_id,p.title,p.color,p.background,p.shortcut,p.position,
+                    p.rowid,s.rowid,b.content
+             FROM phrases p LEFT JOIN segments s ON s.phrase_id=p.id
+             LEFT JOIN blocks b ON b.segment_id=s.id
+             WHERE (NOT ?1 OR p.shortcut<>'') AND (?2 IS NULL OR EXISTS(
+                 SELECT 1 FROM sync_revisions r WHERE r.kind='phrase' AND r.id=p.id AND r.revision>?2))
+             ORDER BY p.position,p.rowid,s.position,s.rowid,b.position,b.rowid",
+        ).map_err(db_error)?;
+        let mut rows = stmt
+            .query(params![shortcuts_only, after])
+            .map_err(db_error)?;
         let mut phrases = Vec::new();
-        let rows = stmt.query_map([], read_phrase).map_err(db_error)?;
-        for row in rows {
-            let mut phrase = row.map_err(db_error)?;
-            phrase.segments = self.segments(&phrase.id)?;
-            phrases.push(phrase);
+        let mut previous = None;
+        let mut segment = None;
+        while let Some(row) = rows.next().map_err(db_error)? {
+            let id = row.get::<_, i64>(8).map_err(db_error)?;
+            if previous != Some(id) {
+                phrases.push(read_phrase(row).map_err(db_error)?);
+                previous = Some(id);
+                segment = None;
+            }
+            let Some(sid) = row.get::<_, Option<i64>>(9).map_err(db_error)? else {
+                continue;
+            };
+            let segments = &mut phrases.last_mut().unwrap().segments;
+            if segment != Some(sid) {
+                segments.push(Segment { blocks: vec![] });
+                segment = Some(sid);
+            }
+            if let Some(content) = row.get::<_, Option<String>>(10).map_err(db_error)? {
+                let block =
+                    serde_json::from_str(&content).map_err(|e| format!("话术内容无法读取：{e}"))?;
+                segments.last_mut().unwrap().blocks.push(block);
+            }
         }
         Ok(phrases)
     }
@@ -683,16 +726,7 @@ impl Store {
     ) -> Result<Vec<SearchHit>> {
         let mut found = Vec::new();
         for p in self.phrases()? {
-            let mut content = format!("{} {} {}", p.title, p.text(), p.shortcut);
-            for s in &p.segments {
-                for b in &s.blocks {
-                    if let Block::File { name, .. } = b {
-                        content.push(' ');
-                        content.push_str(name);
-                    }
-                }
-            }
-            if query.matches(&content) {
+            if query.matches(&crate::search_match::private_text(&p)) {
                 found.push(SearchHit {
                     kind: "phrase".into(),
                     id: p.id.clone(),
@@ -2028,6 +2062,94 @@ mod tests {
             }],
         }
     }
+    #[test]
+    fn phrase_index_tracks_edits_external_imports_order_and_deletions() {
+        use crate::search_match::SearchQuery;
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = test_store(dir.path()).unwrap();
+        let first = store.save_phrase(sample(), None).unwrap();
+        let second = store.save_phrase(sample(), None).unwrap();
+        let original = store.phrase_index().unwrap();
+        assert!(Arc::ptr_eq(&original, &store.phrase_index().unwrap()));
+        let mut edited = store.phrase(&second).unwrap();
+        edited.title = "技术手册".into();
+        edited.shortcut = "Ctrl+J".into();
+        store.save_phrase(edited, None).unwrap();
+        let updated = store.phrase_index().unwrap();
+        assert!(Arc::ptr_eq(&original.entries[0], &updated.entries[0]));
+        assert!(updated.entries[1].revision > original.entries[1].revision);
+        assert_eq!(store.shortcut_phrases().unwrap()[0].id, second);
+        for term in [
+            "技术",
+            "jssc",
+            "jishushouce 您好",
+            "ctrl+j",
+            "欢迎",
+            "不存在",
+        ] {
+            let query = SearchQuery::new(term, false);
+            let found: Vec<_> = updated
+                .entries
+                .iter()
+                .filter(|e| e.matches(&query))
+                .map(|e| &e.phrase.id)
+                .collect();
+            let expected = store.search_phrases_matching(&query).unwrap();
+            assert_eq!(found, expected.iter().map(|e| &e.id).collect::<Vec<_>>());
+        }
+        let other = rusqlite::Connection::open(store.conn.path().unwrap()).unwrap();
+        other
+            .execute_batch(
+                "BEGIN; UPDATE sync_control SET capture=0;
+            UPDATE phrases SET title='外部导入',position=-1 WHERE shortcut<>'';
+            UPDATE sync_control SET capture=1; COMMIT;",
+            )
+            .unwrap();
+        let imported = store.phrase_index().unwrap();
+        assert_eq!(imported.entries[0].phrase.title, "外部导入");
+        store
+            .conn
+            .execute("DELETE FROM phrases WHERE id=?1", [&first])
+            .unwrap();
+        let remaining = store.phrase_index().unwrap();
+        assert_eq!(remaining.entries.len(), 1);
+        assert_eq!(remaining.entries[0].phrase.id, second);
+    }
+
+    #[test]
+    fn batch_reads_preserve_empty_segments_file_names_and_shortcut_scope() {
+        use crate::search_match::SearchQuery;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = test_store(dir.path()).unwrap();
+        let id = store.save_phrase(sample(), None).unwrap();
+        store
+            .conn
+            .execute("INSERT INTO segments VALUES('empty',?1,1)", [&id])
+            .unwrap();
+        store
+            .conn
+            .execute("INSERT INTO segments VALUES('files',?1,2)", [&id])
+            .unwrap();
+        let file = Block::File {
+            path: String::new(),
+            name: "售后手册.pdf".into(),
+        };
+        store
+            .conn
+            .execute(
+                "INSERT INTO blocks(id,segment_id,position,content) VALUES('file','files',0,?1)",
+                [serde_json::to_string(&file).unwrap()],
+            )
+            .unwrap();
+        let indexed = store.phrase_index().unwrap();
+        let entry = &indexed.entries[0];
+        assert_eq!(entry.phrase, store.phrase(&id).unwrap());
+        assert!(entry.phrase.segments[1].blocks.is_empty());
+        assert!(entry.matches(&SearchQuery::new("shouhoushouce.pdf", false)));
+        assert!(store.shortcut_phrases().unwrap().is_empty());
+    }
+
     #[test]
     fn phrase_search_does_not_read_the_independent_file_library() {
         let dir = tempfile::tempdir().unwrap();

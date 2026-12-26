@@ -8,7 +8,9 @@ import { WindowCloseScope } from './close';
 /** 只保留宿主。关闭后卸载整棵业务组件树，避免隐藏状态继续读库、监听传输或保留草稿。 */
 export function ReusableWindow({ children }: { children: () => ReactNode }) {
   const route = getCurrentWindow().label;
-  const [active, setActive] = useState(false);
+  // 直开的设置窗由原生在同一次操作中登记会话并生成地址。预热和再次唤醒仍先订阅再读快照。
+  const direct = useRef(route === 'settings' && location.hash.startsWith('#settings?')).current;
+  const [active, setActive] = useState(direct);
   const [error, setError] = useState('');
   const revision = useRef(0);
   useEffect(() => {
@@ -29,10 +31,10 @@ export function ReusableWindow({ children }: { children: () => ReactNode }) {
     void listen('window-session', () => { void refresh().catch(failed); }).then(unlisten => {
       if (disposed) { unlisten(); return; }
       stop = unlisten;
-      return refresh();
+      if (!direct) return refresh();
     }).catch(failed);
     return () => { disposed = true; stop?.(); };
-  }, [route]);
+  }, [route, direct]);
 
   const finish = useCallback(() => withWindowLock(route, async () => {
     await call('finish_window_session');

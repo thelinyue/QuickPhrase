@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
+import { useCatalogRefresh } from './useCatalogRefresh';
 import { call } from './api';
 import { AccountNotice } from './AccountControls';
 import { IconButton, Button, FormDialog, DialogHeader, DialogWindowClose, Icon, type DialogSpec } from './ui';
@@ -49,12 +49,9 @@ export function CloudCommands({ status, active = true }: { status: TeamStatus; a
     } catch (e) { if (request === catalogSequence.current && currentFilter.current === filter) { setView(null); setDetail(null); setError(String(e)); } }
     finally { if (request === catalogSequence.current && currentFilter.current === filter) setLoading(false); }
   }, [online, epoch, filter, recycled, query, category, offset, size]);
-  useEffect(() => { setDetail(null); setDetailError(''); void refresh(); return () => { ++catalogSequence.current; }; }, [refresh]);
-  useEffect(() => {
-    let disposed = false, stop: (() => void) | undefined;
-    void listen<number>('cloud-commands-changed', e => { if (!disposed && e.payload === epoch) void refresh(); }).then(fn => { if (disposed) fn(); else stop = fn; });
-    return () => { disposed = true; stop?.(); };
-  }, [epoch, refresh]);
+  useCatalogRefresh('cloud-commands-changed', epoch, query, refresh, () => { ++catalogSequence.current; });
+  useEffect(() => { setDetail(null); setDetailError(''); }, [scope, recycled]);
+  useEffect(() => { setError(''); setDetailError(''); }, [filter]);
   const catalog = online && loaded.current === filter ? view : null;
   const target = catalog?.commands.find(command => command.id === selected);
   const visibleDetail = target && detail?.id === target.id && detail.revision === target.revision ? detail : null;

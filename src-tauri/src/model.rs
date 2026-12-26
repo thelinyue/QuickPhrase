@@ -75,6 +75,15 @@ impl Phrase {
     /// 主列表仅展示单行摘要和素材类型、数量。编辑、预览、搜索和发送各自读取原文。
     pub(crate) fn retain_summary(&mut self) {
         let segment_count = self.segments.len();
+        let blocks = self.summary_blocks();
+        self.segments.clear();
+        self.segments.push(Segment { blocks });
+        // 摘要正文只保留一次，仍需向三个列表投影提供真实分段数。
+        self.segments
+            .resize_with(segment_count, || Segment { blocks: vec![] });
+    }
+
+    pub(crate) fn summary_blocks(&self) -> Vec<Block> {
         let summary: String = self
             .text()
             .split_whitespace()
@@ -84,23 +93,20 @@ impl Phrase {
             .take(160)
             .collect();
         let mut blocks = vec![Block::Text { text: summary }];
-        for block in self.segments.drain(..).flat_map(|segment| segment.blocks) {
+        for block in self.segments.iter().flat_map(|segment| &segment.blocks) {
             match block {
                 Block::Text { .. } => {}
                 Block::Image { name, .. } => blocks.push(Block::Image {
                     path: String::new(),
-                    name,
+                    name: name.clone(),
                 }),
                 Block::File { name, .. } => blocks.push(Block::File {
                     path: String::new(),
-                    name,
+                    name: name.clone(),
                 }),
             }
         }
-        self.segments.push(Segment { blocks });
-        // 摘要正文只保留一次，仍需向三个列表投影提供真实分段数。
-        self.segments
-            .resize_with(segment_count, || Segment { blocks: vec![] });
+        blocks
     }
 
     pub fn text(&self) -> String {

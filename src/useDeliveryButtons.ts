@@ -25,13 +25,14 @@ export function useDeliveryButtons(scope: string) {
       frame = 0;
       if (disposed || !ready) return;
       const scale = devicePixelRatio, rects: number[][] = [], visible: HTMLElement[] = [];
-      for (const button of document.querySelectorAll<HTMLElement>('.row-send,[data-common]')) {
+      const width = innerWidth, height = innerHeight;
+      const candidates = document.querySelectorAll<HTMLElement>('.row-send,[data-common]');
+      for (const button of candidates) {
         const { left, right, top, bottom } = button.getBoundingClientRect();
-        if (right <= 0 || bottom <= 0 || top >= innerHeight || left >= innerWidth) continue;
-        const owner = button.closest('.content-row') ?? button;
-        if (!hit(button, (left + right) / 2, (top + bottom) / 2)) continue;
+        const x = (left + right) / 2, y = (top + bottom) / 2;
+        if (right <= left || bottom <= top || x < 0 || x >= width || y < 0 || y >= height || !hit(button, x, y)) continue;
         visible.push(button);
-        const clip = owner.getBoundingClientRect();
+        const clip = button.closest('.content-row')?.getBoundingClientRect() ?? { top, bottom };
         rects.push([Math.ceil(left * scale), Math.ceil(Math.max(top, clip.top) * scale), Math.floor(right * scale), Math.floor(Math.min(bottom, clip.bottom) * scale)]);
       }
       const dragIndices = visible.flatMap((button, index) => button.dataset.canReorder === 'true' ? [index] : []);

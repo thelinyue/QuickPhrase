@@ -185,12 +185,12 @@ impl ShortcutMatcher {
         }
         KeyAction::default()
     }
-    pub fn event(
+    pub fn event<'a>(
         &mut self,
         event: KeyEvent,
         context: Option<(i64, i64)>,
         modifiers: u32,
-        bindings: &[(String, Shortcut)],
+        bindings: impl IntoIterator<Item = &'a (String, Shortcut)>,
         now: Instant,
     ) -> KeyAction {
         let mut action = self.tick(context, now);
@@ -223,7 +223,7 @@ impl ShortcutMatcher {
                 return action;
             }
             if event.down && !repeat && modifiers == pending.modifiers {
-                if let Some((id, _)) = bindings.iter().find(|(_, s)| {
+                if let Some((id, _)) = bindings.into_iter().find(|(_, s)| {
                     s.modifiers == pending.modifiers
                         && s.key == pending.key
                         && s.next_key == Some(event.key)
@@ -253,7 +253,7 @@ impl ShortcutMatcher {
             return action;
         }
         if let Some((id, shortcut)) = bindings
-            .iter()
+            .into_iter()
             .find(|(_, s)| s.key == event.key && s.modifiers == modifiers)
         {
             action.swallowed = !shortcut.passes_input();

@@ -8,7 +8,7 @@ import { useSearchHistory } from './SearchHistory';
 import { SearchResults, orderSearchResults } from './SearchResults';
 import { PhraseRow } from './PhraseRow';
 import { dismissPhrasePreview } from './PhrasePreview';
-import { searchDeliveryKey, searchHitKey, type DeliveryReport, type Library, type SearchHit } from './types';
+import { expandPhrase, type CompactPhrase, searchDeliveryKey, searchHitKey, type DeliveryReport, type Library, type SearchHit } from './types';
 
 interface Session { sessionId: string; libraryId: string; epoch: number; punctuation: boolean }
 /** 页面常驻但会话不常驻；每次呼出重挂搜索组件，旧关键词和异步响应随会话丢弃。 */
@@ -32,10 +32,24 @@ export function QuickSearchHost({ library }: { library: Library }) {
   }, []);
   return session ? <QuickSearch key={session.sessionId} library={library} sessionId={session.sessionId} initialSession={session} /> : null;
 }
+type QuickResult = SearchHit & { summaryIndex?: number };
+type QuickHit = SearchHit | [CompactPhrase, string?, string?, number?] | [string, number, string, number, string, number, string];
+function quickResult(hit: QuickHit, libraryId: string): QuickResult {
+  if (!Array.isArray(hit)) return hit;
+  if (hit.length === 7) {
+    const [id, revision, snippet, , matched, summaryIndex, title] = hit;
+    const phrase = expandPhrase([id, '', null, title, '', '', '', 0, 0, [], revision, null], libraryId);
+    return { id, kind: 'phrase', phrase, file: null, sourceLabel: '个人话术', snippet, matched, summaryIndex };
+  }
+  const [row, snippet, matched] = hit;
+  const phrase = expandPhrase(row, libraryId);
+  return { id: phrase.id, kind: 'phrase', phrase, file: null, sourceLabel: '个人话术', snippet, matched };
+}
+
 /** 同词刷新保留列表与选择；查询或授权变化立即禁止旧结果提交，原生仍核验修订。 */
 export function QuickSearch({ library, sessionId, initialSession }: { library: Library; sessionId: string; initialSession?: Session }) {
   const [session, setSession] = useState<Session | null>(initialSession || null), [query, setQuery] = useState(''), [index, setIndex] = useState(0);
-  const [snapshot, setSnapshot] = useState<{ stamp: object; query: string; scope: string; hits: SearchHit[] } | null>(null), [message, setMessage] = useState('');
+  const [snapshot, setSnapshot] = useState<{ stamp: object; query: string; scope: string; hits: QuickResult[] } | null>(null), [message, setMessage] = useState('');
   const [failedStamp, setFailedStamp] = useState<object | null>(null);
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [busy, setBusy] = useState(false), [composing, setComposing] = useState(false);
@@ -54,6 +68,28 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
   const pending = !valid || composing || snapshot?.stamp !== stamp;
   const visible = valid && snapshot?.query === query && snapshot.scope === scope;
   const hits = visible ? snapshot.hits : [];
+  const [range, setRange] = useState({ start: 0, end: 0 });
+  useEffect(() => {
+    if (!snapshot || pending || !library.libraryId || snapshot.hits.length <= 100) return;
+    const rows = snapshot.hits.slice(range.start, range.end + 32).flatMap(hit => {
+      const ref = hit.phrase?.contentRef;
+      return hit.summaryIndex !== undefined && ref?.source === 'private' ? [[hit.summaryIndex, ref.id, ref.revision]] : [];
+    });
+    if (!rows.length) return;
+    let active = true;
+    const libraryId = library.libraryId;
+    void call<CompactPhrase[]>('quick_phrase_rows', { libraryId, rows }).then(data => {
+      if (!active || currentStamp.current !== stamp) return;
+      const summaries = new Map(data.map(row => [row[0], expandPhrase(row, libraryId)]));
+      const updated = snapshot.hits.slice();
+      for (let i = range.start; i < Math.min(range.end + 32, updated.length); ++i) {
+        const item = updated[i], phrase = summaries.get(item.id);
+        if (item.summaryIndex !== undefined && phrase) updated[i] = { ...item, phrase, summaryIndex: undefined };
+      }
+      setSnapshot({ ...snapshot, hits: updated });
+    }).catch(e => { if (active) { setMessage(String(e)); setFailedStamp(stamp); } });
+    return () => { active = false; };
+  }, [range, snapshot, pending, library.libraryId, stamp]);
   const waiting = expanded && pending && failedStamp !== stamp;
   const waitingRef = useRef(waiting); waitingRef.current = waiting;
   const measureWindow = useRef<() => void>(() => {});
@@ -119,12 +155,13 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
     if (!query.trim()) { previousQuery.current = query; setSnapshot({ stamp, query, scope, hits: [] }); return; }
     if (snapshot?.stamp === stamp && failedStamp !== stamp) return;
     setFailedStamp(null);
-    // 只对输入防抖，后台内容更新立即刷新，避免状态通知反复推迟120ms计时。
-    const delay = previousQuery.current === query ? 0 : 120;
+    // 同一词的内容更新立即刷新，不重新等待输入。
+    const delay = previousQuery.current === query ? 0 : 40;
     previousQuery.current = query;
-    const timer = setTimeout(() => { void call<SearchHit[]>('search_scoped_content', { query, scope: 'phrases' }).then(results => {
+    const timer = setTimeout(() => { void call<QuickHit[]>('search_scoped_content', { query, scope: 'phrases', summaryLibraryId: library.libraryId }).then(results => {
       if (active) {
-        const found = orderSearchResults(results.filter(hit => hit.kind === 'phrase'));
+        const rows = results.map(hit => quickResult(hit, library.libraryId!));
+        const found = orderSearchResults(rows.filter(hit => hit.kind === 'phrase'));
         const key = selected.current && searchHitKey(selected.current);
         setIndex(Math.max(0, found.findIndex(hit => searchHitKey(hit) === key)));
         setSnapshot({ stamp, query, scope, hits: found });
@@ -132,7 +169,8 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
     }).catch(e => { if (active) { setMessage(`搜索失败：${String(e)}`); setFailedStamp(stamp); } }); }, delay);
     return () => { active = false; clearTimeout(timer); };
   }, [stamp, valid, composing]);
-  async function send(hit: SearchHit, triggerKey?: number) {
+  async function send(hit: QuickResult, triggerKey?: number) {
+    if (hit.summaryIndex !== undefined) return;
     if (locked.current || pending || failedStamp === stamp || composingRef.current || currentStamp.current !== stamp || !valid) return;
     dismissPhrasePreview(); locked.current = true; setBusy(true); setMessage('');
     try {
@@ -181,7 +219,7 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
     </div>
     <div hidden={!expanded} className="quick-search-results" role="listbox" aria-label="搜索结果" aria-busy={!!query.trim() && pending} data-quick-search-results>
       <div className="quick-search-content">
-        {expanded && hits.length > 0 && <SearchResults selectedIndex={index} results={hits} renderRow={(hit, row) => <PhraseRow previewSource={hit.previewSource} source={hit.sourceLabel} snippet={hit.snippet} key={searchHitKey(hit)} phrase={hit.phrase || undefined} index={row} selected={row === index} busy={busy || pending || failedStamp === stamp} settings={library.settings} query={[query, hit.matched].filter(Boolean).join(' ')} searchSendOnly onSelect={() => setIndex(row)} onDeliver={(_, triggerKey) => void send(hit, triggerKey)} onContext={event => event.preventDefault()} />} />}
+        {expanded && hits.length > 0 && <SearchResults onPhraseRange={setRange} selectedIndex={index} results={hits} renderRow={(hit, row) => <PhraseRow previewSource={hit.previewSource} source={hit.sourceLabel} snippet={hit.snippet} key={searchHitKey(hit)} phrase={hit.phrase || undefined} index={row} selected={row === index} busy={busy || pending || hits[row].summaryIndex !== undefined || failedStamp === stamp} settings={library.settings} query={[query, hit.matched].filter(Boolean).join(' ')} searchSendOnly onSelect={() => setIndex(row)} onDeliver={(_, triggerKey) => void send(hit, triggerKey)} onContext={event => event.preventDefault()} />} />}
         {expanded && !hits.length && emptyText && <p className="quick-search-empty">{emptyText}</p>}
       </div></div>
     <footer hidden={!busy && (!expanded || !hits.length || pending)} className="quick-search-footer"><span>{busy ? '正在提交 · Esc 停止' : '↑↓ 选择 · Enter 发送'}</span></footer>

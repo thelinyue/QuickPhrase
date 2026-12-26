@@ -853,6 +853,16 @@ it('共享A界面全局搜索同ID的个人与共享B结果，编辑按结果来
   await screen.findByText('售前小组话术'); expect(screen.queryByText('共享B结果')).toBeNull();
 });
 
+it('首击只为缺失素材预取对应修订，取消待提交单击时没有投递', async () => {
+  const item: Phrase = { ...phrase('A'), ready: false, contentRef: { source: 'private', libraryId: 'scope', id: 'A', revision: 8 } };
+  render(<MainWindow library={{ ...library, libraryId: 'scope', phrases: [item] }} refresh={vi.fn(async () => {})} />);
+  fireEvent.click(document.querySelector('[data-row="A"]')!, { detail: 1 });
+  expect(call).toHaveBeenCalledWith('get_target', { prepareId: 'private:scope:phrase:A:8' });
+  fireEvent.keyDown(document, { key: 'Escape' });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 280)); });
+  expect(call).not.toHaveBeenCalledWith('deliver_content', expect.anything());
+});
+
 it('话术单击插入，固定首次点击的目标，完成后清除高亮', async () => {
   let target = { hwnd: 1, focus: 2, pid: 3 };
   vi.mocked(call).mockImplementation(async name => name === 'get_target' ? target : name === 'double_click_time' ? 100 : name === 'deliver_content' ? { status: 'submitted', completedSegments: 1 } : null);

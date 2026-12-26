@@ -26,7 +26,7 @@ beforeEach(() => {
     }
     return { height } as DOMRect;
   });
-  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.mocked(listen).mockImplementation(async () => () => {});
   vi.mocked(call).mockImplementation(async name => name === 'get_quick_search_session' ? { sessionId: 'session', libraryId: 'local', epoch: 1, punctuation: true } : name === 'get_search_history' ? ['历史词'] : name === 'search_scoped_content' ? hits : name === 'deliver_quick_search' ? { status: 'submitted' } : null);
 });
@@ -41,6 +41,35 @@ async function search() {
 }
 const deliveries = () => vi.mocked(call).mock.calls.filter(([name]) => name === 'deliver_quick_search');
 const searches = () => vi.mocked(call).mock.calls.filter(([name]) => name === 'search_scoped_content');
+
+it('大批命中首屏直接可用，滚入末尾后按对应库与修订补齐摘要', async () => {
+  const base = vi.mocked(call).getMockImplementation()!;
+  const row = (i: number) => [String(i), 'root', null, '标题' + i, '', '', '', i, 1, [{ kind: 'text', text: '正文' + i }], 7, null];
+  const results = Array.from({ length: 120 }, (_, i) => i < 64 ? [row(i), null, null, 1] : [String(i), 7, null, 1, null, i, '标题' + i]);
+  vi.mocked(call).mockImplementation(async (name, args) => {
+    if (name === 'search_scoped_content') return results;
+    if (name === 'quick_phrase_rows') return (args!.rows as number[][]).map(([index]) => row(index));
+    return base(name, args);
+  });
+  let scroll = 0;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return this.dataset.rowCount ? new DOMRect(0, -scroll, 300, 120 * 32) : new DOMRect(0, 0, 300, 240);
+  });
+  render(<QuickSearch library={library} sessionId="session" />);
+  const input = screen.getByRole('textbox', { name: '搜索话术' });
+  await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(false));
+  fireEvent.change(input, { target: { value: '标题' } });
+  await screen.findByText('正文0');
+  expect(vi.mocked(call).mock.calls.some(([name]) => name === 'quick_phrase_rows')).toBe(false);
+  scroll = 119 * 32;
+  fireEvent.scroll(screen.getByRole('listbox', { name: '搜索结果' }));
+  await screen.findByText('正文119');
+  const request = vi.mocked(call).mock.calls.find(([name]) => name === 'quick_phrase_rows')![1]!;
+  expect(request.libraryId).toBe('local');
+  expect(request.rows).toContainEqual([119, '119', 7]);
+  fireEvent.click(screen.getByRole('button', { name: '直接发送 标题119' }));
+  expect(deliveries()[0][1]?.id).toBe('private:local:phrase:119:7');
+});
 
 it('快捷搜索按结果数量伸缩，改词等待时高度稳定，清空后恢复历史行', async () => {
   vi.useFakeTimers();

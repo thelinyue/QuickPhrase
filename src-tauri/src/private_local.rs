@@ -251,23 +251,54 @@ pub fn safe_materials(store: &Store, p: &mut Phrase) -> Result<MaterialBatch> {
     }
     Ok(batch)
 }
-pub fn materials_ready(store: &Store, p: &Phrase) -> bool {
+fn check_materials(p: &Phrase, mut ready: impl FnMut(&str) -> bool) -> bool {
     p.segments.iter().flat_map(|s| &s.blocks).all(|b| match b {
         Block::Text { .. } => true,
-        Block::Image { path, .. } | Block::File { path, .. } => {
-            let Ok(meta) = std::fs::metadata(path) else {
-                return false;
-            };
-            let expected: Option<i64> = store
-                .conn
-                .query_row("SELECT size FROM sync_assets WHERE path=?1", [path], |r| {
-                    r.get(0)
-                })
-                .optional()
-                .ok()
-                .flatten();
-            meta.is_file() && expected.is_none_or(|size| size > 0 && meta.len() == size as u64)
-        }
+        Block::Image { path, .. } | Block::File { path, .. } => ready(path),
+    })
+}
+fn file_ready(path: &str, expected: Option<i64>) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| {
+        meta.is_file() && expected.is_none_or(|size| size > 0 && meta.len() == size as u64)
+    })
+}
+pub fn materials_ready(store: &Store, p: &Phrase) -> bool {
+    check_materials(p, |path| {
+        let expected = store
+            .conn
+            .query_row("SELECT size FROM sync_assets WHERE path=?1", [path], |r| {
+                r.get(0)
+            })
+            .optional()
+            .ok()
+            .flatten();
+        file_ready(path, expected)
+    })
+}
+
+/// 一次列表读取内共享文件状态，文件系统检查都在释放库锁后执行。投递时仍实时检查。
+pub fn material_snapshot(store: &Store) -> Result<impl FnMut(&Phrase) -> bool + use<>> {
+    let mut statement = store
+        .conn
+        .prepare("SELECT path,size FROM sync_assets")
+        .map_err(db_error)?;
+    let sizes = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()
+        .map_err(db_error)?;
+    let mut checked = HashMap::new();
+    Ok(move |phrase: &Phrase| {
+        check_materials(phrase, |path| {
+            if let Some(ready) = checked.get(path) {
+                return *ready;
+            }
+            let ready = file_ready(path, sizes.get(path).copied());
+            checked.insert(path.to_owned(), ready);
+            ready
+        })
     })
 }
 fn category(c: &Category) -> Value {

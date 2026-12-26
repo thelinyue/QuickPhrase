@@ -1,8 +1,211 @@
 //! 普通搜索共用查询：先匹配原文，必要时才生成拼音；非汉字原样保留，避免跨字段误命中。
+use crate::{
+    model::{Block, Phrase, Result},
+    private_local,
+    store::{db_error, Store},
+};
 use pinyin::ToPinyin;
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
+
+pub(crate) fn private_text(phrase: &Phrase) -> String {
+    let mut content = format!("{} {} {}", phrase.title, phrase.text(), phrase.shortcut);
+    for block in phrase.segments.iter().flat_map(|s| &s.blocks) {
+        if let Block::File { name, .. } = block {
+            content.push(' ');
+            content.push_str(name);
+        }
+    }
+    content
+}
+
+pub(crate) struct IndexedPhrase {
+    pub phrase: Phrase,
+    pub revision: u64,
+    original: OnceLock<String>,
+    spelling: OnceLock<(String, String)>,
+}
+
+impl IndexedPhrase {
+    fn new(phrase: Phrase, revision: u64) -> Self {
+        Self {
+            phrase,
+            revision,
+            original: OnceLock::new(),
+            spelling: OnceLock::new(),
+        }
+    }
+
+    fn original(&self) -> &str {
+        self.original
+            .get_or_init(|| private_text(&self.phrase).to_lowercase())
+    }
+
+    fn spelling(&self) -> &(String, String) {
+        self.spelling.get_or_init(|| spell(self.original()))
+    }
+
+    pub fn matches(&self, query: &SearchQuery) -> bool {
+        let original = self.original();
+        !query.terms.is_empty()
+            && query
+                .terms
+                .iter()
+                .zip(&query.literal)
+                .all(|(term, literal)| {
+                    if original.contains(term) {
+                        return true;
+                    }
+                    // 能转成拼音的汉字不会留在全拼或首字母串中，中文未命中无需展开整条正文。
+                    if *literal {
+                        return false;
+                    }
+                    let (full, initials) = self.spelling();
+                    full.contains(term) || initials.contains(term)
+                })
+    }
+}
+
+fn spell(original: &str) -> (String, String) {
+    let mut full = String::with_capacity(original.len());
+    let mut initials = String::with_capacity(original.len());
+    for ch in original.chars() {
+        if let Some(py) = ch.to_pinyin() {
+            full.push_str(py.plain());
+            initials.push(py.plain().chars().next().unwrap());
+        } else {
+            full.push(ch);
+            initials.push(ch);
+        }
+    }
+    (full, initials)
+}
+
+// 索引归属当前 Store。查询持有独立的只读快照，匹配、拼音和序列化都在释放库锁后进行。
+pub(crate) struct PhraseIndex {
+    pub library_id: String,
+    pub entries: Vec<Arc<IndexedPhrase>>,
+    clock: i64,
+    data_version: i64,
+    generation: String,
+    warmed: OnceLock<()>,
+}
+
+impl PhraseIndex {
+    pub fn prewarm(self: &Arc<Self>) {
+        self.warmed.get_or_init(|| {
+            let index = Arc::downgrade(self);
+            tauri::async_runtime::spawn_blocking(move || {
+                let mut start = 0;
+                // 换库或同步替换快照后及时结束旧任务，避免后台一直持有旧账号正文。
+                while let Some(view) = index.upgrade() {
+                    let Some(batch) = view
+                        .entries
+                        .get(start..)
+                        .and_then(|items| items.chunks(128).next())
+                    else {
+                        break;
+                    };
+                    for entry in batch {
+                        entry.spelling();
+                    }
+                    start += batch.len();
+                    std::thread::yield_now();
+                }
+            });
+        });
+    }
+}
+
+impl Store {
+    pub(crate) fn phrase_index(&self) -> Result<Arc<PhraseIndex>> {
+        let tx = self.conn.unchecked_transaction().map_err(db_error)?;
+        let data_version = tx
+            .query_row("PRAGMA data_version", [], |r| r.get(0))
+            .map_err(db_error)?;
+        let clock = tx
+            .query_row("SELECT value FROM sync_clock WHERE id=1", [], |r| r.get(0))
+            .map_err(db_error)?;
+        let library_id = private_local::identity(self)?;
+        let generation = private_local::meta(self, "generation")?;
+        let mut cached = self.search_index.borrow_mut();
+        // 其他连接写入（含旧版导入）可能没有触发本机修订，按 SQLite 数据版本重新读取。
+        let previous = cached.as_ref().filter(|view| {
+            view.library_id == library_id
+                && view.generation == generation
+                && view.data_version == data_version
+                && view.clock <= clock
+        });
+        if let Some(view) = previous.filter(|view| view.clock == clock) {
+            return Ok(view.clone());
+        }
+        let entries = if let Some(view) = previous {
+            // 同步会重写行号，始终以数据库当前顺序为准，未改动的正文和拼音可以共用。
+            let by_id: HashMap<_, _> = view
+                .entries
+                .iter()
+                .map(|e| (e.phrase.id.as_str(), e))
+                .collect();
+            // 大批导入或同步一次性读取变更块。少量修改直接按主键查，不扫描未改动正文。
+            let mut changed: HashMap<_, _> = if clock - view.clock > 128 {
+                self.read_phrases(false, Some(view.clock))?
+                    .into_iter()
+                    .map(|p| (p.id.clone(), p))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
+            let mut stmt = tx.prepare("SELECT p.id, coalesce(r.revision,0) FROM phrases p
+                LEFT JOIN sync_revisions r ON r.kind='phrase' AND r.id=p.id ORDER BY p.position,p.rowid").map_err(db_error)?;
+            let mut rows = stmt.query([]).map_err(db_error)?;
+            let mut entries = Vec::with_capacity(view.entries.len());
+            while let Some(row) = rows.next().map_err(db_error)? {
+                let id: String = row.get(0).map_err(db_error)?;
+                let rev = row.get::<_, i64>(1).map_err(db_error)? as u64;
+                if let Some(old) = by_id.get(id.as_str()).filter(|e| e.revision == rev) {
+                    entries.push(Arc::clone(old));
+                } else {
+                    let phrase = match changed.remove(&id) {
+                        Some(phrase) => phrase,
+                        None => self.phrase(&id)?,
+                    };
+                    entries.push(Arc::new(IndexedPhrase::new(phrase, rev)));
+                }
+            }
+            entries
+        } else {
+            let revisions = private_local::revisions(self)?;
+            self.phrases()?
+                .into_iter()
+                .map(|phrase| {
+                    let revision = revisions
+                        .get(&format!("phrase:{}", phrase.id))
+                        .copied()
+                        .unwrap_or(0);
+                    Arc::new(IndexedPhrase::new(phrase, revision))
+                })
+                .collect()
+        };
+        tx.commit().map_err(db_error)?;
+        let view = Arc::new(PhraseIndex {
+            library_id,
+            entries,
+            clock,
+            data_version,
+            generation,
+            warmed: OnceLock::new(),
+        });
+        *cached = Some(view.clone());
+        Ok(view)
+    }
+}
 
 pub struct SearchQuery {
     terms: Vec<String>,
+    literal: Vec<bool>,
+    request: Option<(Arc<std::sync::atomic::AtomicU64>, u64)>,
 }
 
 impl SearchQuery {
@@ -15,7 +218,25 @@ impl SearchQuery {
         } else {
             query.split_whitespace().map(str::to_owned).collect()
         };
-        Self { terms }
+        let literal = terms
+            .iter()
+            .map(|term| term.chars().any(|c| c.to_pinyin().is_some()))
+            .collect();
+        Self {
+            terms,
+            literal,
+            request: None,
+        }
+    }
+
+    pub fn track(&mut self, latest: &Arc<std::sync::atomic::AtomicU64>, id: u64) {
+        self.request = Some((latest.clone(), id));
+    }
+
+    pub fn obsolete(&self) -> bool {
+        self.request
+            .as_ref()
+            .is_some_and(|(latest, id)| latest.load(std::sync::atomic::Ordering::Relaxed) != *id)
     }
 
     /// 匹配优先级只参与展示排序，同级沿用各话术库的原顺序。
@@ -105,17 +326,7 @@ impl SearchQuery {
         if missing.is_empty() {
             return true;
         }
-        let mut full = String::with_capacity(original.len());
-        let mut initials = String::with_capacity(original.len());
-        for ch in original.chars() {
-            if let Some(py) = ch.to_pinyin() {
-                full.push_str(py.plain());
-                initials.push(py.plain().chars().next().unwrap());
-            } else {
-                full.push(ch);
-                initials.push(ch);
-            }
-        }
+        let (full, initials) = spell(&original);
         missing
             .iter()
             .all(|term| full.contains(term.as_str()) || initials.contains(term.as_str()))

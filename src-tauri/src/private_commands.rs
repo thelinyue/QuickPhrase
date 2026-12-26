@@ -13,6 +13,43 @@ use shanyu_team_model::private as wire;
 use std::collections::HashMap;
 use tauri::State;
 
+/// 仅客户端列表使用。正文截取和附件脱敏沿用普通摘要，省去逐行重复字段名和空分段。
+#[derive(Serialize)]
+pub(crate) struct CompactPhrase(
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    usize,
+    Vec<Block>,
+    u64,
+    Option<bool>,
+);
+
+impl CompactPhrase {
+    pub(crate) fn new(entry: &crate::search_match::IndexedPhrase, ready: Option<bool>) -> Self {
+        let p = &entry.phrase;
+        Self(
+            p.id.clone(),
+            p.root_id.clone(),
+            p.group_id.clone(),
+            p.title.clone(),
+            p.color.clone(),
+            p.background.clone(),
+            p.shortcut.clone(),
+            p.position,
+            p.segments.len(),
+            p.summary_blocks(),
+            entry.revision,
+            ready,
+        )
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhraseColor {
@@ -26,6 +63,8 @@ pub struct PhraseColor {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientLibrary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    private_rows: Option<Vec<CompactPhrase>>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub category_color_sources: HashMap<String, String>,
     pub settings_revision: u64,
@@ -90,18 +129,19 @@ fn window_library(
         data_dir: store.dir.to_string_lossy().into(),
     };
     let mut revisions = HashMap::new();
+    let mut ready = HashMap::new();
     let mut deletion_ids = None;
     let mut phrase_colors = None;
     if matches!(
         route,
-        "settings" | "settings-cache" | "category-sort" | "delete-confirm"
+        "settings" | "settings-cache" | "category-sort" | "delete-confirm" | "categories"
     ) || (route == "editor" && team.is_empty())
     {
         library.categories = store.categories()?;
     }
     if matches!(
         route,
-        "settings" | "settings-cache" | "category-sort" | "file-editor"
+        "settings" | "settings-cache" | "category-sort" | "file-editor" | "categories"
     ) && (store.dir != device.dir || route == "file-editor")
     {
         library.categories.extend(
@@ -112,6 +152,16 @@ fn window_library(
         );
     }
     match route {
+        "phrase-row" => {
+            let mut phrase = store.phrase(id)?;
+            ready.insert(id.to_owned(), local::materials_ready(&store, &phrase));
+            phrase.retain_summary();
+            library.phrases.push(phrase);
+            revisions.insert(
+                format!("phrase:{id}"),
+                local::revision(&store, "phrase", id)?,
+            );
+        }
         "editor" if team.is_empty() => {
             if id.is_empty() && library.settings.auto_phrase_background {
                 // 配色只取分类、顺序和颜色，不解码正文或检查素材。
@@ -174,11 +224,15 @@ fn window_library(
         _ => {}
     }
     let mut category_color_sources = HashMap::new();
-    if matches!(route, "settings" | "settings-cache") {
+    if matches!(route, "settings" | "settings-cache" | "categories") {
         category_color_sources = store.category_color_sources("phrase")?;
         category_color_sources.extend(device.category_color_sources("file")?);
+        if route == "categories" {
+            category_color_sources.retain(|_, source| source == "default");
+        }
     }
     Ok(ClientLibrary {
+        private_rows: None,
         category_color_sources,
         settings_revision: crate::settings_commands::revision(),
         library,
@@ -186,14 +240,22 @@ fn window_library(
         phrase_colors,
         library_id: local::identity(&store)?,
         private_revisions: revisions,
-        private_ready: HashMap::new(),
+        private_ready: ready,
         owner_label: local::meta(&store, "username")?,
     })
 }
 
-pub fn library(state: &AppState) -> Result<ClientLibrary> {
+pub fn library(state: &AppState, compact: bool) -> Result<ClientLibrary> {
     let store = state.store.lock().unwrap();
-    let mut library = store.library()?;
+    let index = compact.then(|| store.phrase_index()).transpose()?;
+    let mut library = Library {
+        categories: store.categories()?,
+        phrases: if compact { vec![] } else { store.phrases()? },
+        files: vec![], // get_library 在锁外单独取得设备文件视图。
+        common_phrases: store.common_phrases()?,
+        settings: store.settings()?,
+        data_dir: store.dir.to_string_lossy().into(),
+    };
     let device = state.device_store.lock().unwrap();
     if store.dir != device.dir {
         library.categories.extend(
@@ -204,25 +266,53 @@ pub fn library(state: &AppState) -> Result<ClientLibrary> {
         );
         library.settings = combined_settings(&store, &device)?;
     }
+    let mut category_color_sources = store.category_color_sources("phrase")?;
+    category_color_sources.extend(device.category_color_sources("file")?);
+    category_color_sources.retain(|_, source| source == "default");
+    let settings_revision = crate::settings_commands::revision();
+    drop(device);
+    let revisions = if compact {
+        let mut revisions = HashMap::new();
+        for item in &library.common_phrases {
+            revisions.insert(
+                format!("common:{}", item.id),
+                local::revision(&store, "common", &item.id)?,
+            );
+        }
+        revisions
+    } else {
+        local::revisions(&store)?
+    };
     let ready = library
         .phrases
         .iter()
         .map(|p| (p.id.clone(), local::materials_ready(&store, p)))
         .collect();
-    let mut category_color_sources = store.category_color_sources("phrase")?;
-    category_color_sources.extend(device.category_color_sources("file")?);
-    category_color_sources.retain(|_, source| source == "default");
-    Ok(ClientLibrary {
+    let mut result = ClientLibrary {
+        private_rows: None,
         category_color_sources,
         deletion_ids: None,
         phrase_colors: None,
-        settings_revision: crate::settings_commands::revision(),
+        settings_revision,
         library,
         library_id: local::identity(&store)?,
-        private_revisions: local::revisions(&store)?,
+        private_revisions: revisions,
         private_ready: ready,
         owner_label: local::meta(&store, "username")?,
-    })
+    };
+    if let Some(index) = index {
+        let mut ready = local::material_snapshot(&store)?;
+        drop(store);
+        result.private_rows = Some(
+            index
+                .entries
+                .iter()
+                .map(|e| CompactPhrase::new(e, Some(ready(&e.phrase))))
+                .collect(),
+        );
+        index.prewarm();
+    }
+    Ok(result)
 }
 #[tauri::command]
 pub fn get_private_status(state: State<AppState>) -> Result<private_sync::Status> {
@@ -528,7 +618,7 @@ pub fn apply_private_settings(
     }
     let settings = migrate_search_settings(settings)?;
     settings.validate()?;
-    crate::shortcut_conflict(&settings, &store.library()?.phrases)?;
+    crate::shortcut_conflict(&settings, &store.shortcut_phrases()?)?;
     crate::shortcut_conflict(
         &settings,
         &state

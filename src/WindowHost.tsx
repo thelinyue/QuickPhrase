@@ -75,6 +75,12 @@ async function loadPage(route: string): Promise<Page> {
   }
 }
 
+// 预热窗口只解析模块。等真实会话到达后再读库、注册表单和监听业务通知。
+if (location.hash.startsWith('#standby?')) {
+  const route = new URLSearchParams(location.hash.split('?')[1]).get('route');
+  if (route === 'editor') void loadPage(route).catch(() => {});
+}
+
 export function App() {
   const route = location.hash.slice(1).split('?')[0];
   // 主窗保留 Rust 的托盘隐藏语义；搜索清空确认已有 Rust 级写入／关窗互斥。
@@ -119,7 +125,14 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
   const ready = !!(library && Page && (!teamEditor || editorReady)) || !!error || !!loadError || (showSkeleton && !!layout);
   const present = reusable || params.has('present');
   const shown = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!layout) return;
+    document.documentElement.dataset.theme = layout.windowsTheme ? 'windows' : layout.theme || 'default';
+    document.documentElement.dataset.appearance = layout.appearance || 'light';
+    document.documentElement.style.setProperty('--phrase-size', `${layout.fontSize || 14}px`);
+  }, [layout?.theme, layout?.windowsTheme, layout?.appearance, layout?.fontSize]);
+  // 控件和外观提交后立即预约首帧，避免隐藏窗口绘制完内容后再等下一帧。
+  useLayoutEffect(() => {
     const native = !route || route === 'update' || route === 'search-history-confirm' || route === 'common-dock';
     if (shown.current || (!present && !native)) return;
     // 取数过慢时允许用户看到加载状态并关闭窗口。原生管理的窗口由 Rust 兜底。
@@ -178,12 +191,6 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
     document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('pointerdown', dismissPhrasePreview); document.removeEventListener('scroll', dismissPhrasePreview, true); document.removeEventListener('keydown', escape); };
   }, [route]);
-  useLayoutEffect(() => {
-    if (!layout) return;
-    document.documentElement.dataset.theme = layout.windowsTheme ? 'windows' : layout.theme || 'default';
-    document.documentElement.dataset.appearance = layout.appearance || 'light';
-    document.documentElement.style.setProperty('--phrase-size', `${layout.fontSize || 14}px`);
-  }, [layout?.theme, layout?.windowsTheme, layout?.appearance, layout?.fontSize]);
   useEffect(() => {
     if (route === 'phrase-preview' || route === 'shortcut-candidates') return;
     // 失焦窗口保留的 DOM activeElement 不能覆盖另一窗口的输入状态；OS 切窗也重新同步。
@@ -199,6 +206,8 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
     const retry = loadError ? undefined : () => { setStartedAt(performance.now()); void refresh(); };
     if (teamEditor) return <TeamEditorLoading id={params.get('id') || ''} phase={phase} error={loadError || error} retry={retry} />;
     if (route === 'settings') {
+      // 快速打开时窗口仍隐藏，避免为临时标题栏单独排版和绘制。
+      if (!showSkeleton && !error && !loadError && !shown.current) return null;
       if (showSkeleton) return <SettingsSkeleton phase={phase} tab={params.get('tab') || ''} onSelect={setSelectedTab} />;
       return <section className="client-window settings-window"><Titlebar title="设置" minimize />
         {(error || loadError) && <LoadingError message={loadError || error} retry={retry} />}

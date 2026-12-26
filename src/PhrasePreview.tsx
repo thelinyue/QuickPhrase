@@ -8,19 +8,21 @@ import { contentKey, type Phrase } from './types';
 interface PreviewPayload { source?: string; sizes?: Record<string, number>; phrase: Phrase; fontSize: number; titleColor: string; theme: string; appearance?: import('./types').Appearance; maxHeight: number }
 type HoverState = { timer?: ReturnType<typeof setTimeout>; triggered: boolean };
 let activeHover: HoverState | undefined;
+let lastPreview: { key: string; left: number } | undefined;
 /** 源窗口点击、滚动或Esc会同时取消延时请求，避免刚关闭后又被旧计时器打开。 */
 export function dismissPhrasePreview() {
+  lastPreview = undefined;
   if (activeHover) { clearTimeout(activeHover.timer); activeHover.timer = undefined; activeHover.triggered = true; }
   void call('hide_phrase_preview').catch(() => {});
 }
 
-/** 行高亮即时反馈，正文只在停留350毫秒后打开；离开行取消未执行请求，浮层的跨窗停留由原生层判断。 */
+/** 首次停留后才允许快速换行；掠过、发送和主动关闭不会开启连续预览。 */
 export function usePhraseHover(phrase: Phrase | undefined, busy: boolean, source?: string) {
   const hover = useRef<HoverState>({ triggered: false });
   const cancel = () => { clearTimeout(hover.current.timer); hover.current.timer = undefined; };
   const hide = () => { if (phrase) void call('hide_phrase_preview', { id: phrase.id }).catch(() => {}); };
   useEffect(() => {
-    if (busy) { cancel(); if (hover.current.triggered) hide(); }
+    if (busy) { lastPreview = undefined; cancel(); if (hover.current.triggered) hide(); }
     return () => { cancel(); if (hover.current.triggered) hide(); hover.current.triggered = false; if (activeHover === hover.current) activeHover = undefined; };
   }, [phrase && contentKey(phrase), busy, source]);
   const enter = (e: MouseEvent<HTMLDivElement>) => {
@@ -30,13 +32,20 @@ export function usePhraseHover(phrase: Phrase | undefined, busy: boolean, source
     const row = e.currentTarget;
     if (activeHover && activeHover !== hover.current) clearTimeout(activeHover.timer);
     activeHover = hover.current;
+    const key = contentKey(phrase);
+    const switching = lastPreview && lastPreview.key !== key && performance.now() - lastPreview.left < 180;
     hover.current.timer = setTimeout(() => {
       hover.current.timer = undefined; hover.current.triggered = true;
+      lastPreview = { key, left: -Infinity };
       const rect = row.getBoundingClientRect();
       void call('show_phrase_preview', { id: contentKey(phrase), ...(source ? { source } : {}), anchor: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } }).catch(() => {});
-    }, 350);
+    }, switching ? 100 : 240);
   };
-  return { onMouseEnter: enter, onMouseMove: enter, onMouseLeave: () => { cancel(); hover.current.triggered = false; if (activeHover === hover.current) activeHover = undefined; }, onMouseDown: () => { cancel(); hover.current.triggered = true; hide(); } };
+  return { onMouseEnter: enter, onMouseMove: enter, onMouseLeave: () => {
+    if (hover.current.triggered && phrase && lastPreview?.key === contentKey(phrase)) lastPreview.left = performance.now();
+    cancel(); hover.current.triggered = false;
+    if (activeHover === hover.current) activeHover = undefined;
+  }, onMouseDown: () => { lastPreview = undefined; cancel(); hover.current.triggered = true; hide(); } };
 }
 
 function PreviewImage({ path, name }: { path: string; name: string }) {

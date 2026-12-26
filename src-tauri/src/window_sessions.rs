@@ -43,6 +43,8 @@ impl Sessions {
     }
     pub fn destroyed(&self, label: &str) {
         self.0.lock().unwrap().remove(label);
+        // 显式释放后立即允许下一次预热，旧计时器也不能回收随后创建的宿主。
+        self.1.lock().unwrap().take_if(|(route, _)| route == label);
     }
 }
 
@@ -61,12 +63,25 @@ pub fn begin_window_session(
     sessions: State<Sessions>,
     route: String,
     query: String,
+    standby: Option<bool>,
 ) -> Result<&'static str, String> {
     if !reusable(&route) {
         return Err("不支持复用此窗口。".into());
     }
     let existing = app.get_webview_window(&route);
     update_activity::ensure_idle()?;
+    if standby.unwrap_or(false) {
+        // 指向入口时只准备一个空宿主，不能抢占其他空闲宿主或覆盖编辑会话。
+        if !matches!(route.as_str(), "settings" | "editor")
+            || existing.is_some()
+            || sessions.1.lock().unwrap().is_some()
+        {
+            return Ok("skip");
+        }
+        sessions.0.lock().unwrap().insert(route.clone(), None);
+        schedule_release(app, &sessions, &route, Duration::from_secs(15));
+        return Ok("create");
+    }
     sessions.release_except(&app, &route);
     {
         let mut entries = sessions.0.lock().unwrap();
@@ -85,6 +100,68 @@ pub fn begin_window_session(
         return Ok("reused");
     }
     Ok("create")
+}
+
+// 在主窗所属 UI 线程复用 WebView2 环境，控制器、页面和关闭保护仍由设置窗独立持有。
+#[tauri::command]
+pub async fn open_settings_window(
+    app: tauri::AppHandle,
+    query: String,
+    standby: bool,
+) -> Result<&'static str, String> {
+    let main = app.get_webview_window("main").ok_or("主窗口已关闭。")?;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    main.with_webview(move |view| {
+        let result = (|| {
+            let status = begin_window_session(
+                app.clone(),
+                app.state(),
+                "settings".into(),
+                query.clone(),
+                Some(standby),
+            )?;
+            if status != "create" {
+                return Ok(status);
+            }
+            let url = if standby {
+                "index.html#standby?route=settings".to_owned()
+            } else {
+                format!("index.html#settings?{query}&reusable=1")
+            };
+            let result = settings_builder(&app, url)
+                .with_environment(view.environment())
+                .build();
+            if let Err(error) = result {
+                app.state::<Sessions>().destroyed("settings");
+                return Err(format!("无法创建设置窗口，请重新打开：{error}"));
+            }
+            Ok("opened")
+        })();
+        let _ = send.send(result);
+    })
+    .map_err(|e| format!("设置窗口初始化失败：{e}"))?;
+    receive
+        .await
+        .map_err(|_| "设置窗口创建已中止。".to_owned())?
+}
+
+pub(crate) fn settings_builder(
+    app: &tauri::AppHandle,
+    url: String,
+) -> tauri::WebviewWindowBuilder<'_, tauri::Wry, tauri::AppHandle> {
+    tauri::WebviewWindowBuilder::new(app, "settings", tauri::WebviewUrl::App(url.into()))
+        .visible(false)
+        .focused(false)
+        .transparent(true)
+        .no_redirection_bitmap(true)
+        .background_color(tauri::window::Color(0, 0, 0, 0))
+        .title("设置 · 闪语")
+        .inner_size(594.0, 620.0)
+        .min_inner_size(480.0, 480.0)
+        .decorations(false)
+        .center()
+        .general_autofill_enabled(false)
+        .browser_accelerator_keys(false)
 }
 
 #[tauri::command]
@@ -115,9 +192,24 @@ pub fn finish_window_session(
     let app = window.app_handle().clone();
     sessions.release_except(&app, label);
     let delay = Duration::from_secs(if label == "editor" { 90 } else { 60 });
+    power(&window, true, false);
+    schedule_release(app, &sessions, label, delay);
+    let management = &state.native.management_windows;
+    match label {
+        "company-files" => management
+            .company
+            .store(0, std::sync::atomic::Ordering::Release),
+        "settings" => management
+            .settings
+            .store(0, std::sync::atomic::Ordering::Release),
+        _ => {}
+    }
+    Ok(())
+}
+
+fn schedule_release(app: tauri::AppHandle, sessions: &Sessions, label: &str, delay: Duration) {
     let deadline = Instant::now() + delay;
     *sessions.1.lock().unwrap() = Some((label.to_owned(), deadline));
-    power(&window, true, false);
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(delay).await;
         let queued = app.clone();
@@ -142,17 +234,6 @@ pub fn finish_window_session(
             }
         });
     });
-    let management = &state.native.management_windows;
-    match label {
-        "company-files" => management
-            .company
-            .store(0, std::sync::atomic::Ordering::Release),
-        "settings" => management
-            .settings
-            .store(0, std::sync::atomic::Ordering::Release),
-        _ => {}
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -217,6 +298,16 @@ pub fn main_visibility(app: &tauri::AppHandle, visible: bool, suspend: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn releasing_idle_window_frees_only_its_own_slot() {
+        let sessions = Sessions::default();
+        *sessions.1.lock().unwrap() = Some(("settings".to_owned(), Instant::now()));
+        sessions.destroyed("editor");
+        assert!(sessions.1.lock().unwrap().is_some());
+        sessions.destroyed("settings");
+        assert!(sessions.1.lock().unwrap().is_none());
+    }
 
     #[test]
     fn only_explicitly_idle_editors_allow_restart() {

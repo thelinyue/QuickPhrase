@@ -1,8 +1,8 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { listen } from '@tauri-apps/api/event';
+import { emitTo, listen } from '@tauri-apps/api/event';
 import type { Library, Settings, TeamStatus, TeamView } from './types';
-import { openWindow, useLibrary, useTeamView } from './api';
+import { openWindow, warmWindow, useLibrary, useTeamView } from './api';
 
 const windows = vi.hoisted(() => ({ getByLabel: vi.fn(), created: vi.fn(), invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: windows.invoke }));
@@ -12,7 +12,43 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({ WebviewWindow: class {
   constructor(label: string, options: { url: string }) { windows.created(label, options); }
   async once(event: string, callback: () => void) { if (event === 'tauri://created') callback(); }
 } }));
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+
+it('设置预热和直接打开共用原生创建入口，待用和新窗口均由页面就绪后显示', async () => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  windows.invoke.mockResolvedValueOnce('opened').mockResolvedValueOnce('reused').mockResolvedValueOnce('opened');
+  warmWindow('settings');
+  await openWindow('settings');
+  await openWindow('settings', '', '', '界面设置', 'A&B');
+  expect(windows.invoke).toHaveBeenNthCalledWith(1, 'open_settings_window', { query: '', standby: true });
+  expect(windows.invoke).toHaveBeenCalledTimes(3);
+  const [name, args] = windows.invoke.mock.calls[2];
+  expect(name).toBe('open_settings_window');
+  expect(args.standby).toBe(false);
+  expect(Object.fromEntries(new URLSearchParams(args.query))).toMatchObject({ tab: '界面设置', categoryId: 'A&B' });
+  expect(windows.getByLabel).not.toHaveBeenCalled();
+  expect(windows.created).not.toHaveBeenCalled();
+});
+
+it('连续点击设置时等待首帧，不提前展示隐藏窗口', async () => {
+  const panel = { isVisible: async () => false, show: vi.fn(), setFocus: vi.fn() };
+  windows.invoke.mockResolvedValueOnce('active');
+  windows.getByLabel.mockResolvedValueOnce(panel);
+  await openWindow('settings');
+  expect(panel.show).not.toHaveBeenCalled();
+  expect(panel.setFocus).not.toHaveBeenCalled();
+});
+
+it('设置已打开时恢复最小化并按入口定位，不另建会话', async () => {
+  const panel = { isMinimized: async () => true, unminimize: vi.fn(), show: vi.fn(), setFocus: vi.fn() };
+  windows.invoke.mockResolvedValueOnce('active');
+  windows.getByLabel.mockResolvedValueOnce(panel);
+  await openWindow('settings', '', '', '导出数据', 'abc', '', 'team');
+  expect(panel.unminimize).toHaveBeenCalledOnce();
+  expect(emitTo).toHaveBeenCalledWith('settings', 'settings-navigation', { tab: '导出数据', categoryId: 'abc', teamId: 'team' });
+  expect(panel.setFocus).toHaveBeenCalledOnce();
+  expect(windows.created).not.toHaveBeenCalled();
+});
 
 it('普通窗口先隐藏创建，由页面在主题就绪后显示', async () => {
   windows.getByLabel.mockResolvedValueOnce(null);
@@ -92,6 +128,33 @@ it('异步查询窗口期间切换个人库，编辑窗口仍携带入口原库�
   resolve('create'); await opening;
   const query = new URLSearchParams(windows.created.mock.calls[0][1].url.split('?')[1]);
   expect(query.get('libraryId')).toBe('original'); expect(query.get('categoryId')).toBe('root'); expect(query.get('groupId')).toBe('group');
+});
+
+it('紧凑列表保留修订和段数，单条通知合并刷新且迟到响应不能覆盖切库', async () => {
+  const events = new Map<string, (event: { payload: unknown }) => void>();
+  vi.mocked(listen).mockImplementation(async (name, handler) => { events.set(String(name), handler as (event: { payload: unknown }) => void); return () => {}; });
+  const row = ['one', 'root', null, '标题', '', '', '', 1, 3, [{ kind: 'text', text: '摘要' }], 3, false];
+  windows.invoke.mockResolvedValueOnce({ libraryId: 'a', phrases: [], privateRows: [row], files: [] });
+  const hook = renderHook(() => useLibrary());
+  await waitFor(() => expect(hook.result.current.library?.phrases[0].segments.length).toBe(3));
+  const initial = hook.result.current.library!.phrases[0];
+  expect(initial.ready).toBe(false);
+  expect(initial.contentRef?.revision).toBe(3);
+  const edit = () => events.get('library-changed')!({ payload: { libraryId: 'a', route: 'phrase-row', id: 'one' } });
+  const patch = { libraryId: 'a', phrases: [{ ...initial, title: '新版' }], privateReady: { one: true }, privateRevisions: { 'phrase:one': 4 } };
+  windows.invoke.mockResolvedValueOnce(patch);
+  act(() => { edit(); edit(); });
+  await waitFor(() => expect(hook.result.current.library?.phrases[0].contentRef?.revision).toBe(4));
+  expect(hook.result.current.library?.phrases[0].ready).toBe(true);
+  expect(windows.invoke.mock.calls.map(([name]) => name)).toEqual(['get_library', 'get_window_library']);
+  let finish!: (result: unknown) => void;
+  windows.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  act(edit); await waitFor(() => expect(finish).toBeDefined());
+  windows.invoke.mockResolvedValueOnce({ libraryId: 'b', phrases: [], files: [] });
+  await act(() => hook.result.current.refresh());
+  await act(async () => finish(patch));
+  expect(hook.result.current.library?.libraryId).toBe('b');
+  expect(hook.result.current.library?.phrases).toEqual([]);
 });
 
 it('设置通知不读取整库，迟到整库响应不覆盖新设置，旧账号通知不改变当前库', async () => {

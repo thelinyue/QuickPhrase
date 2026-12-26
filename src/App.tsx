@@ -8,7 +8,7 @@ import { useWrappedRows } from './useWrappedRows';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { confirm } from '@tauri-apps/plugin-dialog';
-import { call, openWindow, useTeams, useTeamView } from './api';
+import { call, openWindow, warmWindow, useTeams, useTeamView } from './api';
 import { Button, IconButton, CategoryColorGrid, CategoryPicker, FormDialog, Icon, PhraseBackgroundField, useEnterSubmit, type DialogSpec } from './ui';
 import { categoryStyle, nextGroupColor, type ColorPreview } from './categoryColors';
 import { CategoryNameInput } from './CategoryNameInput';
@@ -32,7 +32,7 @@ import { usePhraseDrag } from './usePhraseDrag';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
 import { categoryLabel, contentKey, searchHitKey, searchDeliveryKey, labelOf, type CompanyView, type Category, type DeliveryReport, type Library, type LinkedFile, type Phrase, type SearchHit, type TargetContext, type TeamView } from './types';
 
-type MenuItem = { label: string; action: () => unknown; enabled?: boolean; nextPage?: boolean; danger?: boolean; setting?: never }
+type MenuItem = { label: string; action: () => unknown; enabled?: boolean; nextPage?: boolean; danger?: boolean; editor?: boolean; setting?: never }
   | { label: string; setting: 'showCommon' | 'showSearch' } | null;
 type MainSetting = 'dock' | 'pinned' | 'showCommon' | 'showSearch';
 interface Menu {
@@ -46,10 +46,11 @@ interface Menu {
 // 搜索结果的菜单属于同一次搜索交互，获得焦点不能卸载结果；其他菜单仍按离开搜索处理。
 const searchInteractionSelector = '#search-bar,.search-history,.search-panel,[data-search-menu="true"]';
 
-async function searchAll(query: string, library: Library): Promise<SearchHit[]> {
+async function searchAll(query: string, library: Library, active: () => boolean): Promise<SearchHit[]> {
   const args = { query, scope: 'all' };
   if (!library.libraryId || library.phrases.length <= 100) return call('search_scoped_content', args);
   const hits = await call<(SearchHit | [string, number, string?, number?, string?])[]>('search_scoped_content', { ...args, summaryLibraryId: library.libraryId });
+  if (!active()) return [];
   if (!hits.some(Array.isArray)) return hits as SearchHit[];
   const summaries = new Map(library.phrases.map(phrase => [phrase.id, phrase]));
   const results: SearchHit[] = [];
@@ -372,14 +373,14 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   useEffect(() => {
     if (!query.trim() || composing.current) { if (!query.trim()) setResults([]); return; }
     let active = true; setSearching(true); setSearchFailed(false);
-    const timer = setTimeout(() => { void searchAll(query, privateLibrary).then(hits => {
+    const timer = setTimeout(() => { void searchAll(query, privateLibrary, () => active).then(hits => {
       if (!active) return;
       const found = orderSearchResults(hits);
       const selected = searchSelection.current;
       setSearchIndex(Math.max(0, found.findIndex(hit => !!selected && searchHitKey(hit) === searchHitKey(selected))));
       setResults(found);
       setSearchSource({ query, scope: searchScope, source: searchStamp, valid: true }); setSearching(false);
-    }).catch(e => { if (active) { setSearchSource(previous => previous ? { ...previous, valid: false } : null); setMessage(String(e)); setSearching(false); setSearchFailed(true); } }); }, 100);
+    }).catch(e => { if (active) { setSearchSource(previous => previous ? { ...previous, valid: false } : null); setMessage(String(e)); setSearching(false); setSearchFailed(true); } }); }, 40);
     return () => { active = false; clearTimeout(timer); };
   }, [query, searchScope, searchStamp, compositionVersion, searchVersion]);
   useEffect(() => { const close = (e: globalThis.MouseEvent) => { if (!(e.target as Element).closest('.context-menu,.display-options-trigger')) setMenu(null); }; const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !composing.current && !document.querySelector('dialog[open]')) { if (document.querySelector('.context-menu')) { e.preventDefault(); setMenu(null); menuTrigger.current?.focus(); } else { clearSearch(); setHistoryActive(false); } } }; const blur = () => setMenu(null); window.addEventListener('blur', blur); document.addEventListener('pointerdown', close); document.addEventListener('keydown', escape); return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); window.removeEventListener('blur', blur); }; }, []);
@@ -402,7 +403,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       groupId = heading.dataset.groupId || '';
     }
     popup(kind === 'phrase' ? [
-      { label: '新增话术', enabled: hasCategory && canEdit, action: () => openWindow('editor', '', '', '', root, groupId, teamId) },
+      { label: '新增话术', editor: true, enabled: hasCategory && canEdit, action: () => openWindow('editor', '', '', '', root, groupId, teamId) },
       ...cloudItems(hasCategory ? root : '', groupId),
       { label: '新增二级分类', enabled: hasCategory && canEdit, action: () => categoryDialog(root, 'phrase') },
     ] : [{ label: '关联文件', enabled: hasCategory, action: () => openWindow('file-editor', '', '', '', fileCategory) }, { label: '刷新', action: refresh }], e.clientX, e.clientY);
@@ -436,7 +437,6 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       const background = parentId && current.settings.autoGroupColor ? nextGroupColor(current.categories.map(c => ({ ...c, background: displayedColor(c) })), parentId, current.settings.groupColorMode) : '';
       const id = await saveCategory({ id: '', name, kind: categoryKind, parentId, position: current.categories.length, background }, background ? 'auto' : undefined);
       if (id && !parentId) { if (categoryKind === 'phrase') setRoot(id); else setFileCategory(id); }
-      if (id) await refresh();
     } });
   }
   function startRename(c: Category) {
@@ -450,7 +450,6 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
         const latest = libraryRef.current.categories.find(item => item.id === c.id);
         if (renameScopeRef.current !== edit.scope || !latest || !canRename(latest)) throw new Error('分类或编辑权限已变化，请重新选择。');
         await saveCategory({ ...latest, name });
-        await refresh();
       }}
       close={restoreFocus => {
         setRename(current => current === edit ? undefined : current);
@@ -485,7 +484,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       const latest = libraryRef.current.categories.find(item => item.id === category.id);
       if (!latest || latest.readOnly || (latest.kind === 'phrase' && !writableCategory(latest.id))) throw new Error('分类或编辑权限已变化，请刷新后重试。');
       if (teamId && latest.kind === 'phrase' && latest.background === background) return;
-      if (await saveCategory({ ...latest, background }, 'manual')) await refresh();
+      await saveCategory({ ...latest, background }, 'manual');
     });
   }
   async function deleteCategory(c: Category) {
@@ -529,7 +528,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     ], x, y, { primary: true, colors: c }); return; }
     const targets = roots.filter(v => !v.readOnly && v.id !== (c.parentId || c.id));
     const items: MenuItem[] = [
-      { label: '新增话术', action: () => newPhrase(c) },
+      { label: '新增话术', editor: true, action: () => newPhrase(c) },
       ...cloudItems(c.parentId || c.id, c.id),
       { label: '新增同级分类', action: () => categoryDialog(c.parentId, c.kind) },
       { label: '重命名', action: () => startRename(c) },
@@ -572,7 +571,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       );
     } else {
       const newPhraseAt = (tab = '') => openWindow('editor', '', '', tab, p.rootId, p.groupId || '', sourceTeam);
-      if (canEdit) items.push({ label: '编辑话术', action: () => sourceTeam ? openWindow('editor', p.id, '', '', '', '', sourceTeam) : openWindow('editor', p.id) });
+      if (canEdit) items.push({ label: '编辑话术', editor: true, action: () => sourceTeam ? openWindow('editor', p.id, '', '', '', '', sourceTeam) : openWindow('editor', p.id) });
       if (!sourceTeam) items.push(page('话术设置', [
         { label: '标题背景色', action: () => setDialog({ title: '标题背景色', fields: <PhraseBackgroundField initial={p.background} title={p.title} ink={p.color} defaultInk={settings.titleColor} />, onSubmit: async f => { await call('change_phrase_metadata', { key, background: String(f.get('background')) }); } }) },
         { label: '自定义快捷键', action: () => setShortcutPhrase(p) },
@@ -667,7 +666,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     const editable = !!c && writableCategory(c.id);
     const transfer = roots.filter(category => !category.readOnly).length > 1;
     const home: MenuItem[] = [
-      { label: '新增话术', enabled: editable, action: () => c && newPhrase(c) },
+      { label: '新增话术', editor: true, enabled: editable, action: () => c && newPhrase(c) },
       ...cloudItems(c?.id || ''),
       { label: '新增二级分类', enabled: editable, action: () => c && categoryDialog(c.id, 'phrase') },
       { label: '管理当前分类', nextPage: true, enabled: !!c || !!teamId, action: () => switchCategoryPage(true) },
@@ -738,7 +737,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     const path = p && (specialSource || p.contentRef?.source === 'member')
       ? [specialSource, categoryNames.get(p.rootId), categoryNames.get(p.groupId || '')].filter(Boolean).join(' / ') : undefined;
     return <PhraseRow canReorder={canReorder} previewSource={hit?.previewSource || path} material={materials.get(f?.cloud?.assetId || deliveryKey)} source={hit?.sourceLabel} snippet={hit?.snippet} action={operationRow?.scope === noticeScope && operationRow.key === deliveryKey ? operationRow.state : undefined} key={hit ? searchHitKey(hit) : id} deliveryKey={sorting ? undefined : deliveryKey} sendDirection={settings.dockSide === 'left' ? 'right' : 'left'} phrase={p || undefined} file={f || undefined} index={index} settings={settings} selected={isSearch ? index === searchIndex : f ? selectedFiles.includes(id) : selected === id || phraseClicks.highlighted.includes(deliveryKey)} query={isSearch ? [query, hit?.matched].filter(Boolean).join(' ') : undefined} busy={busy || sorting || (isSearch && searchPending)} reorder={reorder}
-      onPhraseClick={ordinaryPhrase ? detail => { setSelected(''); phraseClicks.press(deliveryKey, detail); } : undefined}
+      onPhraseClick={ordinaryPhrase ? detail => { setSelected(''); phraseClicks.press(deliveryKey, detail, p?.ready === false); } : undefined}
       onSelect={e => { if (f && !isSearch) selectFile(f, e); else setSelected(id); if (isSearch) setSearchIndex(index); }} onDeliver={(mode, triggerKey) => { if (isSearch && searchGuard.current.pending) return; if (ordinaryPhrase) phraseClicks.cancel(); void deliver(deliveryKey, f ? 'file' : 'phrase', mode, triggerKey, isSearch ? searchUsage() : undefined); }} onContext={e => { if (isSearch && searchPending) { e.preventDefault(); return; } p ? phraseMenu(p, e, isSearch) : fileMenu(f!, e, isSearch); }} />;
   };
   // 一次按二级分类归组。键盘、序号和素材预取使用完整顺序，滚动只更新行组件。
@@ -795,13 +794,6 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     : visible.slice(0, 10).map(item => item.phrase ? contentKey(item.phrase) : null));
   const sequenceLoading = sorting || !!(teamId && !teamView) || pendingScope.current !== null || !!(settings.showSearch && historyActive && query.trim() && searchPending);
   useEffect(() => { void call('sync_sequence_map', { ids: JSON.parse(sequenceIds), loading: sequenceLoading, generation: ++sequenceGeneration.current }).catch(e => setMessage(String(e))); }, [sequenceIds, sequenceLoading]);
-  useEffect(() => { if (!teamId || !teamView) return; const ids = visible.filter(v => v.kind === 'phrase').map(v => v.id); const visibleRows = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-row]') || [])].filter(e => { const rect = e.getBoundingClientRect(); return rect.bottom > 0 && rect.top < innerHeight; }).map(e => e.dataset.row!); void call('preload_team_images', { teamId, ids: [...visibleRows, ...ids.filter(id => !visibleRows.includes(id))] }).catch(() => {}); }, [teamId, root, collapsed, sequenceIds]);
-  useEffect(() => {
-    if (teamId || teamStatus.offline) return;
-    const ids = [...new Set([...(settings.showSearch && query.trim() ? results.filter(h => h.phrase?.contentRef?.source === 'member').map(h => h.id) : []), ...visible.filter(v => v.id.startsWith('member:')).map(v => v.id)])];
-    if (ids.length) void call('download_member_materials', { ids, attachments: false }).catch(() => {});
-  }, [teamId, root, collapsed, sequenceIds, teamStatus.offline]);
-  useEffect(() => { if (teamId || !privateLibrary.libraryId) return; const visibleRows = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-row]') || [])].filter(e => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; }).map(e => e.dataset.row!); const visibleIds = [...visibleRows, ...visible.filter(item => item.kind === 'phrase').map(item => item.id)]; const background = privateLibrary.phrases.filter(p => p.rootId === root).map(p => p.id); void call('download_private_materials', { ids: [...new Set([...visibleIds, ...background])].filter(id => !id.startsWith('member:')) }).catch(() => {}); }, [teamId, root, sequenceIds, privateLibrary.libraryId]);
   function listKey(event: React.KeyboardEvent<HTMLDivElement>) {
     if (sorting || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || (event.target as Element).closest('.row-send,.group-toggle,.group-edit,.reorder-grip')) return;
     if (kind === 'file' && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); setSelectedFiles(visible.map(item => item.id)); return; }
@@ -867,7 +859,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
         : content.length ? content : <div className="empty-state">
           <img className="empty-illustration" src={`/illustrations/${kind === 'phrase' ? 'phrase' : 'files'}-empty.png`} width="96" height="96" alt="" draggable={false} />
           <span>{!hasCategory ? '还没有一级分类' : kind === 'phrase' ? '这个分类还没有话术' : '还没有关联文件'}</span>
-          <Button variant="ghost" disabled={kind === 'phrase' && !canEdit} onClick={() => hasCategory ? run(newContent) : categoryDialog()}>{!hasCategory ? '新增一级分类' : kind === 'phrase' ? '新增话术' : '新增关联文件'}</Button>
+          <Button variant="ghost" disabled={kind === 'phrase' && !canEdit} onPointerEnter={() => { if (kind === 'phrase' && hasCategory && canEdit) warmWindow('editor'); }} onClick={() => hasCategory ? run(newContent) : categoryDialog()}>{!hasCategory ? '新增一级分类' : kind === 'phrase' ? '新增话术' : '新增关联文件'}</Button>
         </div>}
     </div>
     {settings.showSearch && historyActive && <div className="search-backdrop" aria-hidden="true" />}
@@ -899,7 +891,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
           else if (notices.current) notices.dismiss(notices.current.id);
         }} >{showPending && !!pendingDelivery?.remaining && <RemainingSegments notice={pendingDelivery.id} refresh={pendingDeliveries.refresh} />}</FooterNotice> : <span className="footer-spacer" data-bound={targetStatus === '企微 · 已吸附'} data-tauri-drag-region>{targetStatus}</span>}
       {(busy || deliveryProgress.operation) && <Button variant="ghost" className="stop-delivery" disabled={!deliveryProgress.operation} onClick={() => run(() => call('cancel_delivery', { operationId: deliveryProgress.operation }))}>停止</Button>}
-      <IconButton aria-label="设置" title="设置" className="settings-button" onClick={() => run(() => openWindow('settings'))}><Icon name="settings" /></IconButton></footer>
+      <IconButton aria-label="设置" title="设置" className="settings-button" onPointerEnter={() => warmWindow('settings')} onClick={() => run(() => openWindow('settings'))}><Icon name="settings" /></IconButton></footer>
     {menu && <div className={`context-menu${menu.primary || menu.phrase ? ' category-context-menu' : ''}`} data-search-menu={menu.search} role="menu" tabIndex={-1} style={menu.bottom === undefined ? { left: menu.x, top: menu.y, maxHeight: Math.max(0, innerHeight - menu.y - 2) } : { left: menu.x, bottom: menu.bottom, maxHeight: Math.max(0, innerHeight - menu.bottom - 2) }} onKeyDown={e => {
       if ((menu.categoryPage?.manage || menu.phrasePage) && (e.key === 'Escape' || e.key === 'ArrowLeft')) { e.preventDefault(); backFromMenuPage(); return; }
       if (e.key === 'ArrowRight' && e.target instanceof HTMLButtonElement && e.target.matches('.category-menu-next')) { e.preventDefault(); e.target.click(); return; }
@@ -914,7 +906,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : e.key === 'ArrowDown' ? (index + 1) % buttons.length : index < 0 ? buttons.length - 1 : (index - 1 + buttons.length) % buttons.length;
       buttons[next]?.focus();
     }}>{(menu.phrasePage?.title || (menu.categoryPage?.manage && menu.categoryPage.title)) && <Button variant="ghost" role="menuitem" aria-label={`返回，${menu.phrasePage?.title || menu.categoryPage?.title}`} className="category-menu-back" onClick={backFromMenuPage}><span aria-hidden="true">‹</span>{menu.phrasePage?.title || menu.categoryPage?.title}</Button>}
-      {menu.items.map((item, i) => item?.setting ? <Button variant="ghost" key={item.setting} role="menuitemcheckbox" aria-checked={!!settings[item.setting]} disabled={settingsSave.busy(item.setting)} aria-busy={settingsSave.busy(item.setting)} onClick={() => changeSettings(item.setting!)}>{item.label}</Button> : item ? <Button variant="ghost" key={i} role="menuitem" danger={item.danger} className={item.nextPage ? 'category-menu-next' : undefined} disabled={item.enabled === false} onClick={() => { if (!item.nextPage) setMenu(null); run(item.action); }}>{item.label}</Button> : <div className="menu-separator" key={i} />)}
+      {menu.items.map((item, i) => item?.setting ? <Button variant="ghost" key={item.setting} role="menuitemcheckbox" aria-checked={!!settings[item.setting]} disabled={settingsSave.busy(item.setting)} aria-busy={settingsSave.busy(item.setting)} onClick={() => changeSettings(item.setting!)}>{item.label}</Button> : item ? <Button variant="ghost" key={i} role="menuitem" danger={item.danger} className={item.nextPage ? 'category-menu-next' : undefined} disabled={item.enabled === false} onPointerEnter={item.editor && item.enabled !== false ? () => warmWindow('editor') : undefined} onClick={() => { if (!item.nextPage) setMenu(null); run(item.action); }}>{item.label}</Button> : <div className="menu-separator" key={i} />)}
       {menu.colors && (!menu.categoryPage || menu.categoryPage.manage) && <div className="category-menu-colors" role="group" aria-label="分类背景色">
         <CategoryColorGrid menu value={displayedColor(menu.colors)} onPreview={setMenuPreview} onChange={color => applyCategoryColor(menu.colors!, color)} />
         <Button variant="ghost" role="menuitemradio" aria-checked={!displayedColor(menu.colors)} onClick={() => applyCategoryColor(menu.colors!, '')}>默认背景</Button>

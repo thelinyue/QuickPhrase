@@ -1,4 +1,4 @@
-import type { KeyboardEvent, MouseEvent, PointerEvent } from 'react';
+import { memo, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { IconButton, FileIcon, Highlight, Icon, phraseTitleStyle, useEnterSubmit } from './ui';
 import { usePhraseHover } from './PhrasePreview';
 import { labelOf, textOf, type Phrase, type LinkedFile, type Settings } from './types';
@@ -12,16 +12,6 @@ export function PhraseRow({ canReorder, previewSource, material, source, snippet
   const hover = usePhraseHover(phrase, busy, previewSource || source);
   const enterSubmit = useEnterSubmit();
   const label = file?.name || (phrase ? labelOf(phrase) : '');
-  const imageCount = phrase?.segments.flatMap(segment => segment.blocks).filter(block => block.kind === 'image').length || 0;
-  const hasImage = imageCount > 0;
-  const hasFile = phrase?.segments.some(segment => segment.blocks.some(block => block.kind === 'file'));
-  // 纯文字不再占用图标列，混排时优先提示图片。
-  const phraseIcon = hasImage ? 'phrase-image' : hasFile ? 'phrase-file' : null;
-  const body = phrase ? textOf(phrase).trim().replace(/\s+/g, ' ') : '';
-  const title = file?.name || phrase?.title.trim() || (!body && hasImage && !hasFile ? imageCount + ' 张图片' : '') || (phrase && (!settings.showPreview || !textOf(phrase).trim()) ? label : '');
-  const extension = file ? /\.[a-z0-9]{1,12}$/i.exec(title) : null;
-  const terms = query?.trim().toLowerCase().split(/\s+/).filter(Boolean) || [];
-  const matchedFiles = phrase?.segments.flatMap(s => s.blocks).filter(b => b.kind !== 'text' && terms.some(t => b.name.toLowerCase().includes(t))).map(b => b.kind !== 'text' ? b.name : '').join(' · ') || '';
   // 旧版以橙色写入默认色；保留原记录，渲染时让旧默认色和新空值共同跟随全局设置。
   return <div className={`content-row${file ? ' file-row' : ''}${selected || reorder?.picked ? ' selected' : ''}`} data-phrase-click={onPhraseClick ? '' : undefined} data-action={action} role="option" aria-selected={selected || !!reorder?.picked} tabIndex={0} data-row={file?.id || phrase?.id} data-row-index={index} data-drag-phrase={reorder ? phrase?.id : undefined} data-drop-ungrouped={reorder && !phrase?.groupId ? phrase?.rootId : undefined} data-drop={reorder?.drop} {...hover}
     onPointerDown={reorder?.press} onClick={e => {
@@ -51,9 +41,27 @@ export function PhraseRow({ canReorder, previewSource, material, source, snippet
         {action && <Icon name={action === 'submitted' ? 'check' : action === 'working' ? 'refresh' : 'warning'} />}
       </IconButton>
     </span>
+    <RowContent {...{ phrase, file, settings, query, label, snippet, source, material }} highlighted={!onPhraseClick && selected} />
+  </div>;
+}
+
+// 外层回调随选区和拖拽变化，正文与高亮只在显示内容发生变化时重绘。
+const RowContent = memo(function RowContent({ phrase, file, settings, query, label, snippet, source, material, highlighted }:
+  Pick<Props, 'phrase' | 'file' | 'settings' | 'query' | 'snippet' | 'source' | 'material'> & { label: string; highlighted: boolean }) {
+  const imageCount = phrase?.segments.flatMap(segment => segment.blocks).filter(block => block.kind === 'image').length || 0;
+  const hasImage = imageCount > 0;
+  const hasFile = phrase?.segments.some(segment => segment.blocks.some(block => block.kind === 'file'));
+  // 纯文字不再占用图标列，混排时优先提示图片。
+  const phraseIcon = hasImage ? 'phrase-image' : hasFile ? 'phrase-file' : null;
+  const body = phrase ? textOf(phrase).trim().replace(/\s+/g, ' ') : '';
+  const title = file?.name || phrase?.title.trim() || (!body && hasImage && !hasFile ? imageCount + ' 张图片' : '') || (phrase && (!settings.showPreview || !body) ? label : '');
+  const extension = file ? /\.[a-z0-9]{1,12}$/i.exec(title) : null;
+  const terms = query?.trim().toLowerCase().split(/\s+/).filter(Boolean) || [];
+  const matchedFiles = terms.length && phrase?.segments.flatMap(s => s.blocks).filter(b => b.kind !== 'text' && terms.some(t => b.name.toLowerCase().includes(t))).map(b => b.kind !== 'text' ? b.name : '').join(' · ') || '';
+  return <>
     {file && <span className="row-icon"><FileIcon path={file.path || file.sourceName || file.name} /></span>}
     <span className="row-copy">
-    {title && (file || settings.showTitle !== false || !phrase || !textOf(phrase).trim() || terms.some(t => title.toLowerCase().includes(t))) && <span className="row-title" title={file || !settings.showPreview ? title : undefined} style={file || (!onPhraseClick && selected && !phrase?.background) ? undefined : phraseTitleStyle(phrase?.color, settings.titleColor, phrase?.background)}><Highlight text={title} query={query} suffixStart={extension && extension.index > 0 ? extension.index : undefined} /></span>}
+    {title && (file || settings.showTitle !== false || !phrase || !body || terms.some(t => title.toLowerCase().includes(t))) && <span className="row-title" title={file || !settings.showPreview ? title : undefined} style={file || (highlighted && !phrase?.background) ? undefined : phraseTitleStyle(phrase?.color, settings.titleColor, phrase?.background)}><Highlight text={title} query={query} suffixStart={extension && extension.index > 0 ? extension.index : undefined} /></span>}
     {phrase && (settings.showPreview || matchedFiles) && <span className="row-preview">{settings.showPreview && <Highlight text={snippet || body} query={query} />}{matchedFiles && <>{settings.showPreview && ' · '}<Highlight text={matchedFiles} query={query} /></>}</span>}
     {phrase?.shortcut && <span className="row-shortcut" title={phrase.shortcut}>{phrase.shortcut.replaceAll('+', ',')}</span>}
     </span>
@@ -63,5 +71,5 @@ export function PhraseRow({ canReorder, previewSource, material, source, snippet
     {file && !query && <span className="row-source">{file.cloud ? '云端' : '本地'}</span>}
     {file && (file.status || file.missing) && <span className="row-status">{material || file.status || '文件失效'}</span>}
     {phrase?.ready === false && <span className="row-status" title={material || '使用时自动下载'}>{material || '未缓存'}</span>}
-  </div>;
-}
+  </>;
+});

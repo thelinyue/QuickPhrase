@@ -35,6 +35,17 @@ afterEach(() => { cleanup(); events.clear(); vi.clearAllMocks(); });
 async function openCommands() { fireEvent.click(screen.getByRole('tab', { name: '云命令' })); await screen.findByRole('button', { name: /安装工具.*Linux/ }); await screen.findByRole('button', { name: '复制命令' }); }
 function maintainer() { status = { ...status, user: { ...viewer, cloudCommandPermissions: { canUse: true, canManage: true, version: 1 } } }; }
 
+it('只请求连续输入的最终关键词，同一修订的命令正文直接复用', async () => {
+  render(<CloudCenter />); await openCommands();
+  const input = screen.getByRole('textbox', { name: '搜索云命令' });
+  for (const value of ['安', '安装', '安装工具']) fireEvent.change(input, { target: { value } });
+  expect(screen.queryByRole('button', { name: '复制命令' })).toBeNull();
+  await screen.findByRole('button', { name: '复制命令' });
+  const requests = vi.mocked(call).mock.calls.filter(([name]) => name === 'get_cloud_commands');
+  expect(requests.map(([, args]) => (args?.query as { q: string }).q)).toEqual(['', '安装工具']);
+  expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'get_cloud_command')).toHaveLength(1);
+});
+
 it('目录和搜索慢加载时按列表占位，返回空结果再显示空态', async () => {
   let resolve!: (view: CloudCommandsView) => void;
   vi.mocked(call).mockImplementation(async (name, args) => name === 'get_cloud_commands' ? new Promise<CloudCommandsView>(done => { resolve = done; }) : api(name, args));

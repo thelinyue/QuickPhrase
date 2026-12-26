@@ -20,10 +20,19 @@ describe('正文悬停预览', () => {
   it('快速掠过不打开，停留后只读取当前行，系统正文提示不再重复出现', () => {
     vi.useFakeTimers(); render(<PhraseRow {...props} />); const row = screen.getByRole('option');
     fireEvent.mouseEnter(row); tick(200); fireEvent.mouseLeave(row); tick(500); expect(requests()).toHaveLength(0);
-    fireEvent.mouseEnter(row); tick(349); expect(requests()).toHaveLength(0); tick(1);
+    fireEvent.mouseEnter(row); tick(239); expect(requests()).toHaveLength(0); tick(1);
     fireEvent.mouseMove(row); tick(500); expect(requests()).toHaveLength(1); expect(requests()[0][1]?.id).toBe('A');
     expect(row.querySelector('.row-title')?.hasAttribute('title')).toBe(false);
     expect(row.querySelector('.row-preview')?.hasAttribute('title')).toBe(false);
+  });
+  it('打开后直接移入下一行只等待100毫秒', () => {
+    vi.useFakeTimers();
+    render(<><PhraseRow {...props} /><PhraseRow {...props} phrase={{ ...props.phrase!, id: 'B' }} /></>);
+    const [first, second] = screen.getAllByRole('option');
+    fireEvent.mouseEnter(first); tick(240); fireEvent.mouseLeave(first);
+    fireEvent.mouseEnter(second); tick(99); expect(requests()).toHaveLength(1);
+    tick(1); expect(requests()[1][1]?.id).toBe('B');
+    dismissPhrasePreview();
   });
   it('Esc或列表滚动关闭时取消未执行计时器，移动鼠标不会马上重开', () => {
     vi.useFakeTimers(); render(<PhraseRow {...props} />); const row = screen.getByRole('option');

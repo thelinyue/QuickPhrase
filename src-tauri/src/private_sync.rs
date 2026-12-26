@@ -530,19 +530,26 @@ pub fn localize(
     Ok(value)
 }
 pub fn binding_library(store: &Store, settings: Settings) -> Result<Library> {
-    let mut library = store.library()?;
-    library.settings = settings;
-    for p in &mut library.phrases {
-        if !p.shortcut.is_empty() {
-            let conflict = crate::native::parse_shortcut(&p.shortcut)
-                .map_or(true, |s| library.settings.shortcut_reserved(&s));
-            if conflict {
-                p.shortcut.clear();
-            }
+    // 序号热键由主窗的可见顺序表提供，只为真正有绑定的候选读取正文。
+    let mut phrases = store.shortcut_phrases()?;
+    phrases.retain(|p| {
+        crate::native::parse_shortcut(&p.shortcut).is_ok_and(|s| !settings.shortcut_reserved(&s))
+    });
+    if !phrases.is_empty() {
+        let library_id = local::identity(store)?;
+        for p in &mut phrases {
+            let rev = local::revision(store, "phrase", &p.id)?;
+            p.id = format!("private:{library_id}:phrase:{}:{rev}", p.id);
         }
-        p.id = local::content_key(store, "phrase", &p.id)?;
     }
-    Ok(library)
+    Ok(Library {
+        categories: store.categories()?,
+        phrases,
+        settings,
+        files: vec![],
+        common_phrases: vec![],
+        data_dir: String::new(),
+    })
 }
 impl PrivateSync {
     pub fn new(dir: &Path) -> Arc<Self> {
@@ -1357,44 +1364,33 @@ impl PrivateSync {
                 return Ok(());
             }
             let mut jobs = vec![];
-            let mut values = local::local_records(&store)?;
-            for id in ids {
-                let Some(value) = values.get_mut(&(wire::Kind::Phrase, id)) else {
-                    continue;
-                };
-                if let Some(value) = value {
-                    walk(value, &mut |b| {
-                        let path = b
-                            .get("path")
-                            .and_then(Value::as_str)
-                            .ok_or("素材路径缺失。")?;
-                        if b["kind"] == "file" && !attachments {
-                            return Ok(());
-                        }
-                        let asset = store
-                            .conn
-                            .query_row(
-                                "SELECT id,size,kind FROM sync_assets WHERE path=?1",
-                                [path],
-                                |r| {
-                                    Ok((
-                                        r.get::<_, String>(0)?,
-                                        r.get::<_, i64>(1)? as u64,
-                                        r.get::<_, String>(2)?,
-                                    ))
-                                },
-                            )
-                            .optional()
-                            .map_err(db_error)?;
-                        if let Some((id, size, kind)) = asset {
-                            if !std::fs::metadata(path)
-                                .is_ok_and(|m| m.is_file() && m.len() == size)
-                            {
-                                jobs.push((id, PathBuf::from(path), size, kind));
-                            }
-                        }
-                        Ok(())
-                    })?;
+            // 按话术主键取得关联素材。单个文件下载无需序列化整库及回收站。
+            let mut assets = store
+                .conn
+                .prepare_cached(
+                    "SELECT DISTINCT a.id,a.path,a.size,a.kind FROM segments s
+                 JOIN blocks b ON b.segment_id=s.id
+                 JOIN sync_assets a ON a.path=json_extract(b.content,'$.path')
+                 WHERE s.phrase_id=?1 AND json_extract(b.content,'$.kind') IN ('image','file')
+                   AND (?2 OR json_extract(b.content,'$.kind')='image')",
+                )
+                .map_err(db_error)?;
+            for id in &ids {
+                let rows = assets
+                    .query_map(params![id, attachments], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            PathBuf::from(row.get::<_, String>(1)?),
+                            row.get::<_, i64>(2)? as u64,
+                            row.get::<_, String>(3)?,
+                        ))
+                    })
+                    .map_err(db_error)?;
+                for row in rows {
+                    let job = row.map_err(db_error)?;
+                    if !std::fs::metadata(&job.1).is_ok_and(|m| m.is_file() && m.len() == job.2) {
+                        jobs.push(job);
+                    }
                 }
             }
             (
@@ -1428,11 +1424,20 @@ impl PrivateSync {
                         *this.error.lock().unwrap() = e.clone();
                     }
                 }
-                let _ = app.emit("library-changed", ());
-                this.emit(&app);
                 result
                 }
             })).buffer_unordered(2).collect::<Vec<_>>().await;
+        if !results.is_empty() {
+            if let [id] = ids.as_slice() {
+                let _ = app.emit(
+                    "library-changed",
+                    serde_json::json!({"route":"phrase-row", "libraryId":library_id, "id":id}),
+                );
+            } else {
+                let _ = app.emit("library-changed", ());
+            }
+            self.emit(&app);
+        }
         for result in results {
             result?;
         }

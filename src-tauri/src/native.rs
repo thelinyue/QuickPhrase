@@ -197,7 +197,8 @@ pub struct NativeState {
     pub(crate) delivery_focus: Mutex<Option<(u64, u32, TargetContext)>>,
     pub settings: RwLock<Settings>,
     pub(crate) main_frame_ready: AtomicBool,
-    pub bindings: RwLock<ShortcutBindings>,
+    // 低级键盘回调只克隆引用，候选正文由同一不可变快照持有。
+    pub bindings: RwLock<Arc<ShortcutBindings>>,
     pub candidates: Mutex<candidates::CandidateState>,
     trigger_input: Mutex<Option<TriggerInput>>,
     candidate_check_queued: AtomicBool,
@@ -258,7 +259,7 @@ impl NativeState {
             delivery_focus: Mutex::new(None),
             settings: RwLock::new(settings),
             main_frame_ready: AtomicBool::new(false),
-            bindings: RwLock::new(ShortcutBindings::default()),
+            bindings: RwLock::default(),
             candidates: Mutex::new(candidates::CandidateState::default()),
             trigger_input: Mutex::new(None),
             candidate_check_queued: AtomicBool::new(false),
@@ -539,6 +540,8 @@ impl NativeState {
             .ok_or("Windows服务尚未启动。")?
             .send(Control::Settings(Box::new(settings.clone()), tx))
             .map_err(|_| "Windows服务已停止。")?;
+        #[cfg(windows)]
+        platform::wake_monitor();
         rx.recv_timeout(std::time::Duration::from_secs(3))
             .map_err(|_| "Windows设置更新超时，请稍后重试。".to_string())?
     }
@@ -582,35 +585,14 @@ impl NativeState {
             || current.phrases != phrases
             || current.member_epoch != member_epoch
         {
-            *current = ShortcutBindings {
+            *current = Arc::new(ShortcutBindings {
                 generation: current.generation.wrapping_add(1),
                 keys: bindings,
                 phrases,
                 member_epoch,
-            };
+            });
         }
         Ok(())
-    }
-    /// 搜索仅放行序号组合键；编辑和模态输入由上下文校验整体暂停。
-    fn active_bindings(
-        &self,
-        search: bool,
-        snapshot: &ShortcutBindings,
-    ) -> Vec<(String, Shortcut)> {
-        let settings = self.settings.read().unwrap();
-        let mut bindings = if settings.custom_hotkeys && !search {
-            snapshot.keys.clone()
-        } else {
-            vec![]
-        };
-        if settings.sequence_hotkeys {
-            bindings.extend(
-                settings.sequence_bindings.iter().filter_map(|value| {
-                    parse_shortcut(value).ok().map(|key| (key.canonical(), key))
-                }),
-            );
-        }
-        bindings
     }
     pub fn show(&self, action: &str) {
         self.send_control(Control::Show(action.into()));
@@ -641,6 +623,10 @@ impl NativeState {
             .unwrap()
             .as_ref()
             .is_some_and(|tx| tx.send(action).is_ok());
+        #[cfg(windows)]
+        if sent {
+            platform::wake_monitor();
+        }
         if !sent {
             self.notify_error("窗口操作无法完成，Windows服务尚未启动或已经停止。".into());
         }
@@ -718,6 +704,13 @@ mod platform {
         },
     };
     static MONITOR_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
+    static FOLLOW_TARGET: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    static FRAME_CHANGED: AtomicBool = AtomicBool::new(false);
+    pub(super) fn wake_monitor() {
+        if let Some(thread) = MONITOR_THREAD.get() {
+            thread.unpark();
+        }
+    }
     static HOOK_STATE: OnceLock<Arc<NativeState>> = OnceLock::new();
     static FOCUS_HOOKS_READY: AtomicBool = AtomicBool::new(false);
     pub(crate) fn observes_focus_changes() -> bool {
@@ -1111,6 +1104,20 @@ mod platform {
             .lock()
             .unwrap();
         let previous = matcher.rebind(snapshot.generation, context);
+        // 搜索只放行序号组合键。借用不可变绑定，避免每个按键复制整张表。
+        let settings = state.settings.read().unwrap();
+        let custom = if settings.custom_hotkeys && !search {
+            snapshot.keys.as_slice()
+        } else {
+            &[]
+        };
+        let sequence: Vec<_> = settings
+            .sequence_bindings
+            .iter()
+            .take(if settings.sequence_hotkeys { 10 } else { 0 })
+            .filter_map(|value| parse_shortcut(value).ok().map(|key| (key.canonical(), key)))
+            .collect();
+        drop(settings);
         let mut action = matcher.event(
             event,
             if candidate_active || candidate_action.swallowed {
@@ -1119,7 +1126,7 @@ mod platform {
                 context
             },
             current_modifiers,
-            &state.active_bindings(search, &snapshot),
+            custom.iter().chain(&sequence),
             Instant::now(),
         );
         drop(matcher);
@@ -1336,6 +1343,21 @@ mod platform {
                 0,
                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
             );
+            let frame_hooks = [
+                (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+                (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
+            ]
+            .map(|(start, end)| {
+                SetWinEventHook(
+                    start,
+                    end,
+                    None,
+                    Some(frame_event),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            });
             FOCUS_HOOKS_READY.store(
                 focus_hooks.iter().all(|h| !h.is_invalid()),
                 Ordering::Release,
@@ -1352,10 +1374,33 @@ mod platform {
             if !minimize_hook.is_invalid() {
                 let _ = UnhookWinEvent(minimize_hook);
             }
-            for hook in focus_hooks.into_iter().filter(|hook| !hook.is_invalid()) {
+            for hook in focus_hooks
+                .into_iter()
+                .chain(frame_hooks)
+                .filter(|hook| !hook.is_invalid())
+            {
                 let _ = UnhookWinEvent(hook);
             }
             let _ = UnhookWindowsHookEx(mouse);
+        }
+    }
+    // 只唤醒已核验目标的跟随线程，忽略子控件、光标和自身移动；回调不查询窗口几何。
+    unsafe extern "system" fn frame_event(
+        _: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+        _: u32,
+        window: HWND,
+        object: i32,
+        child: i32,
+        _: u32,
+        _: u32,
+    ) {
+        if object == 0
+            && child == 0
+            && !window.0.is_null()
+            && FOLLOW_TARGET.load(Ordering::Acquire) == window.0 as i64
+            && !FRAME_CHANGED.swap(true, Ordering::AcqRel)
+        {
+            wake_monitor();
         }
     }
     unsafe extern "system" fn focus_event(
@@ -1483,6 +1528,7 @@ mod platform {
             let mouse = std::thread::spawn(move || listen_mouse(mouse_state));
             let mut dock = Dock::default();
             let mut last_delivery_target = None;
+            let mut last_move = None;
             while state.running.load(Ordering::Acquire) {
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     if msg.message == WM_HOTKEY {
@@ -1666,7 +1712,11 @@ mod platform {
                 }
                 let foreground = GetForegroundWindow();
                 let owned = pid(foreground) == std::process::id();
+                if FRAME_CHANGED.swap(false, Ordering::AcqRel) {
+                    last_move = Some(Instant::now());
+                }
                 dock.refresh_target(foreground);
+                FOLLOW_TARGET.store(dock.target.map_or(0, |h| h.0 as i64), Ordering::Release);
                 delivery_click::set_chat(dock.target.map_or(0, |h| h.0 as i64));
                 // 快捷搜索在显示前已核验并固定目标，不能用上一轮巡检的外部窗口覆盖它。
                 if owned
@@ -1781,7 +1831,9 @@ mod platform {
                         );
                     }
                 }
-                std::thread::park_timeout(Duration::from_millis(30));
+                // 移动事件丢失时短时补采，停稳后恢复常规巡检。
+                let moving = last_move.is_some_and(|t| t.elapsed() < Duration::from_millis(80));
+                std::thread::park_timeout(Duration::from_millis(if moving { 12 } else { 30 }));
             }
             let _ = keyboard.join();
             let _ = mouse.join();
@@ -1796,6 +1848,7 @@ mod platform {
     #[derive(Default)]
     struct Dock {
         target: Option<HWND>,
+        target_frame: Option<(HWND, RECT)>,
         confirmed_target: Option<(i64, u32)>,
         probe: super::dock_target::DockTargetProbe,
         last_target: Option<(i64, u32)>,
@@ -1873,6 +1926,7 @@ mod platform {
             }
         }
         unsafe fn refresh_target(&mut self, foreground: HWND) {
+            self.target_frame = None;
             let extend = self.target_context
                 && (foreground.0.is_null() || pid(foreground) == std::process::id());
             self.probe.observe(foreground, extend);
@@ -1959,6 +2013,14 @@ mod platform {
             }
         }
         /// 排除 Windows 阴影与不可见的调整大小边框，以屏幕上实际可见的边缘贴齐。
+        unsafe fn target_frame(&mut self, target: HWND) -> windows::core::Result<RECT> {
+            if let Some((_, frame)) = self.target_frame.filter(|(hwnd, _)| *hwnd == target) {
+                return Ok(frame);
+            }
+            let rect = Self::frame(target)?;
+            self.target_frame = Some((target, rect));
+            Ok(rect)
+        }
         unsafe fn frame(target: HWND) -> windows::core::Result<RECT> {
             let mut rect = RECT::default();
             if DwmGetWindowAttribute(
@@ -2087,7 +2149,7 @@ mod platform {
                 self.set_common_window(state, true);
                 return;
             }
-            let Ok(target_rect) = Self::frame(target) else {
+            let Ok(target_rect) = self.target_frame(target) else {
                 return;
             };
             let mut current = RECT::default();
@@ -2397,7 +2459,7 @@ mod platform {
             let Some(target) = target else {
                 return;
             };
-            let Ok(r) = Self::frame(target) else {
+            let Ok(r) = self.target_frame(target) else {
                 return;
             };
             let mut m = RECT::default();

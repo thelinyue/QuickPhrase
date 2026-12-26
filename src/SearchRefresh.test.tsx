@@ -14,7 +14,7 @@ const library: Library = { libraryId: 'one', dataDir: '', categories: [{ id: 'ro
 let requests: { resolve: (hits: SearchHit[]) => void; reject: (error: Error) => void }[];
 beforeEach(() => {
   requests = [];
-  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollIntoView = vi.fn();
   vi.mocked(useTeams).mockReturnValue({ version: 0, loaded: true, status: { server: '', username: '', user: null, teams: [], offline: false } });
   vi.mocked(call).mockImplementation(async command => command === 'search_scoped_content' ? new Promise<SearchHit[]>((resolve, reject) => requests.push({ resolve, reject })) : command === 'get_search_history' ? [] : null);
