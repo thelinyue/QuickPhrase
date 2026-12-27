@@ -2208,11 +2208,6 @@ fn get_window_layout(state: State<AppState>) -> serde_json::Value {
         "teamsFirst": settings.teams_first,
     })
 }
-#[tauri::command]
-fn get_minimized_float_theme(state: State<AppState>) -> (String, model::Appearance) {
-    let settings = state.native.settings.read().unwrap();
-    (settings.effective_theme().to_owned(), settings.appearance)
-}
 /// 悬浮页不读取整份库。永久隐藏只修改设备设置，持锁读取最新值，避免覆盖并发设置。
 #[tauri::command]
 fn hide_minimized_float(
@@ -2742,7 +2737,6 @@ pub fn run() {
                 set_shortcut_input,
                 sync_sequence_map,
                 get_window_layout,
-                get_minimized_float_theme,
                 hide_minimized_float,
                 get_shortcut_candidates,
                 select_shortcut_candidate,

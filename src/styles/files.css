@@ -30,7 +30,8 @@
 .company-list table:has(.company-check) td { padding-top: 4px; padding-bottom: 4px; }
 /* 文件名与缓存状态仍分两行，默认650像素窗口完整容纳十条记录及分页。 */
 .company-list table:not(.company-transfer-table):not(.company-recycle-table):has(.company-check) td { padding-top: 2px; padding-bottom: 2px; }
-.company-list table:not(.company-transfer-table):not(.company-recycle-table):has(.company-check) th:nth-child(3) { width: 65px; }
+.company-list table:has(.company-check) th:nth-child(3), .company-table th:nth-child(3) { width: 92px; }
+.company-list table:has(.company-check) td:nth-child(3), .company-table td:nth-child(3) { white-space: nowrap; }
 .company-list table:not(.company-transfer-table):not(.company-recycle-table):has(.company-check) th:nth-child(4) { width: 130px; }
 .company-list table:not(.company-transfer-table):not(.company-recycle-table):has(.company-check) th:nth-child(5) { width: 75px; }
 .company-list table:not(.company-transfer-table):not(.company-recycle-table):has(.company-check) th:last-child { width: 120px; }
@@ -84,10 +85,10 @@
 .company-progress progress { flex: 1; min-width: 0; width: auto; height: 7px; accent-color: var(--theme-accent); }
 .company-progress > span { flex: 0 0 36px; white-space: nowrap; text-align: right; }
 .company-progress progress::-webkit-progress-bar { background: var(--theme-hover); }
+.company-transfer-table td:nth-child(2) small { overflow-wrap: normal; }
 .company-transfer-table small { color: var(--theme-muted); font-size: var(--font-caption); }
 .company-success { color: var(--theme-success); }
 .company-list table.company-recycle-table { min-width: 760px; }
-.company-list table.company-recycle-table th:nth-child(3) { width: 55px; }
 .company-list table.company-recycle-table th:nth-child(4) { width: 125px; }
 .company-list table.company-recycle-table th:nth-child(6) { width: 125px; }
 .company-list table.company-recycle-table th:nth-child(5) { width: 75px; }
@@ -116,7 +117,6 @@
 .company-table th { padding: 8px 6px; border-bottom: 1px solid var(--theme-line); text-align: left; overflow-wrap: anywhere; position: sticky; top: 0; z-index: 1; background: var(--theme-panel); font-weight: 500; }
 .company-table td { padding: 8px 6px; border-bottom: 1px solid var(--theme-line); text-align: left; overflow-wrap: anywhere; }
 .company-table th:first-child { width: 32px; }
-.company-table th:nth-child(3) { width: 72px; }
 .company-table th:nth-child(4) { width: 128px; }
 .company-table th:nth-child(5) { width: 90px; }
 .company-table th button { padding: 0; }

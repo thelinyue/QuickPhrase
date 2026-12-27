@@ -26,7 +26,7 @@ export const categoryColors = [...chromatic, ...neutral.map((light, i) => ({
 export const defaultCategoryBackground = 'var(--category-default, #eef1f4)';
 export type ColorPreview = { libraryId?: string; kind: Category['kind']; id?: string; color: string };
 
-function ink(color: string) {
+export function swatchInk(color: string) {
   const [r, g, b] = [1, 3, 5].map(i => {
     const value = parseInt(color.slice(i, i + 2), 16) / 255;
     return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
@@ -40,8 +40,8 @@ export function categoryStyle(value = ''): CSSProperties {
   const preset = presets.get(light);
   const dark = preset?.dark ?? light;
   return {
-    '--category-light': light, '--category-dark': dark, '--category-light-ink': ink(light),
-    '--category-dark-ink': ink(dark), '--category-coverage': (preset?.coverage ?? 98) + '%',
+    '--category-light': light, '--category-dark': dark, '--category-light-ink': swatchInk(light),
+    '--category-dark-ink': swatchInk(dark), '--category-coverage': (preset?.coverage ?? 98) + '%',
   } as CSSProperties;
 }
 

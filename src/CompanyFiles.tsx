@@ -12,7 +12,12 @@ import { DataSkeleton } from './Loading';
 import { useCatalogRefresh } from './useCatalogRefresh';
 import type { CompanyFile, CompanyFilePermissions, CompanyTransfer, CompanyView, TeamStatus } from './types';
 
-export const fileSize = (size: number) => size < 1024 ? `${size} B` : size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`;
+// 进度行可能换行，数值与单位始终作为一个整体。
+export const fileSize = (size: number) => {
+  if (size < 1024) return `${size}\u00a0B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)}\u00a0KB`;
+  return `${(size / 1024 / 1024).toFixed(1)}\u00a0MB`;
+};
 const noPermissions: CompanyFilePermissions = { canUpload: false, canRecycle: false, canRestore: false, version: 0, uploadVersion: 0 };
 const offlineNotice = '连接已断开，显示最近目录；已缓存文件仍可使用。';
 export function companyPermissions(status: TeamStatus): CompanyFilePermissions {

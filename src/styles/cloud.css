@@ -33,6 +33,8 @@
 .command-detail { min-width: 0; padding: 20px; overflow-y: auto; }
 .command-detail > header { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-3); }
 .command-detail > header > div:first-child { min-width: 0; }
+.command-detail > header small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.knowledge-empty { flex: 1; min-height: 0; }
 .command-detail h1 { margin: 5px 0 0; font-size: var(--font-detail); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
 .command-detail small { color: var(--theme-muted); overflow-wrap: anywhere; }
 .command-description { line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; margin: 16px 0; user-select: text; }

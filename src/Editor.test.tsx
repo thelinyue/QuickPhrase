@@ -72,6 +72,20 @@ describe('标题背景色', () => {
     submit(); await waitFor(() => expect(saved()?.background).toBe('#ce3540'));
   });
 
+  it('两个色板选后收起，预设背景控制字色，清除后恢复原色', () => {
+    render(<Editor library={paletteLibrary()} id="" afterId="" categoryId="root" groupId="" />);
+    const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    click('标题色'); click('蓝色');
+    expect(screen.queryByRole('group', { name: '标题文字颜色' })).toBeNull();
+    click('背景色'); click('翠绿');
+    expect(titleInput().style.color).toBe('rgb(255, 255, 255)');
+    expect(screen.getByRole('button', { name: '标题色' }).getAttribute('aria-disabled')).toBe('true');
+    click('背景色'); click('无背景');
+    expect(titleInput().style.color).toBe('rgb(22, 133, 255)');
+    click('标题色'); fireEvent.keyDown(document, { key: 'Escape' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '标题色' }));
+  });
+
   it('自动配色随目标分组变化，手动选无背景后保持为空', async () => {
     render(<Editor library={paletteLibrary(true)} id="" afterId="" categoryId="root" groupId="child" />);
     expect(swatch()).toBe('');
@@ -80,7 +94,7 @@ describe('标题背景色', () => {
     const group = screen.getByLabelText('请选择二级分类（可不选）');
     fireEvent.change(group, { target: { value: '' } });
     expect(swatch()).toBe('rgb(241, 129, 56)');
-    fireEvent.click(screen.getByText('标题背景色', { selector: 'summary' }));
+    fireEvent.click(screen.getByRole('button', { name: '背景色' }));
     fireEvent.click(screen.getByRole('button', { name: '无背景' }));
     fireEvent.change(group, { target: { value: 'child' } });
     expect(swatch()).toBe('');

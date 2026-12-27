@@ -629,6 +629,9 @@ async fn prompt<'a>(
         tauri::WebviewUrl::App("index.html#variables".into()),
     )
     .title("填写话术 · 闪语")
+    .transparent(true)
+    .no_redirection_bitmap(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
     .inner_size(400.0, height)
     .min_inner_size(300.0, 220.0)
     .center()

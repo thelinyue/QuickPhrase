@@ -526,7 +526,9 @@ it('设置搜索支持同义词、定位高亮，返回时恢复原滚动位置'
   fireEvent.keyDown(input, { key: 'Enter' });
   const slider = await screen.findByRole('slider', { name: '全局磨砂' });
   expect(slider.closest('.setting-found')).toBeTruthy();
-  expect(screen.getByRole('group', { name: '主题预览' }).children).toHaveLength(8);
+  expect(screen.getByRole('combobox', { name: '主题风格' }).children).toHaveLength(8);
+  expect(screen.queryByRole('group', { name: '主题预览' })).toBeNull();
+  expect(screen.queryByText('售后回访')).toBeNull();
   fireEvent.keyDown(input, { key: 'Escape' });
   fireEvent.click(screen.getByRole('button', { name: '常用设置' }));
   await screen.findByText('应用与窗口');

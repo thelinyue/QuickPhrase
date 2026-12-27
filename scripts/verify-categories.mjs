@@ -616,7 +616,7 @@ try {
     let palette = await openPalette();
     assert.equal(await palette.getByRole('button').count(), 8);
     await click(palette.getByRole('button', { name: '朱红', exact: true }));
-    assert.equal(await page.locator('.phrase-background-preview strong').evaluate(el => getComputedStyle(el).backgroundColor), red);
+    assert.equal(await palette.getByRole('button', { name: '朱红' }).getAttribute('aria-pressed'), 'true');
     await click(page.getByRole('button', { name: '取消', exact: true }));
     assert.equal(await background(), 'rgba(0, 0, 0, 0)');
     palette = await openPalette(); await click(palette.getByRole('button', { name: '朱红', exact: true }));
@@ -633,7 +633,7 @@ try {
     assert.equal((await appearance(a)).background, 'rgb(238, 244, 248)');
     assert.equal((await appearance(a)).selected, 'true');
     await captureMain('phrase-title-color-selected.png');
-    await openPalette(); await click(page.getByRole('button', { name: '恢复默认', exact: true }));
+    await openPalette(); await click(page.getByRole('button', { name: '无背景', exact: true }));
     await submit(); assert.equal(await background(), 'rgba(0, 0, 0, 0)');
   });
   await check('设置侧栏各项选中时悬停仍可读', async () => {
@@ -884,7 +884,7 @@ try {
     await waitMain(() => getComputedStyle(document.querySelector('.content-list')).fontSize === '16px');
     await click(settings.getByRole('button', { name: '设置 话术标题 字体颜色', exact: true })); assert.equal(await settings.getByRole('group', { name: '标题字体色色板' }).getByRole('button').count(), 8);
     await settings.screenshot({ path: path.join(evidence, 'settings-title-color-palette.png') });
-    await click(settings.getByRole('button', { name: '颜色 #0000ff', exact: true }));
+    await click(settings.getByRole('button', { name: '蓝色', exact: true }));
     await click(page.locator('.content-list')); await waitMain(() => getComputedStyle(document.querySelector('.content-list .row-title')).color === 'rgb(0, 0, 255)');
     const saved = (await invoke('get_library')).settings; assert.equal(saved.theme, 'green'); assert.equal(saved.fontSize, 16); assert.equal(saved.titleColor, '#0000ff');
   });

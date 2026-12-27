@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { WindowLayout } from './Loading';
 import { MinimizedFloat } from './MinimizedFloat';
 import './styles.css';
-import { startWindowsTheme } from './windowsTheme';
+import { applyWindowAppearance, startWindowsTheme } from './windowsTheme';
 
 // 独立窗口共用此入口。系统切换时只更新外观，避免重载页面打断编辑或投递。
 const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
@@ -25,11 +25,7 @@ startWindowsTheme();
 if (location.hash.startsWith('#settings?') || location.hash === '#standby?route=settings') {
   void import('./Settings').catch(() => {});
   void invoke<WindowLayout>('get_window_layout').then(layout => {
-    const root = document.documentElement;
-    if (root.dataset.theme) return;
-    root.dataset.appearance = layout.appearance || 'light';
-    root.toggleAttribute('data-blur-off', layout.mainBlur === 0);
-    root.dataset.theme = layout.windowsTheme ? 'windows' : layout.theme || 'default';
+    if (!document.documentElement.dataset.theme) applyWindowAppearance(layout);
   }).catch(() => {});
 }
 

@@ -49,7 +49,7 @@
 .editor-form > :is(.editor-loading, .loading-error) + .editor-footer { justify-content: flex-end; }
 
 /* 保留真实表头和操作栏，窄窗仅裁掉多余的占位行，让慢请求提示始终可见。 */
-:is(.management-content, .company-list, .company-table-wrap, .recycle-detail):has(> .data-loading) { display: flex; flex-direction: column; }
+:is(.management-content, .company-list, .company-table-wrap, .recycle-body):has(> .data-loading) { display: flex; flex-direction: column; }
 .data-loading { display: flex; flex-direction: column; min-width: 0; min-height: 0; max-height: 100%; }
 .data-loading .skeleton { overflow: hidden; }
 .data-loading .skeleton:where(:not(.skeleton-detail)) > div { display: grid; align-items: center; gap: 12px; padding: 0 12px; height: 42px; border-bottom: 1px solid var(--theme-line); }

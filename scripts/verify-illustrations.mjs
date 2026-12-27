@@ -96,7 +96,7 @@ async function verifySharedControls() {
       + '<button type="button" id="qa-icon" aria-label="图标操作" class="ui-button ui-button--ghost ui-icon-button ui-button--compact">×</button>'
       + '<div class="cloud-segments">' + button('selected', 'ghost') + '</div>'
       + '<div id="qa-row" class="content-row selected" role="option" aria-selected="true" tabindex="0">选中话术行</div>'
-      + '<div class="category-color-grid"><button type="button" id="qa-black" aria-label="纯黑色块" class="ui-button ui-button--ghost" style="background:#000"></button></div>'
+      + '<div class="category-color-grid"><button type="button" id="qa-black" aria-label="纯黑色块" class="ui-button ui-button--ghost" style="background:#000;color:#fff"></button></div>'
       + ['text', 'password', 'email', 'url', 'number'].map(type => `<input id="qa-field-${type}" type="${type}" aria-label="${type}" placeholder="长中文字段与失败后保留的草稿" />`).join('')
       + '<select id="qa-field-select" aria-label="选项"><option>长中文选项</option></select><textarea id="qa-field-textarea" aria-label="多行正文">中文正文</textarea>';
     fixture.querySelector('#qa-selected').setAttribute('aria-selected', 'true'); document.body.append(fixture);
@@ -136,7 +136,14 @@ async function verifySharedControls() {
       assert.equal(focusedRow.background, selectedRow.background); assert.equal(focusedRow.shadow, selectedRow.shadow); assert.equal(focusedRow.outline, 'none');
       assert.notEqual(focusedRow.filter, selectedRow.filter, '选中话术行聚焦后必须仍能辨识键盘位置');
       assert.equal(focusedRow.width, selectedRow.width); assert.equal(focusedRow.height, selectedRow.height); await force('row', []);
-      await force('black', ['focus', 'focus-visible']); assert.equal((await measure('black')).opacity, '0.65'); await force('black', []);
+      const swatch = await measure('black');
+      await force('black', ['focus', 'focus-visible']);
+      const focusedSwatch = await measure('black');
+      assert.notEqual(focusedSwatch.border, swatch.border);
+      assert.equal(focusedSwatch.border, 'rgb(255, 255, 255)');
+      assert.equal(focusedSwatch.background, swatch.background);
+      assert.equal(focusedSwatch.opacity, '1');
+      await force('black', []);
       for (const id of ['field-text', 'field-password', 'field-email', 'field-url', 'field-number', 'field-select', 'field-textarea']) {
         const normal = await measure(id); if (id !== 'field-textarea') assert.equal(normal.height, 32);
         await force(id, ['focus', 'focus-visible']); const focused = await measure(id);
@@ -760,9 +767,9 @@ try {
     await invoke('save_settings', { settings: before });
   });
   await check('永久删除确认与候选读取错误使用红色，悬停仍保持危险操作配色', async () => {
-    await click(recycle.locator('.recycle-list [role="option"]').first()); await recycle.getByRole('button', { name: '永久删除该记录', exact: true }).waitFor();
+    await click(recycle.locator('.recycle-list [role="option"]').first()); await recycle.getByRole('button', { name: '永久删除', exact: true }).waitFor();
     // 上一组保存设置会异步刷新回收站；用可操作性等待，避免检查启用后又在刷新中调用无效的DOM click。
-    await recycle.getByRole('button', { name: '永久删除该记录', exact: true }).click();
+    await recycle.getByRole('button', { name: '永久删除', exact: true }).click();
     const danger = recycle.getByRole('dialog', { name: '永久删除', exact: true }), primary = danger.getByRole('button', { name: '确定', exact: true });
     assert.equal(await primary.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(184, 67, 67)'); assert.equal(await primary.evaluate(el => getComputedStyle(el).color), 'rgb(255, 255, 255)');
     await primary.hover(); assert.ok(await primary.evaluate(el => { const rgb = getComputedStyle(el).backgroundColor.match(/[\d.]+/g).map(Number); return rgb[0] > rgb[1] && rgb[0] > rgb[2]; }));

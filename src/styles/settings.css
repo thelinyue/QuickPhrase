@@ -38,11 +38,10 @@
 .color-review-list label span { flex: 0 0 16px; height: 16px; border-radius: 3px; }
 .color-review-list small { flex: none; margin-left: auto; color: var(--theme-muted); }
 .settings-sidebar nav button { background: transparent; border: 0; padding: 0 10px; height: 36px; flex-shrink: 0; white-space: nowrap; text-align: left; color: var(--theme-muted); justify-content: flex-start; }
-.settings-sidebar nav button svg { width: 16px; height: 16px; margin-right: 4px; }
+.settings-sidebar nav button svg { width: 16px; height: 16px; flex-shrink: 0; }
 @media (max-width: 610px) {
   .settings-sidebar { width: 112px; padding-inline: 4px; }
-  .settings-sidebar nav button { gap: 3px; padding-inline: 4px; }
-  .settings-sidebar nav button svg { margin-right: 0; }
+  .settings-sidebar nav button { gap: 6px; padding-inline: 6px; }
 }
 .settings-sidebar nav button.active { color: var(--selected-ink); background: var(--selected-surface); font-weight: 600; }
 .settings-brand { margin-top: auto; text-align: center; padding: 0 0 25px; display: flex; flex-direction: column; gap: 5px; }
@@ -110,6 +109,19 @@
 .settings-hint { width: 100%; margin: 0; line-height: 1.7; color: var(--theme-muted); font-size: var(--font-caption); }
 .settings-row select { width: 145px; max-width: 100%; text-align: left; }
 .settings-row select[data-setting="theme"] { width: 174px; }
+/* 支持可定制下拉框的 WebView2 在选项内显示色样，旧版沿用系统选择器。 */
+@supports (appearance: base-select) {
+  select[data-setting="theme"], select[data-setting="theme"]::picker(select) { appearance: base-select; }
+  select[data-setting="theme"]::picker(select) {
+    background: var(--windows-solid, var(--theme-surface)); border: 1px solid var(--theme-control-line); border-radius: var(--theme-radius);
+  }
+  select[data-setting="theme"] option { padding: 6px 8px; gap: 6px; }
+  select[data-setting="theme"] option::before {
+    content: ''; width: 12px; height: 12px; border-radius: 3px; background: var(--theme-chip);
+  }
+  select[data-setting="theme"] option::checkmark { order: 1; margin-left: auto; }
+  .settings-row select[data-setting="theme"] option:is(:hover, :focus-visible) { background: var(--theme-hover); }
+}
 .blur-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; flex-basis: 100%; color: var(--theme-muted); font-size: var(--font-small); }
 .blur-slider { display: flex; align-items: center; gap: 8px; width: 174px; max-width: 100%; }
 .blur-slider input { flex: 1; min-width: 0; margin: 0; height: 24px; accent-color: var(--theme-accent); }
@@ -308,20 +320,9 @@
 .settings-sidebar .settings-search { width: 100%; min-height: 30px; flex: none; margin-bottom: 6px; }
 .settings-window .settings-group .ui-button { height: 31px; }
 .settings-group { display: grid; gap: 1px; min-width: 0; }
-.settings-group small, .settings-sidebar nav > small { color: var(--theme-muted); font-size: var(--font-caption); padding: 7px 8px 3px; }
+.settings-group small, .settings-sidebar nav > small { color: var(--theme-muted); font-size: var(--font-caption); padding: 8px 10px 4px; }
 .settings-sidebar nav button.settings-match { align-items: flex-start; flex-direction: column; gap: 2px; height: auto; min-height: 32px; padding-block: 6px; }
 .settings-match > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .settings-match small { font-size: var(--font-caption); color: var(--theme-muted); }
 .settings-window .settings-brand { padding-bottom: 10px; flex-direction: row; justify-content: center; align-items: baseline; flex-wrap: wrap; }
-.setting-found { background: var(--theme-selection); box-shadow: inset 3px 0 var(--theme-accent); border-radius: var(--theme-radius); }
-.theme-samples { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; margin-block: 5px; }
-.theme-samples button { height: 36px; min-width: 0; padding: 3px; border: 1px solid var(--theme-control-line); }
-.theme-samples button[aria-pressed="true"] { border-color: var(--theme-accent); background: var(--theme-selection); }
-.theme-samples button span { display: grid; grid-template-columns: 3fr 5fr; gap: 3px; width: 100%; }
-.theme-samples button span::before { content: ''; grid-column: span 2; height: 5px; border-radius: 2px; background: currentColor; }
-.theme-samples i { height: 4px; background: currentColor; border-radius: 2px; }
-.theme-samples i + i { opacity: .4; }
-.theme-samples i:last-child { grid-column: span 2; width: 80%; }
-.theme-example { display: flex; gap: 8px; padding: 7px 10px; background: var(--theme-panel); border-radius: var(--theme-radius); white-space: nowrap; }
-.theme-example span { overflow: hidden; text-overflow: ellipsis; }
-@media (max-width: 520px) { .theme-samples { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.setting-found { background: var(--theme-selection); border-radius: var(--theme-radius); }

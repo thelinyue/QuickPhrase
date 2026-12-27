@@ -69,7 +69,7 @@ describe('统一回收站', () => {
     expect(screen.getByRole('button', { name: '个人话术' }).getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
     expect(screen.queryByRole('menuitem', { name: /^查看组/ })).toBeNull();
-    expect(screen.getByText('类型：回收记录')).toBeTruthy(); expect(screen.getByText('图片：图片.png')).toBeTruthy();
+    expect(screen.queryByText('类型：回收记录')).toBeNull(); expect(screen.getByText('图片：图片.png')).toBeTruthy();
     expect(call).toHaveBeenCalledWith('get_team_recycle', { teamId: 'A', sessionEpoch: 1, expectedLifecycleVersion: 1, query: '' });
   });
   it('复用导航切换来源、重置搜索，旧详情响应不能覆盖新来源', async () => {
@@ -102,7 +102,7 @@ describe('统一回收站', () => {
   });
   it('切号或降权立即撤下旧详情与确认框，迟到读取不能恢复旧内容', async () => {
     const view = render(<RecycleWindow library={{ ...library, libraryId: 'private' }} initialTeamId="A" />);
-    await screen.findByText('共享正文'); fireEvent.click(screen.getByText('永久删除该记录')); expect(screen.getByRole('dialog')).toBeTruthy();
+    await screen.findByText('共享正文'); fireEvent.click(screen.getByText('永久删除')); expect(screen.getByRole('dialog')).toBeTruthy();
     status = { ...status, sessionEpoch: 2, teams: [] }; view.rerender(<RecycleWindow library={{ ...library, libraryId: 'other' }} initialTeamId="A" />);
     await screen.findByText('个人删除记录');
     expect(screen.queryByRole('dialog')).toBeNull(); expect(screen.queryByText('共享正文')).toBeNull();
@@ -152,7 +152,7 @@ describe('统一回收站', () => {
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
     expect(screen.getByText('个人记录10')).toBeTruthy(); expect(screen.getByText('2／2')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('搜索回收站'), { target: { value: '待提交搜索' } });
-    fireEvent.click(await screen.findByText('永久删除该记录')); expect(screen.getByRole('dialog')).toBeTruthy();
+    fireEvent.click(await screen.findByText('永久删除')); expect(screen.getByRole('dialog')).toBeTruthy();
     await act(async () => events.get('recycle-navigation')?.({ payload: { teamId: 'A' } }));
     await screen.findByText('共享正文');
     expect(screen.queryByRole('dialog')).toBeNull(); expect(screen.getByText('1／1')).toBeTruthy();

@@ -6,11 +6,11 @@ import { Menu } from '@tauri-apps/api/menu';
 
 const native = vi.hoisted(() => ({ drag: vi.fn(async () => {}), listeners: new Map<string, () => void>() }));
 vi.mock('@tauri-apps/api/menu', () => ({ Menu: { new: vi.fn(async () => ({ popup: vi.fn(), close: vi.fn() })) } }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => ['default', 'light']) }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => ({ theme: 'default', appearance: 'light', mainBlur: 60 })) }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ startDragging: native.drag }) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async (event, handler) => { native.listeners.set(event, handler); return () => native.listeners.delete(event); }) }));
 beforeEach(() => {
-  vi.clearAllMocks(); native.listeners.clear(); vi.mocked(invoke).mockResolvedValue(['default', 'light']);
+  vi.clearAllMocks(); native.listeners.clear(); vi.mocked(invoke).mockResolvedValue({ theme: 'default', appearance: 'light', mainBlur: 60 });
   window.PointerEvent = MouseEvent as typeof PointerEvent;
   HTMLElement.prototype.setPointerCapture = vi.fn(); HTMLElement.prototype.releasePointerCapture = vi.fn();
 });
@@ -18,7 +18,7 @@ afterEach(cleanup);
 const button = () => screen.getByRole('button', { name: '打开闪语' });
 it('仅读主题，并通过原有入口还原窗口', async () => {
   render(<MinimizedFloat />);
-  await waitFor(() => expect(invoke).toHaveBeenCalledWith('get_minimized_float_theme'));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith('get_window_layout'));
   expect(invoke).toHaveBeenCalledTimes(1);
   fireEvent.pointerDown(button(), { button: 0, clientX: 20, clientY: 20 });
   expect(button().classList.contains('pressed')).toBe(true);
@@ -26,9 +26,11 @@ it('仅读主题，并通过原有入口还原窗口', async () => {
   expect(invoke).not.toHaveBeenCalledWith('window_action', expect.anything());
   fireEvent.doubleClick(button());
   expect(invoke).toHaveBeenCalledWith('window_action', { action: 'show' });
-  vi.mocked(invoke).mockResolvedValue(['green', 'dark']); native.listeners.get('library-changed')?.();
+  vi.mocked(invoke).mockResolvedValue({ theme: 'green', appearance: 'dark', mainBlur: 0 }); native.listeners.get('settings-changed')?.();
   await waitFor(() => expect(document.documentElement.dataset.theme).toBe('green'));
   expect(document.documentElement.dataset.appearance).toBe('dark');
+  expect(document.documentElement.style.getPropertyValue('--glass-strength')).toBe('0');
+  expect(document.documentElement.hasAttribute('data-blur-off')).toBe(true);
 });
 it('超过6DIP才原生拖动，拖动后的双击事件不还原，下一次正常双击可以还原', async () => {
   render(<MinimizedFloat />);

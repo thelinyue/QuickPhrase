@@ -1,3 +1,4 @@
+import { applyWindowAppearance } from './windowsTheme';
 import { parts, variableOutput } from './variables';
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
@@ -79,9 +80,7 @@ export function PhrasePreviewWindow() {
   }, []);
   useLayoutEffect(() => {
     if (!preview || !root.current) return;
-    document.documentElement.dataset.appearance = preview.appearance || 'light';
-    document.documentElement.dataset.theme = preview.theme;
-    document.documentElement.style.setProperty('--phrase-size', `${preview.fontSize}px`);
+    applyWindowAppearance(preview);
     const element = root.current;
     const header = element.querySelector('header');
     element.querySelector('.phrase-preview-body')!.scrollTop = 0;

@@ -1,4 +1,4 @@
-import { useWindowBlur } from './windowsTheme';
+import { useWindowAppearance } from './windowsTheme';
 import { Button } from './ui';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
@@ -68,7 +68,7 @@ export function useCommonMenu(library: Library, onError: (message: string) => vo
 /** 独立轻量窗口只渲染菜单，不读取话术库；键盘和鼠标共用同一组允许的管理动作。 */
 export function CommonMenuWindow() {
   const [payload, setPayload] = useState<MenuPayload | null>(null);
-  useWindowBlur(payload?.mainBlur);
+  useWindowAppearance(payload);
   const [error, setError] = useState(''); const root = useRef<HTMLElement>(null); const pending = useRef(false);
   useEffect(() => {
     let disposed = false, received = false, off: (() => void) | undefined;
@@ -81,8 +81,6 @@ export function CommonMenuWindow() {
   }, []);
   useLayoutEffect(() => {
     if (!payload) return;
-    document.documentElement.dataset.appearance = payload.appearance || 'light';
-    document.documentElement.dataset.theme = payload.theme || 'default';
     root.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
   }, [payload]);
   const close = () => payload && call('close_common_menu', { requestId: payload.requestId, restore: true }).catch(e => setError(String(e)));

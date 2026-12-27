@@ -25,21 +25,65 @@ interface WindowsTheme {
   issue: BlurIssue | null;
 }
 
+interface WindowAppearance {
+  theme: string;
+  windowsTheme?: boolean;
+  appearance?: string;
+  mainBlur?: number;
+  fontSize?: number;
+}
+
+// 预热、常规窗口和轻量浮窗共用首帧设置，避免主题已切换但仍按默认强度绘制。
+export function applyWindowAppearance(layout: WindowAppearance, level = layout.mainBlur) {
+  const root = document.documentElement;
+  if (level != null) {
+    root.style.setProperty('--glass-strength', String(level / 100));
+    root.toggleAttribute('data-blur-off', level === 0);
+  }
+  root.dataset.appearance = layout.appearance || 'light';
+  root.dataset.theme = layout.windowsTheme ? 'windows' : layout.theme || 'default';
+  root.style.setProperty('--phrase-size', String(layout.fontSize || 14) + 'px');
+}
+
 /** 拖动时各窗口共用临时值，保存或取消后切回本机设置。 */
-export function useWindowBlur(saved?: number) {
+export function useWindowAppearance(layout?: WindowAppearance | null) {
   const [preview, setPreview] = useState<number | null>(null);
   useEffect(() => {
     const off = listen<number | null>('blur-preview', ({ payload }) => setPreview(payload));
     return () => { void off.then(stop => stop()); };
   }, []);
   useLayoutEffect(() => {
-    const level = preview ?? saved;
-    // 复用窗口在新会话取数时沿用上一次材质，避免短暂切回默认强度。
-    if (level == null) return;
-    const root = document.documentElement;
-    root.style.setProperty('--glass-strength', String(level / 100));
-    root.toggleAttribute('data-blur-off', level === 0);
-  }, [preview, saved]);
+    // 复用窗口取数时沿用上一次材质。
+    if (layout) applyWindowAppearance(layout, preview ?? layout.mainBlur);
+  }, [preview, layout?.theme, layout?.windowsTheme, layout?.appearance, layout?.mainBlur, layout?.fontSize]);
+}
+
+/** 轻量窗口没有 useLibrary，只订阅外观更新。切库后重新读取设备布局。 */
+export function useStandaloneAppearance() {
+  const [layout, setLayout] = useState<WindowAppearance>();
+  const [error, setError] = useState(false);
+  useWindowAppearance(layout);
+  useEffect(() => {
+    let disposed = false, revision = 0;
+    const refresh = async () => {
+      const request = ++revision;
+      try {
+        const next = await invoke<WindowAppearance>('get_window_layout');
+        if (disposed || request !== revision) return;
+        setLayout(next);
+        setError(false);
+      } catch {
+        if (!disposed && request === revision) setError(true);
+      }
+    };
+    const listeners = ['library-changed', 'settings-changed'].map(event => listen(event, refresh));
+    void Promise.allSettled(listeners).then(() => { if (!disposed) void refresh(); });
+    return () => {
+      disposed = true;
+      for (const listener of listeners) void listener.then(stop => stop(), () => {});
+    };
+  }, []);
+  return error;
 }
 
 let refreshTheme: (force?: boolean) => Promise<void> = async () => {};

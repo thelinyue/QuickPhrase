@@ -14,7 +14,7 @@ vi.mock('@tauri-apps/api/window', () => {
   const current = { show: vi.fn(), setFocus: vi.fn(), onCloseRequested: vi.fn(async () => () => {}) };
   return { getCurrentWindow: () => current };
 });
-vi.mock('./windowsTheme', () => ({ useWindowBlur: vi.fn(), prepareFirstFrame: vi.fn(async () => {}) }));
+vi.mock(import('./windowsTheme'), async original => ({ ...await original(), prepareFirstFrame: vi.fn(async () => {}) }));
 vi.mock('./App', () => ({ MainWindow: () => <div>本地内容</div> }));
 vi.mock('./Settings', () => ({ SettingsWindow: ({ initialTab }: { initialTab: string }) => <div>已打开{initialTab}</div> }));
 const layout = { theme: 'green', appearance: 'dark', fontSize: 16, categoryHeight: 31, showSearch: true };

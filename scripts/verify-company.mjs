@@ -169,7 +169,7 @@ try {
   await startClient();
   await invoke('team_login', { server: clientBase, username: 'qa-admin', password }); epoch = (await invoke('get_team_status')).sessionEpoch;
   libraryId = (await invoke('get_library')).libraryId; root = await invoke('save_category', { category: { id: '', name: '资料', kind: 'phrase', parentId: null, position: 0, background: '' }, libraryId });
-  const source = path.join(evidence, '价格表.xlsx'), bytes = Buffer.from('实际附件内容\n中文文件名\n'); await fs.writeFile(source, bytes);
+  const source = path.join(evidence, '价格表.xlsx'), bytes = Buffer.alloc(870093, '实际附件内容\n中文文件名\n'); await fs.writeFile(source, bytes);
   let task;
   await check('上传回执丢失后复用固定任务和固化源副本，不重复传输', async () => {
     task = await invoke('prepare_company_upload', { sessionEpoch: epoch, path: source }); await fs.writeFile(source, '外部文件后来修改'); loseUpload = true;
@@ -179,6 +179,12 @@ try {
   });
   await check('云文件管理真实窗口显示目录、权限和中文名称', async () => {
     cloud = await window('company-files', 'company-files'); await cloud.getByText('价格表.xlsx', { exact: true }).waitFor();
+    const size = cloud.locator('.company-list').getByText('849.7 KB', { exact: true });
+    assert.ok(await size.evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getClientRects().length === 1 && el.scrollWidth <= el.clientWidth;
+    }), '文件大小与单位应完整显示在同一行');
     assert.deepEqual(await cloud.locator('#cloud-files-panel .company-toolbar > button').allTextContents(), ['刷新', '传输中心', '上传新文件']);
     await cloud.locator('.company-file-name img').waitFor(); assert.ok(await cloud.locator('.company-file-name img').evaluate(img => img.complete && img.naturalWidth > 0));
     assert.equal(await cloud.getByRole('combobox', { name: '每页条数' }).inputValue(), '10'); await cloud.getByRole('button', { name: '最小化窗口' }).waitFor(); await cloud.getByRole('button', { name: '最大化或还原窗口' }).waitFor();

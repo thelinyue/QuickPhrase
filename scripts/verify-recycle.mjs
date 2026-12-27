@@ -58,7 +58,17 @@ try {
   await click(page.getByRole('button', { name: '共享话术', exact: true })); await click(page.getByRole('menuitem', { name: /^测试小组/ }));
   await click(page.getByRole('button', { name: '主菜单', exact: true })); await click(page.getByRole('menuitem', { name: '回收站', exact: true }));
   recycle = await until(() => context.pages().find(p => p.url().includes('#recycle-bin'))); await hideWindows(recycle);
-  await recycle.getByText('类型：回收记录', { exact: true }).waitFor();
+  await recycle.getByText('欢迎正文', { exact: true }).waitFor();
+  assert.equal(await recycle.getByText('类型：回收记录').count(), 0);
+  const header = recycle.locator('.recycle-detail > header');
+  const searchBox = await recycle.locator('.recycle-search').boundingBox();
+  const bounds = await header.boundingBox();
+  assert.equal(bounds.y, searchBox.y);
+  assert.equal(bounds.height, searchBox.height);
+  assert.deepEqual(await header.evaluate(el => {
+    const style = getComputedStyle(el);
+    return [style.backgroundColor, style.backdropFilter];
+  }), ['rgba(0, 0, 0, 0)', 'none']);
   await check('共享入口定位同一回收站，展示正文及素材名', async () => {
     assert.ok((await recycle.getByRole('button', { name: '共享话术', exact: true }).textContent()).includes('测试小组'));
     assert.ok((await recycle.locator('.recycle-detail').textContent()).includes('欢迎正文'));

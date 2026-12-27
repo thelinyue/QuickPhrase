@@ -573,7 +573,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       const newPhraseAt = (tab = '') => openWindow('editor', '', '', tab, p.rootId, p.groupId || '', sourceTeam);
       if (canEdit) items.push({ label: '编辑话术', editor: true, action: () => sourceTeam ? openWindow('editor', p.id, '', '', '', '', sourceTeam) : openWindow('editor', p.id) });
       if (!sourceTeam) items.push(page('话术设置', [
-        { label: '标题背景色', action: () => setDialog({ title: '标题背景色', fields: <PhraseBackgroundField initial={p.background} title={p.title} ink={p.color} defaultInk={settings.titleColor} />, onSubmit: async f => { await call('change_phrase_metadata', { key, background: String(f.get('background')) }); } }) },
+        { label: '标题背景色', action: () => setDialog({ title: '标题背景色', fields: <PhraseBackgroundField initial={p.background} />, onSubmit: async f => { await call('change_phrase_metadata', { key, background: String(f.get('background')) }); } }) },
         { label: '自定义快捷键', action: () => setShortcutPhrase(p) },
       ]));
       if (canEdit) {

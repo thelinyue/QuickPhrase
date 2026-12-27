@@ -1,4 +1,4 @@
-import { prepareFirstFrame, useWindowBlur } from './windowsTheme';
+import { prepareFirstFrame, useWindowAppearance } from './windowsTheme';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -101,7 +101,7 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
   const [startedAt, setStartedAt] = useState(() => performance.now());
   const [initialLayout, setInitialLayout] = useState<WindowLayout>();
   const layout = library?.settings ?? initialLayout;
-  useWindowBlur(layout?.mainBlur);
+  useWindowAppearance(layout);
   const [Page, setPage] = useState<Page>();
   const [loadError, setLoadError] = useState('');
   useEffect(() => {
@@ -125,12 +125,6 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
   const ready = !!(library && Page && (!teamEditor || editorReady)) || !!error || !!loadError || (showSkeleton && !!layout);
   const present = reusable || params.has('present');
   const shown = useRef(false);
-  useLayoutEffect(() => {
-    if (!layout) return;
-    document.documentElement.dataset.theme = layout.windowsTheme ? 'windows' : layout.theme || 'default';
-    document.documentElement.dataset.appearance = layout.appearance || 'light';
-    document.documentElement.style.setProperty('--phrase-size', `${layout.fontSize || 14}px`);
-  }, [layout?.theme, layout?.windowsTheme, layout?.appearance, layout?.fontSize]);
   // 控件和外观提交后立即预约首帧，避免隐藏窗口绘制完内容后再等下一帧。
   useLayoutEffect(() => {
     const native = !route || route === 'update' || route === 'search-history-confirm' || route === 'common-dock';

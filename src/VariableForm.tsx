@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { closeWindow } from './api';
 import { WindowCloseScope, useCloseGuard, useEditorEscape } from './close';
 import { Button, Titlebar } from './ui';
-import type { WindowLayout } from './Loading';
+import { useStandaloneAppearance } from './windowsTheme';
 import { parts, variableOutput, type Variable } from './variables';
 
 type Values = Record<string, string>;
@@ -52,15 +52,10 @@ function ClipboardInput({ name, value, options, update }: {
 
 export function VariableWindow() {
   const [data, setData] = useState<FormData>();
+  useStandaloneAppearance();
   const [error, setError] = useState('');
   useEffect(() => {
-    void Promise.all([invoke<FormData>('variable_form'), invoke<WindowLayout>('get_window_layout')]).then(([form, layout]) => {
-      const root = document.documentElement;
-      root.dataset.theme = layout.windowsTheme ? 'windows' : layout.theme || 'default';
-      root.dataset.appearance = layout.appearance || 'light';
-      root.style.setProperty('--phrase-size', String(layout.fontSize || 14) + 'px');
-      setData(form);
-    }).catch(e => setError(String(e)));
+    void invoke<FormData>('variable_form').then(setData).catch(e => setError(String(e)));
   }, []);
   useEditorEscape(closeWindow);
   return <WindowCloseScope><section className="client-window variable-window"><Titlebar title="填写话术" />

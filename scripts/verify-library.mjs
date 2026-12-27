@@ -199,11 +199,13 @@ try {
     await input.evaluate(el => { el.focus(); const range = document.createRange(); range.setStart(el.firstChild, 2); range.setEnd(el.firstChild, 4); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); });
     await pasteImage(input, bytes); await editor.waitForFunction(() => document.querySelector('.inline-image img')?.naturalWidth > 0);
     assert.equal(await input.textContent(), '前文×后文');
-    for (const [name, file] of [['默认颜色', 'default'], ['绿色', 'green'], ['蓝色', 'blue'], ['灰色', 'gray']]) {
+    for (const [name, file] of [['恢复默认', 'default'], ['绿色', 'green'], ['蓝色', 'blue'], ['灰色', 'gray']]) {
+      await click(editor.getByRole('button', { name: '标题色', exact: true }));
       await click(editor.getByRole('button', { name, exact: true }));
-      await editor.locator('.color-palette').screenshot({ path: path.join(evidence, 'title-color-' + file + '.png') });
+      await editor.locator('.title-and-colors').screenshot({ path: path.join(evidence, 'title-color-' + file + '.png') });
     }
-    await click(editor.getByRole('button', { name: '默认颜色', exact: true }));
+    await click(editor.getByRole('button', { name: '标题色', exact: true }));
+    await click(editor.getByRole('button', { name: '恢复默认', exact: true }));
     await editor.screenshot({ path: path.join(evidence, 'new-editor-pasted-image.png') }); await finish(editor);
     let saved = (await invoke('get_library')).phrases.find(p => p.title === '粘贴图片验证'); assert.ok(saved);
     assert.deepEqual(saved.segments[0].blocks.map(b => b.kind), ['text', 'image', 'text']);
@@ -270,7 +272,7 @@ try {
     await recycle.waitForFunction(() => document.querySelector('.recycle-content img')?.naturalWidth > 0);
     assert.equal(await recycle.locator('.recycle-color').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 204)');
     assert.ok((await recycle.locator('.recycle-detail').textContent()).includes('附件：原文件 A.txt'));
-    assert.equal(await recycle.locator('.recycle-detail').evaluate(el => getComputedStyle(el).overflowY), 'auto');
+    assert.equal(await recycle.locator('.recycle-body').evaluate(el => getComputedStyle(el).overflowY), 'auto');
     await recycle.screenshot({ path: path.join(evidence, 'recycle-phrase-detail.png') });
   });
   await check('还原弹窗只有个人话术，取消不改数据；确认完整恢复原ID及内容', async () => {
@@ -320,8 +322,8 @@ try {
   });
   await check('永久删除和清空都有确认；清空包括当前搜索结果以外的记录', async () => {
     await searchRecycle(recycle, '分页'); await recycle.getByRole('textbox', { name: '回收话术标题' }).waitFor();
-    await click(recycle.getByRole('button', { name: '永久删除该记录', exact: true })); await click(recycle.locator('dialog').getByRole('button', { name: '取消', exact: true })); assert.equal((await invoke('get_recycle_bin')).length, 10);
-    await click(recycle.getByRole('button', { name: '永久删除该记录', exact: true })); await form(recycle); assert.equal((await invoke('get_recycle_bin')).length, 9);
+    await click(recycle.getByRole('button', { name: '永久删除', exact: true })); await click(recycle.locator('dialog').getByRole('button', { name: '取消', exact: true })); assert.equal((await invoke('get_recycle_bin')).length, 10);
+    await click(recycle.getByRole('button', { name: '永久删除', exact: true })); await form(recycle); assert.equal((await invoke('get_recycle_bin')).length, 9);
     await searchRecycle(recycle, '分页10'); if (!(await recycleIds(recycle)).length) await searchRecycle(recycle, '分页9');
     await click(recycle.getByRole('button', { name: '清空当前回收站', exact: true })); assert.ok((await recycle.locator('dialog').textContent()).includes('搜索结果之外')); await form(recycle); assert.equal((await invoke('get_recycle_bin')).length, 0);
   });

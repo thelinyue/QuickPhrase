@@ -1,10 +1,10 @@
-import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { emit, listen } from '@tauri-apps/api/event';
 import { getVersion } from '@tauri-apps/api/app';
 import { open } from '@tauri-apps/plugin-dialog';
 import { call, openWindow } from './api';
 import { accountTab, hasTab, initialSettingsTab, SettingsSidebar } from './SettingsSidebar';
-import { Button, CategoryColorPicker, Feedback, FormDialog, HelpPopover, Icon, IconButton, phraseTitleColor, Titlebar, type DialogSpec } from './ui';
+import { Button, ColorPicker, Feedback, FormDialog, HelpPopover, Icon, IconButton, phraseTitleColor, Titlebar, type DialogSpec } from './ui';
 import { colorModes, defaultCategoryBackground } from './categoryColors';
 import { categoryLabel, type Category, type Library, type MainTab, type Settings } from './types';
 import { mainTabLabels, mainTabOrder, moveMainTab } from './MainScopeTabs';
@@ -386,29 +386,28 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     <section className="settings-section"><h2 className="settings-section-title">面板与显示</h2><div className="panel-settings"><div className="panel-options">{checkbox('showSearch', '显示主窗口搜索功能')}{checkbox('showCommon', '显示主窗口常用短语')}{checkbox('dockCommon', '显示底部吸附常用短语')}{checkbox('freeResize', '支持窗口自由拉宽拉窄')}{checkbox('showNumbers', '显示话术序号')}{checkbox('rememberDock', '记住主窗口吸附状态')}{checkbox('pinned', '主窗口置顶')}</div></div></section>
     <section className="settings-section"><h2 className="settings-section-title">主题与文字</h2>
     <Row label="外观">{radio('appearance', 'light', '浅色')}{radio('appearance', 'dark', '深色')}{radio('appearance', 'system', '跟随系统')}</Row>
-    <Row label="主题风格"><select aria-label="主题风格" data-setting="theme" value={settings.windowsTheme ? 'windows' : settings.theme} disabled={busy('theme') || busy('windowsTheme')} onChange={e => selectTheme(e.target.value)}>{themeOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Row>
-    <div className="theme-samples" role="group" aria-label="主题预览">
-      {themeOptions.map(([value, label, color]) => <Button key={value} variant="ghost" title={label} aria-label={'应用' + label}
-        aria-pressed={value === (settings.windowsTheme ? 'windows' : settings.theme)} disabled={busy('theme') || busy('windowsTheme')}
-        onClick={() => selectTheme(value)}><span style={{ color }}><i /><i /><i /></span></Button>)}
-    </div>
+    <Row label="主题风格">
+      <select aria-label="主题风格" data-setting="theme" value={settings.windowsTheme ? 'windows' : settings.theme}
+        disabled={busy('theme') || busy('windowsTheme')} onChange={e => selectTheme(e.target.value)}>
+        {themeOptions.map(([value, label, color]) => (
+          <option key={value} value={value} style={{ '--theme-chip': color } as CSSProperties}>{label}</option>
+        ))}
+      </select>
+    </Row>
     {location?.target === 'mainBlur' && !settings.windowsTheme && <p className="settings-hint">选择 Windows 系统主题后可调节全局磨砂。</p>}
     {settings.windowsTheme && <Row label="全局磨砂"><BlurSlider value={settings.mainBlur ?? 60} save={mainBlur => change({ mainBlur })} /></Row>}
     <Row label="话术字体大小"><select aria-label="话术字体大小" data-setting="fontSize" value={settings.fontSize} disabled={busy('fontSize')} onChange={e => void change({ fontSize: Number(e.target.value) })}>{[...new Set([10, 12, 14, 16, 18, settings.fontSize ?? 14])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}</option>)}</select></Row>
-    <div className="theme-example" style={{ fontSize: settings.fontSize }}>
-      <strong style={{ color: phraseTitleColor('', settings.titleColor) }}>售后回访</strong><span>您好，问题解决了吗？</span>
-    </div>
-    <Row label={<>标题颜色<HelpPopover name="标题颜色说明"><p>单条话术自行设置的颜色优先。</p></HelpPopover></>}><span data-setting="titleColor"><CategoryColorPicker label="话术标题" fontColor value={phraseTitleColor('', settings.titleColor) || ''} defaultColor={defaultTitleColor} disabled={busy('titleColor')} onChange={color => void change({ titleColor: color || '#ff5100' })} /></span></Row>
+    <Row label={<>标题颜色<HelpPopover name="标题颜色说明"><p>单条话术自行设置的颜色优先。</p></HelpPopover></>}><span data-setting="titleColor"><ColorPicker label="话术标题" kind="font" value={phraseTitleColor('', settings.titleColor) || ''} defaultColor={defaultTitleColor} disabled={busy('titleColor')} onChange={color => void change({ titleColor: color || '#ff5100' })} /></span></Row>
 
     </section><section className="settings-section"><h2 className="settings-section-title">分类与列表</h2>
     <Row label="显示顺序"><div className="setting-tab-order" role="group" aria-label="内容入口显示顺序">{mainTabOrder(settings).map((item, index, order) => <select key={index} aria-label={`内容入口第${index + 1}位`} data-setting="mainTabOrder" value={item} disabled={busy('mainTabOrder')} onChange={e => {
       if (e.target.value !== item) void change({ mainTabOrder: moveMainTab(order, e.target.value as MainTab, index) });
     }}>{Object.entries(mainTabLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>)}</div></Row>
-    <Row label="分类默认背景色"><span data-setting="phraseCategoryColor"><CategoryColorPicker label="个人分类" onPreview={previewCategory('phrase')} value={settings.phraseCategoryColor} defaultColor={defaultCategoryColor} disabled={busy('phraseCategoryColor')} onChange={color => void change({ phraseCategoryColor: color })} /></span><span data-setting="fileCategoryColor"><CategoryColorPicker label="文件分类" onPreview={previewCategory('file')} value={settings.fileCategoryColor} defaultColor={defaultCategoryColor} disabled={busy('fileCategoryColor')} onChange={color => void change({ fileCategoryColor: color })} /></span></Row>
+    <Row label="分类默认背景色"><span data-setting="phraseCategoryColor"><ColorPicker label="个人分类" onPreview={previewCategory('phrase')} value={settings.phraseCategoryColor} defaultColor={defaultCategoryColor} disabled={busy('phraseCategoryColor')} onChange={color => void change({ phraseCategoryColor: color })} /></span><span data-setting="fileCategoryColor"><ColorPicker label="文件分类" onPreview={previewCategory('file')} value={settings.fileCategoryColor} defaultColor={defaultCategoryColor} disabled={busy('fileCategoryColor')} onChange={color => void change({ fileCategoryColor: color })} /></span></Row>
     <Row label="单个分类背景色"><select aria-label="背景色所属分类" value={colorCategory} disabled={saving} onChange={e => setColorCategory(e.target.value)}>{library.categories.filter(c => !c.readOnly).map(c => {
       const parent = library.categories.find(item => item.id === c.parentId);
       return <option value={c.id} key={c.id}>{parent && categoryLabel(parent, library.categories) + ' / '}{categoryLabel(c, library.categories)}{c.kind === 'file' ? '（文件）' : ''}</option>;
-    })}</select><CategoryColorPicker key={colorCategory} onPreview={category && previewCategory(category.kind, category.id)} label={category?.name || '分类'} value={usingDefault ? '' : category?.background || ''} defaultColor={(category?.parentId ? '' : category?.kind === 'file' ? settings.fileCategoryColor : settings.phraseCategoryColor) || defaultCategoryColor} disabled={saving || !category} onChange={color => void categoryColor(color)} />
+    })}</select><ColorPicker key={colorCategory} onPreview={category && previewCategory(category.kind, category.id)} label={category?.name || '分类'} value={usingDefault ? '' : category?.background || ''} defaultColor={(category?.parentId ? '' : category?.kind === 'file' ? settings.fileCategoryColor : settings.phraseCategoryColor) || defaultCategoryColor} disabled={saving || !category} onChange={color => void categoryColor(color)} />
       {usingDefault && category && <Button variant="text" disabled={saving} onClick={() => void categoryColor()}>还原旧色</Button>}
     </Row>
     {reviewable.length > 0 && <Row label="整理分类配色">

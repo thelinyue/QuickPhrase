@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { call, closeWindow, useTeams } from './api';
 import { TeamEditorLoading, useLoadingPhase } from './Loading';
-import { IconButton, Button, Icon, HelpPopover, nextPhraseBackground, PhraseBackgroundPalette, Titlebar } from './ui';
+import { IconButton, Button, Icon, HelpPopover, nextPhraseBackground, ColorPicker, phraseTitleColor, phraseTitleStyle, Titlebar } from './ui';
 import { ShortcutDialog } from './ShortcutDialog';
 import { useModalClose, useCloseGuard, useEditorEscape } from './close';
 import { categoryLabel, localDate, type Block, type Library, type Phrase, type TeamInfo, type TeamView } from './types';
@@ -14,7 +14,6 @@ import { PhrasePreviewContent } from './PhrasePreview';
 import { CompanyFilePicker } from './CompanyFiles';
 import type { CompanyView } from './types';
 
-const colors = [['', '默认颜色'], ['#ff8842', '橙色'], ['#1685ff', '蓝色'], ['#ff76ed', '粉色'], ['#ae61ff', '紫色'], ['#35bb25', '绿色'], ['#f47b93', '浅红色'], ['#00afb0', '青色'], ['#ca9663', '棕色'], ['#5c6770', '灰色']];
 const basename = (path: string) => path.split(/[\\/]/).pop() || path;
 
 /** 编辑器的唯一内容源是有序分段。媒体插入会在当前选区拆分文字，不将图片或文件移动到段尾。 */
@@ -53,12 +52,12 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
     requestAnimationFrame(() => inputs.current.get(segment)?.focus());
   }
   const [automaticBackground, setAutomaticBackground] = useState(() => !id && !!library.settings.autoPhraseBackground);
-  const backgroundPicker = useRef<HTMLDetailsElement>(null);
   const suggestedBackground = useMemo(() => automaticBackground && draft.rootId
     ? nextPhraseBackground(library.phraseColors ?? library.phrases.filter(p => p.title.trim()), draft.rootId, draft.groupId, team ? '' : afterId)
     : '', [automaticBackground, library.phraseColors, library.phrases, draft.rootId, draft.groupId, team, afterId]);
   const title = draft.title.trim();
   const background = automaticBackground && title ? suggestedBackground : draft.background;
+  const titleStyle = phraseTitleStyle(draft.color, library.settings.titleColor, background);
   const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const busyRef = useRef(false);
   // 云文件入口必须先解析附件；加载失败也不能保存成一条不含文件的话术。
   const [cloudLoading, setCloudLoading] = useState(() => !id && (new URLSearchParams(location.hash.split('?')[1]).get('tab') || '').startsWith('cloud:'));
@@ -75,14 +74,6 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
   const [privateRevision, setPrivateRevision] = useState(original?.contentRef?.source === 'private' ? original.contentRef.revision : undefined);
   const update = (fn: (draft: Phrase) => void) => { setDraft(previous => { const next = structuredClone(previous); fn(next); return next; }); setError(''); };
   const count = (kind: 'image' | 'file') => draft.segments.reduce((n, s) => n + s.blocks.filter(b => b.kind === kind).length, 0);
-  useEffect(() => {
-    const closePicker = (e: PointerEvent) => {
-      const picker = backgroundPicker.current;
-      if (picker?.open && !picker.contains(e.target as Node)) picker.open = false;
-    };
-    document.addEventListener('pointerdown', closePicker);
-    return () => document.removeEventListener('pointerdown', closePicker);
-  }, []);
   useEffect(() => {
     const tab = new URLSearchParams(location.hash.split('?')[1]).get('tab') || ''; if (id || !tab.startsWith('cloud:')) return;
     const [, epoch, selection] = tab.split(':'); let live = true;
@@ -177,18 +168,13 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
     <div className="editor-categories"><label>请选择一级分类<select required disabled={busy} value={draft.rootId} onChange={e => update(p => { p.rootId = e.target.value; p.groupId = null; })}><option value="">请选择一级分类</option>{roots.map(c => <option key={c.id} value={c.id}>{categoryLabel(c, editorCategories)}</option>)}</select></label><label>请选择二级分类（可不选）<select disabled={busy} value={draft.groupId || ''} onChange={e => update(p => { p.groupId = e.target.value || null; })}><option value="">不选二级分类</option>{editorCategories.filter(c => c.parentId === draft.rootId).map(c => <option key={c.id} value={c.id}>{categoryLabel(c, editorCategories)}</option>)}</select></label></div>
     <label className="title-field" htmlFor="phrase-title">话术标题（可不填）</label>
     <div className="title-and-colors">
-      <input id="phrase-title" disabled={busy} placeholder="请输入话术标题，不超过200个字" value={draft.title} onChange={e => update(p => { p.title = e.target.value; })} />
-      <details ref={backgroundPicker} className="editor-title-background" onKeyDown={e => {
-        if (e.key !== 'Escape' || !e.currentTarget.open || e.nativeEvent.isComposing) return;
-        e.preventDefault(); e.currentTarget.open = false; e.currentTarget.querySelector('summary')?.focus();
-      }}>
-        <summary className="ui-disclosure"><span className="editor-background-swatch" style={{ backgroundColor: background || undefined }} aria-hidden="true" />标题背景色<Icon name="down" /></summary>
-        <PhraseBackgroundPalette value={background} title={draft.title} ink={draft.color} defaultInk={library.settings.titleColor}
-          disabled={busy || team?.editable === false} clearLabel="无背景" canClear={automaticBackground || !!background}
-          onChange={color => { setAutomaticBackground(false); update(p => { p.background = color; }); }} />
-      </details>
+      <input id="phrase-title" style={titleStyle} disabled={busy} placeholder="请输入话术标题，不超过200个字" value={draft.title} onChange={e => update(p => { p.title = e.target.value; })} />
+      <ColorPicker kind="ink" label="标题色" value={phraseTitleColor(draft.color) || ''}
+        defaultColor={titleStyle.color || 'var(--phrase-title-color)'} background={background}
+        disabled={busy || team?.editable === false} onChange={color => update(p => { p.color = color; })} />
+      <ColorPicker kind="background" label="背景色" value={background} disabled={busy || team?.editable === false}
+        onChange={color => { setAutomaticBackground(false); update(p => { p.background = color; }); }} />
     </div>
-    <div className="color-palette" aria-label="标题文字颜色">{colors.map(([color, name], i) => <Button variant="ghost" type="button" key={color} disabled={busy} aria-label={name} title={name} aria-pressed={draft.color === color} style={{ background: i ? color : '#fff', color: color === '#5c6770' ? '#fff' : '#111' }} onClick={() => update(p => { p.color = color; })}>{draft.color === color && <Icon name="check" />}</Button>)}</div>
     <div className="editor-toolbar">
       <span>话术内容</span>
       {fields.length > 0 && <div className="variable-policy">
