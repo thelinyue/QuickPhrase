@@ -380,8 +380,16 @@ try {
   await admin.getByText('恢复前的版本', { exact: true }).waitFor();
   await button(admin, '话术操作').click();
   await admin.getByRole('menuitem', { name: '历史版本' }).click();
-  await admin.getByRole('dialog').getByText('我的模板', { exact: true }).waitFor();
+  const historyDialog = admin.getByRole('dialog', { name: '历史版本' });
+  await historyDialog.getByText('我的模板', { exact: true }).waitFor();
+  // 历史记录可能在操作菜单退出、弹窗入场前返回。等浮层切换结束再按 Esc。
+  await admin.getByRole('menuitem', { name: '历史版本' }).waitFor({ state: 'hidden' });
+  await historyDialog.and(admin.locator(':focus-within')).waitFor();
+  await historyDialog.evaluate(async dialog => {
+    await Promise.allSettled(dialog.getAnimations().map(animation => animation.finished));
+  });
   await admin.keyboard.press('Escape');
+  await historyDialog.waitFor({ state: 'hidden' });
   await nav('同步与备份').click();
   await admin.locator('input[type=file]').setInputFiles(backupPath);
   await button(admin, '确认恢复 1 项').click();
