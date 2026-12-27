@@ -5,7 +5,7 @@ export type Variable = {
   name: string; kind: keyof typeof variableKinds; required?: boolean; always?: boolean;
   fill?: 'free' | 'blank'; empty?: 'name' | 'prompt' | 'custom'; hint?: string;
   initial?: string; options?: string[]; custom?: boolean; multiline?: boolean;
-  trim?: boolean; format?: string; pattern?: string;
+  trim?: boolean; format?: string; pattern?: string; labels?: string;
 };
 
 export const formats = { any: '不限制', digits: '纯数字', alphanumeric: '英文字母和数字', phone: '中国大陆手机号', email: '邮箱地址', url: '网址', custom: '自定义正则表达式' };
@@ -17,7 +17,10 @@ export function variableTitle(field: Variable) {
   } else if (field.kind === 'single' || field.kind === 'multiple') {
     rules.push(field.custom ? '可自定义输入' : '从选项中选择');
   } else {
-    if (field.kind === 'clipboard') rules.push(field.trim ? '去除首尾空格' : '保留首尾空格');
+    if (field.kind === 'clipboard') {
+      if (field.labels) rules.push('识别字段：' + field.labels);
+      rules.push(field.trim ? '去除首尾空格' : '保留首尾空格');
+    }
     if (field.multiline) rules.push('多行输入');
     rules.push(formats[field.format as keyof typeof formats] || formats.any);
   }

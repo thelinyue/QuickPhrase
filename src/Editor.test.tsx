@@ -299,6 +299,22 @@ it('云文件整批核对后按选择顺序添加，任一失效时整批拒绝'
   } finally { location.hash = previous; }
 });
 
+it('剪贴板变量保存自定义识别字段和高级格式', async () => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  const input = editor([{ kind: 'text', text: '产品编码' }]);
+  select(input, 0, 4);
+  fireEvent.click(screen.getByRole('button', { name: '变量' }));
+  expect(screen.queryByLabelText('识别字段')).toBeNull();
+  fireEvent.change(screen.getByLabelText('变量类型'), { target: { value: 'clipboard' } });
+  fireEvent.change(screen.getByLabelText('识别字段'), { target: { value: ' 设备SN号,SN ' } });
+  fireEvent.click(screen.getByText('高级设置'));
+  fireEvent.change(screen.getByLabelText('内容格式'), { target: { value: 'alphanumeric' } });
+  fireEvent.click(screen.getByRole('button', { name: '插入' }));
+  await waitFor(() => expect(input.querySelector('.variable-chip')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: '确定' }));
+  expect(variablesOf(saved())[0]).toMatchObject({ name: '产品编码', kind: 'clipboard', labels: '设备SN号,SN', format: 'alphanumeric' });
+});
+
 it('新建变量默认自由填写，高级设置按需展开，预览试填不写入正文', async () => {
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   const input = editor([{ kind: 'text', text: '姓名：客户' }]);

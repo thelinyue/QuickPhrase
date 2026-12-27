@@ -86,6 +86,7 @@ export function VariableDialog({ original, selected, fields, confirm, close }: P
     if (!name) return setError('请输入变量名称。');
     if (name !== original?.name && existing(name)) return setError('变量名称已存在，请直接复用或修改名称。');
     const next = { ...field, name };
+    if (next.kind === 'clipboard') next.labels = next.labels?.trim() || undefined;
     if (next.empty === 'custom') {
       next.hint = next.hint?.trim();
       if (!next.hint) return setError('请填写自定义提示。');
@@ -110,6 +111,7 @@ export function VariableDialog({ original, selected, fields, confirm, close }: P
           setField({ name: field.name, required: field.required, fill: field.fill, empty: field.empty, hint: field.hint, always: field.always, kind, trim: kind === 'clipboard', format: kind === 'datetime' ? 'date' : 'any' });
           setError('');
         }}>{Object.entries(variableKinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        {field.kind === 'clipboard' && field.fill !== 'blank' && <label className="variable-line">识别字段<input placeholder="默认用变量名，多个用逗号分隔" value={field.labels || ''} onChange={e => patch({ labels: e.target.value })} /></label>}
         {choice ? <>
           <div className="variable-list">选项 · 勾选默认值<Button variant="text" size="compact" onClick={() => setOptions([...options, ''])}>＋ 添加选项</Button></div>
           {options.map((option, index) => <div className="variable-option" key={index} onDragOver={e => e.preventDefault()} onDrop={e => {
@@ -147,7 +149,8 @@ export function VariableDialog({ original, selected, fields, confirm, close }: P
           {field.fill !== 'blank' && <>
           {!choice && field.kind !== 'datetime' && <>
           <label className="variable-line">内容格式<select value={field.format || 'any'} onChange={e => patch({ format: e.target.value, pattern: undefined })}>{Object.entries(formats).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-          {field.format === 'custom' && <label className="variable-line">正则表达式<input required placeholder="完整匹配，例如 [A-Z]{3}" value={field.pattern || ''} onChange={e => patch({ pattern: e.target.value })} /></label>}
+          {field.kind === 'clipboard' && <div className="clipboard-hint">{field.format === 'digits' ? '提取连续数字，保留开头的零。' : '优先按字段名提取。'}多个结果可选择或手动填写。</div>}
+          {field.format === 'custom' && <label className="variable-line">正则表达式<input required placeholder={field.kind === 'clipboard' ? '提取匹配内容，例如 SF[0-9]+' : '完整匹配，例如 [A-Z]{3}'} value={field.pattern || ''} onChange={e => patch({ pattern: e.target.value })} /></label>}
           </>}
           <div className="variable-list">
           {choice && <label><input type="checkbox" checked={!!field.custom} onChange={e => patch({ custom: e.target.checked })} />允许自定义输入</label>}

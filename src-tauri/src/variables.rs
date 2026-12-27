@@ -13,6 +13,9 @@ use tokio::sync::oneshot;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
+mod clipboard;
+use clipboard::Choices;
+
 const PREFIX: &str = "⟦QP1:";
 const INVALID: &str = "话术变量配置无效，请编辑话术后重试。";
 
@@ -45,6 +48,8 @@ pub(crate) struct Field {
     format: String,
     #[serde(default)]
     pattern: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    labels: String,
 }
 
 type Values = HashMap<String, String>;
@@ -218,24 +223,18 @@ impl Field {
     }
 }
 
-fn defaults(fields: &[Field], clipboard: Option<&str>) -> Values {
+fn defaults(fields: &[Field], clipboard: Option<&str>) -> (Values, Choices) {
     let now = unsafe { GetLocalTime() };
     let date = format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay);
     let time = format!("{:02}:{:02}", now.wHour, now.wMinute);
-    fields
+    let source = clipboard::Source::parse(clipboard.unwrap_or_default());
+    let mut choices = Choices::new();
+    let values = fields
         .iter()
         .map(|f| {
             let value = match f.kind.as_str() {
                 _ if f.fill == "blank" => String::new(),
-                "clipboard" => {
-                    let text = clipboard.unwrap_or_default();
-                    let text = if f.trim { text.trim() } else { text };
-                    if text.is_empty() || check_value(f, text).is_err() {
-                        f.initial.clone()
-                    } else {
-                        text.to_owned()
-                    }
-                }
+                "clipboard" => source.resolve(f, &mut choices),
                 "datetime" if f.initial.is_empty() => match f.format.as_str() {
                     "time" => time.clone(),
                     "date" => date.clone(),
@@ -245,7 +244,8 @@ fn defaults(fields: &[Field], clipboard: Option<&str>) -> Values {
             };
             (f.name.clone(), value)
         })
-        .collect()
+        .collect();
+    (values, choices)
 }
 
 fn expand(segments: &mut [Segment], values: &Values) -> Result<()> {
@@ -284,6 +284,7 @@ pub(crate) struct Candidate {
     pub(crate) text: String,
     pub(crate) sequence: Option<u32>,
     values: Values,
+    choices: Choices,
 }
 
 /// 键盘钩子不打开剪贴板。后台只读一次本次候选共用的文本，提交时复用预览值并复核序号。
@@ -309,17 +310,21 @@ pub(crate) fn preview_candidates(
         } else {
             None
         };
-        let values = defaults(&fields, input);
+        let (values, choices) = defaults(&fields, input);
         let mut preview = phrase.clone();
         for block in preview.segments.iter_mut().flat_map(|s| &mut s.blocks) {
             if let Block::Text { text } = block {
                 if let Ok(rendered) = replace(text, |field| {
                     let value = &values[&field.name];
-                    Ok(if field.fill.is_empty() && value.is_empty() {
-                        format!("⟦{}⟧", field.name)
-                    } else {
-                        field.output(value)
-                    })
+                    Ok(
+                        if choices.contains_key(&field.name)
+                            || (field.fill.is_empty() && value.is_empty())
+                        {
+                            format!("⟦{}⟧", field.name)
+                        } else {
+                            field.output(value)
+                        },
+                    )
                 }) {
                     *text = rendered;
                 }
@@ -331,6 +336,7 @@ pub(crate) fn preview_candidates(
                 text: preview.text(),
                 sequence: uses_clipboard.then_some(sequence),
                 values,
+                choices,
             },
         );
     }
@@ -353,7 +359,7 @@ pub(crate) async fn fill<'a>(
     let uses_clipboard = fields.iter().any(Field::reads_clipboard);
     let retry = delivery.as_ref().and_then(|d| d.retry(app, &fields));
     let retrying = retry.is_some();
-    let mut values = if let Some(candidate) = candidate {
+    let (mut values, choices) = if let Some(candidate) = candidate {
         if candidate
             .sequence
             .is_some_and(|seq| seq != native::clipboard_sequence())
@@ -363,7 +369,7 @@ pub(crate) async fn fill<'a>(
         {
             return Err("候选内容或剪贴板已变化，请重新触发话术。".into());
         }
-        retry.unwrap_or_else(|| candidate.values.clone())
+        retry.unwrap_or_else(|| (candidate.values.clone(), candidate.choices.clone()))
     } else if let Some(values) = retry {
         values
     } else {
@@ -380,6 +386,7 @@ pub(crate) async fn fill<'a>(
     // 他人可修改的模板不能悄悄把本机剪贴板拼进消息，需由使用者查看最终正文。
     let mut panel = None;
     if retrying
+        || !choices.is_empty()
         || (shared && uses_clipboard)
         || fields.iter().any(|f| f.needs_input(&values[&f.name]))
     {
@@ -404,7 +411,8 @@ pub(crate) async fn fill<'a>(
             state,
             Form {
                 segments: segments.to_vec(),
-                defaults: retrying.then(|| defaults(&fields, None)),
+                defaults: retrying.then(|| defaults(&fields, None).0),
+                choices: choices.clone(),
                 fields: fields.clone(),
                 values,
                 preview,
@@ -420,7 +428,7 @@ pub(crate) async fn fill<'a>(
         .await?;
         values = answer;
         if let Some(delivery) = delivery {
-            delivery.answer = Some((fields, values.clone()));
+            delivery.answer = Some((fields, values.clone(), choices));
         }
         panel = Some(window);
     }
@@ -434,6 +442,7 @@ pub(crate) struct Form {
     segments: Vec<Segment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     defaults: Option<Values>,
+    choices: Choices,
     fields: Vec<Field>,
     values: Values,
     preview: String,
@@ -460,7 +469,7 @@ pub(crate) struct Confirmation {
     target: native::TargetContext,
     mode: crate::Mode,
     sequence: u32,
-    answer: Option<(Vec<Field>, Values)>,
+    answer: Option<(Vec<Field>, Values, Choices)>,
 }
 
 impl Confirmation {
@@ -482,9 +491,9 @@ impl Confirmation {
         }
     }
 
-    fn retry(&self, app: &tauri::AppHandle, fields: &[Field]) -> Option<Values> {
+    fn retry(&self, app: &tauri::AppHandle, fields: &[Field]) -> Option<(Values, Choices)> {
         let last = app.state::<Prompts>().retry.lock().unwrap().take()?;
-        let (previous, values) = last.answer?;
+        let (previous, values, choices) = last.answer?;
         (last.operation + 1 == self.operation
             && last.epoch == self.epoch
             && last.key == self.key
@@ -492,7 +501,7 @@ impl Confirmation {
             && last.mode == self.mode
             && last.sequence == self.sequence
             && previous == fields)
-            .then_some(values)
+            .then_some((values, choices))
     }
 
     pub fn retain(self, app: &tauri::AppHandle) {
@@ -541,7 +550,9 @@ pub(crate) fn submit_variables(
     for field in &current.form.fields {
         let value = values.get(&field.name).ok_or(INVALID)?;
         if field.fill != "blank" {
-            if let Err(error) = check_value(field, value) {
+            if current.form.choices.contains_key(&field.name) && value.trim().is_empty() {
+                errors.insert(&field.name, "请选择或填写内容。".to_owned());
+            } else if let Err(error) = check_value(field, value) {
                 errors.insert(&field.name, error);
             }
         }
@@ -603,7 +614,8 @@ async fn prompt<'a>(
         return Err("请重新聚焦输入框后再试。".into());
     }
     let label = format!("variables-{}", crate::model::id());
-    let height = (244.0 + form.fields.len() as f64 * 49.0).min(520.0);
+    let list_height = if form.choices.is_empty() { 0.0 } else { 100.0 };
+    let height = (244.0 + form.fields.len() as f64 * 49.0 + list_height).min(520.0);
     let prompts = app.state::<Prompts>();
     let (tx, rx) = oneshot::channel();
     *prompts.pending.lock().unwrap() = Some(Pending {
@@ -696,15 +708,16 @@ mod tests {
             r#"⟦QP1:{"name":"编号","kind":"clipboard","required":true,"trim":true,"format":"custom","pattern":"[A-Z]{2}[0-9]{2}"}⟧⟦QP1:{"name":"状态","kind":"single","options":["开","关"],"initial":"开"}⟧⟦QP1:{"name":"内容","kind":"multiple","options":["甲","乙"]}⟧⟦QP1:{"name":"日期","kind":"datetime","format":"date"}⟧"#,
         )];
         let f = fields(&segments).unwrap();
-        let values = defaults(&f, Some(" AB12\r\n"));
+        let (values, _) = defaults(&f, Some(" AB12\r\n"));
         assert_eq!(values["编号"], "AB12");
         assert_eq!(values["状态"], "开");
         assert!(check_value(&f[3], &values["日期"]).is_ok());
         assert!(check_value(&f[1], "其他").is_err());
         assert!(check_value(&f[2], "甲、乙").is_ok());
         assert!(check_value(&f[2], "甲、未知").is_err());
-        assert!(defaults(&f, Some("AB123"))["编号"].is_empty());
-        assert!(defaults(&f, None)["编号"].is_empty());
+        assert_eq!(defaults(&f, Some("AB123")).0["编号"], "AB12");
+        assert!(check_value(&f[0], "AB123").is_err());
+        assert!(defaults(&f, None).0["编号"].is_empty());
     }
     #[test]
     fn synced_and_shared_text_round_trip_without_filled_values() {
@@ -738,7 +751,7 @@ mod tests {
         );
         let mut segments = vec![source.clone(), source];
         let f = fields(&segments).unwrap();
-        let mut values = defaults(&f, Some("不能读取"));
+        let (mut values, _) = defaults(&f, Some("不能读取"));
         assert!(!f.iter().any(Field::reads_clipboard));
         assert!(values.values().all(String::is_empty));
         assert!(f[0].needs_input(""));

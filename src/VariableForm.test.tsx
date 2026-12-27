@@ -8,6 +8,53 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('./api', () => ({ closeWindow: vi.fn() }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
+
+it('剪贴板识别字段随模板保存，方向键选中同组设备，手动修改优先', () => {
+  const fields: Variable[] = [
+    { name: '型号', kind: 'clipboard', labels: '产品型号，Model' },
+    { name: '编码', kind: 'clipboard', labels: '设备SN号,SN' },
+  ];
+  expect(parts(token(fields[1]))).toEqual([fields[1]]);
+  const choices = {
+    型号: ['DXP4800', 'DXP6800'].map((value, group) => ({ value, group, context: '设备型号' })),
+    编码: ['EC671JJ212507FC5', 'AB892KK312608DE6'].map((value, group) => ({ value, group, context: 'SN' })),
+  };
+  render(<VariableForm data={{ fields, choices, values: { 型号: '', 编码: '' }, preview: fields.map(token).join(' '), action: '发送' }} />);
+  const model = screen.getByLabelText('型号');
+  const sn = screen.getByLabelText('编码') as HTMLInputElement;
+  fireEvent.keyDown(model, { key: 'ArrowDown' });
+  fireEvent.keyDown(model, { key: 'Enter' });
+  expect(invoke).not.toHaveBeenCalled();
+  expect(sn.value).toBe('EC671JJ212507FC5');
+  fireEvent.click(model);
+  fireEvent.keyDown(model, { key: 'ArrowUp' });
+  fireEvent.keyDown(model, { key: 'Enter' });
+  expect(sn.value).toBe('AB892KK312608DE6');
+  fireEvent.change(sn, { target: { value: 'MY123' } });
+  fireEvent.click(model);
+  fireEvent.click(screen.getByRole('option', { name: /DXP4800/ }));
+  expect(sn.value).toBe('MY123');
+  fireEvent.click(screen.getByRole('button', { name: '发送' }));
+  expect(invoke).toHaveBeenCalledWith('submit_variables', { values: { 型号: 'DXP4800', 编码: 'MY123' } });
+});
+
+it('同组多个序列号留给用户选择，独立候选互不覆盖', () => {
+  const fields: Variable[] = [{ name: '型号', kind: 'clipboard' }, { name: 'SN', kind: 'clipboard' }];
+  const choices = {
+    型号: [{ value: 'A', group: 0, context: '型号' }, { value: 'B', group: null, context: '型号' }],
+    SN: ['SN1', 'SN2'].map(value => ({ value, group: 0, context: '序列号' })),
+  };
+  render(<VariableForm data={{ fields, choices, values: { 型号: '', SN: '' }, preview: '', action: '复制' }} />);
+  fireEvent.click(screen.getByRole('option', { name: /A/ }));
+  const sn = screen.getByLabelText('SN') as HTMLInputElement;
+  expect(sn.value).toBe('');
+  fireEvent.click(sn);
+  fireEvent.click(screen.getByRole('option', { name: /SN2/ }));
+  fireEvent.click(screen.getByLabelText('型号'));
+  fireEvent.click(screen.getByRole('option', { name: /B/ }));
+  expect(sn.value).toBe('SN2');
+});
+
 it('自定义格式和默认内容可包含分隔符，普通括号照原样展示', () => {
   const field: Variable = { kind: 'text', name: '编号', initial: '⟦样例⟧', format: 'custom', pattern: '[^⟧]+' };
   expect(parts(token(field))).toEqual([field]);

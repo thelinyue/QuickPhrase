@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { closeWindow } from './api';
 import { WindowCloseScope, useCloseGuard, useEditorEscape } from './close';
@@ -7,7 +7,48 @@ import type { WindowLayout } from './Loading';
 import { parts, variableOutput, type Variable } from './variables';
 
 type Values = Record<string, string>;
-export interface FormData { fields: Variable[]; values: Values; defaults?: Values; preview: string; action: string }
+type Choice = { value: string; context: string; group: number | null };
+export interface FormData { fields: Variable[]; values: Values; choices?: Record<string, Choice[]>; defaults?: Values; preview: string; action: string }
+
+function ClipboardInput({ name, value, options, update }: {
+  name: string; value: string; options: Choice[]; update: (value: string, choice?: Choice) => void;
+}) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [index, setIndex] = useState(-1);
+  function select(item: Choice) {
+    update(item.value, item);
+    setIndex(-1);
+    setOpen(false);
+  }
+  useEffect(() => {
+    if (open && index >= 0) document.getElementById(id + index)?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, index, id]);
+  return <div className="clipboard-input">
+    <input role="combobox" aria-label={name} aria-expanded={open} aria-controls={open ? id : undefined} required
+      aria-activedescendant={open && index >= 0 ? id + index : undefined} placeholder="请选择或输入" value={value}
+      onFocus={() => { setOpen(true); setIndex(-1); }} onClick={() => setOpen(true)} onBlur={() => setOpen(false)}
+      onChange={e => { update(e.target.value); setOpen(false); setIndex(-1); }}
+      onKeyDown={e => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault(); setOpen(true);
+          const step = e.key === 'ArrowDown' ? 1 : -1;
+          setIndex(current => current < 0 && step < 0 ? options.length - 1 : (current + step + options.length) % options.length);
+        } else if (open && e.key === 'Escape') {
+          e.preventDefault(); setOpen(false); setIndex(-1);
+        } else if (open && e.key === 'Enter' && index >= 0) {
+          e.preventDefault(); e.stopPropagation(); select(options[index]);
+        }
+      }} />
+    {open && <div role="listbox" aria-label={name + '候选'} id={id}>
+      {options.map((item, i) => <Button role="option" id={id + i} key={item.value} variant="ghost" size="compact"
+        tabIndex={-1} title={item.value} aria-selected={index === i} onMouseDown={e => e.preventDefault()} onClick={() => select(item)}>
+        <span>{item.value}</span><small>{item.context}</small>
+      </Button>)}
+    </div>}
+  </div>;
+}
 
 export function VariableWindow() {
   const [data, setData] = useState<FormData>();
@@ -58,6 +99,28 @@ export function VariableForm({ data }: { data: FormData }) {
   const [issues, setIssues] = useState<Values>({});
   const [active, setActive] = useState('');
   const defaults = data.defaults || data.values;
+  const edited = useRef(new Set(data.defaults ? Object.keys(data.values) : []));
+  const linkedBy = useRef(new Map<string, string>());
+  function choose(name: string, value: string, choice?: Choice) {
+    const next = { ...values, [name]: value };
+    const errors = { ...issues, [name]: '' };
+    edited.current.add(name);
+    linkedBy.current.delete(name);
+    // 只联动同组唯一候选，手动填写和重试带回的值优先。
+    for (const [other, options] of Object.entries(data.choices || {})) {
+      if (edited.current.has(other)) continue;
+      const matches = options.filter(item => choice?.group != null && item.group === choice.group);
+      if (matches.length === 1) {
+        next[other] = matches[0].value;
+        linkedBy.current.set(other, name);
+      } else if (linkedBy.current.get(other) === name) {
+        next[other] = '';
+        linkedBy.current.delete(other);
+      } else continue;
+      errors[other] = '';
+    }
+    setValues(next); setIssues(errors); setError('');
+  }
   const editable = data.fields.filter(field => field.fill !== 'blank');
   const first = editable[0];
   const quick = data.fields.length === 1 && first && !first.fill && first.kind === 'single' && !first.custom && !first.always;
@@ -72,6 +135,8 @@ export function VariableForm({ data }: { data: FormData }) {
     form.current?.querySelector('.variable-preview .current')?.scrollIntoView?.({ block: 'nearest' });
   }, [active]);
   function change(next: Values) {
+    edited.current.clear();
+    linkedBy.current.clear();
     setValues(next); setError(''); setIssues({});
   }
   async function submit(answer: Values) {
@@ -106,6 +171,8 @@ export function VariableForm({ data }: { data: FormData }) {
     {editable.length > 0 && <div className="variable-fields">{editable.map(field => <div className="variable-line" key={field.name} onFocus={() => setActive(field.name)}>
       <span>{field.name}{field.required && <span className="variable-required"> *</span>}</span>
       {quick ? <div className="variable-list">{field.options?.map((item, index) => <Button key={item} disabled={busy} onFocus={() => { setChoice(index); setValues({ [field.name]: item }); }} onClick={() => void submit({ [field.name]: item })}>{item}</Button>)}</div>
+        : data.choices && Object.hasOwn(data.choices, field.name)
+        ? <ClipboardInput name={field.name} value={values[field.name]} options={data.choices[field.name]} update={(value, choice) => choose(field.name, value, choice)} />
         : <FieldInput field={field} value={values[field.name]} update={value => {
           setValues({ ...values, [field.name]: value }); setError('');
           setIssues({ ...issues, [field.name]: '' });

@@ -108,6 +108,13 @@
 .variable-advanced > * + * { margin-top: 10px; }
 .variable-line > span, .variable-list label { overflow-wrap: anywhere; }
 .variable-line > .validation-error { grid-column: 2; margin: 0; }
+.clipboard-hint, .clipboard-input small { color: var(--theme-muted); font-size: 12px; }
+.clipboard-input input { width: 100%; }
+.variable-line:has(.clipboard-input) > span:first-child { align-self: start; padding-top: 6px; }
+.clipboard-input [role="listbox"] { max-height: 100px; overflow: auto; background: var(--theme-panel); border-radius: var(--theme-radius); }
+.clipboard-input [role="option"] { display: flex; width: 100%; justify-content: space-between; gap: 6px; text-align: left; }
+.clipboard-input [role="option"] > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clipboard-input [role="option"][aria-selected="true"] { background: color-mix(in srgb, var(--theme-accent) 18%, transparent); }
 .variable-preview .variable-chip { margin: 0; background: none; padding: 0; white-space: pre-wrap; }
 .variable-preview .variable-chip.current { background: color-mix(in srgb, var(--theme-accent) 18%, transparent); }
 .variable-preview .current:empty { box-shadow: inset 2px 0 var(--theme-accent); padding-left: 2px; }
