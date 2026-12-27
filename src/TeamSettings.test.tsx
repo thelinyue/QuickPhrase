@@ -11,7 +11,11 @@ let status: TeamStatus;
 beforeEach(() => {
   status = { server: 'http://127.0.0.1:7823', username: 'admin', offline: false, privateSync: true, teams: [], user: { id: 'admin-id', username: 'admin', displayName: '', contact: '', admin: true, disabled: false, mustChangePassword: false, canCreateTeams: false } };
   vi.mocked(useTeams).mockImplementation(() => ({ status, version: 0, loaded: true }));
-  vi.mocked(call).mockImplementation(async command => command === 'get_private_status' ? { libraryId: 'local', username: '', enabled: false, state: '已同步', pending: 0, conflicts: 0, settingsPending: 0, message: '', sameAccount: false } : null);
+  vi.mocked(call).mockImplementation(async command => {
+    if (command === 'get_default_team') return '';
+    if (command === 'get_private_status') return { libraryId: 'local', username: '', enabled: false, state: '已同步', pending: 0, conflicts: 0, settingsPending: 0, message: '', sameAccount: false };
+    return null;
+  });
   HTMLDialogElement.prototype.showModal = vi.fn(function(this: HTMLDialogElement) { this.open = true; });
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -39,6 +43,30 @@ it('注册核对两次密码，失败保留表单，成功返回登录并清空�
   expect((screen.getByLabelText('用户名') as HTMLInputElement).value).toBe('new-user');
   expect((screen.getByLabelText('密码') as HTMLInputElement).value).toBe('');
   expect(screen.getByText('注册成功，请登录')).toBeTruthy();
+  expect(vi.mocked(call).mock.calls.some(([command]) => command === 'team_login')).toBe(false);
+});
+
+it.each(['invite', 'review'])('按 %s 注册模式提交所需字段，申请不自动登录', async mode => {
+  status = { ...status, user: null, username: 'worker' };
+  vi.mocked(call).mockImplementation(async command => {
+    if (command === 'team_registration') return { enabled: false, mode, server: status.server };
+    if (command === 'team_register') return { username: 'worker', server: status.server, pending: mode === 'review' };
+    return null;
+  });
+  render(<TeamSettings />);
+  fireEvent.click(screen.getByRole('button', { name: '注册账号' }));
+  const dialog = await screen.findByRole('dialog', { name: '注册账号' });
+  if (mode === 'invite') fireEvent.change(within(dialog).getByLabelText('邀请码'), { target: { value: ' code ' } });
+  else expect(within(dialog).queryByLabelText('邀请码')).toBeNull();
+  for (const label of ['注册密码', '确认密码']) {
+    fireEvent.change(within(dialog).getByLabelText(label), { target: { value: 'new-password' } });
+  }
+  fireEvent.submit(dialog.querySelector('form')!);
+  await screen.findByText(mode === 'review' ? '申请已提交，管理员通过后即可登录。' : '注册成功，请登录');
+  expect(call).toHaveBeenCalledWith('team_register', {
+    server: status.server, username: 'worker', password: 'new-password',
+    ...(mode === 'invite' ? { invitation: 'code' } : { review: true }),
+  });
   expect(vi.mocked(call).mock.calls.some(([command]) => command === 'team_login')).toBe(false);
 });
 
@@ -156,7 +184,8 @@ it('两个管理入口使用独立路由，用户看不到账号管理，离线�
 
 it('改密期间退出账号，旧请求完成不能恢复弹窗或成功提示', async () => {
   let complete!: () => void;
-  vi.mocked(call).mockImplementation(async command => command === 'team_change_password' ? new Promise<void>(resolve => { complete = resolve; }) : null);
+  const base = vi.mocked(call).getMockImplementation()!;
+  vi.mocked(call).mockImplementation((command, args) => command === 'team_change_password' ? new Promise<void>(resolve => { complete = resolve; }) : base(command, args));
   const view = render(<TeamSettings />);
   fireEvent.click(screen.getByRole('button', { name: '修改密码' }));
   for (const [label, value] of [['当前密码', 'old-password'], ['新密码', 'new-password'], ['确认新密码', 'new-password']]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
@@ -263,6 +292,7 @@ it('连接失败集中显示一次并提供重连，权限和保存错误留在�
   status = { ...status, offline: true, memberPhraseSync: true };
   const network = '无法连接闪云，请检查地址或网络。';
   vi.mocked(call).mockImplementation(async command => {
+    if (command === 'get_default_team') return '';
     if (command === 'get_private_status') return { libraryId: 'local', username: 'admin', sameAccount: true, initialized: true, enabled: true, message: network };
     if (command === 'get_member_view') return { message: network, state: '离线', ownerLabel: '', subscription: { grantId: null } };
     if (command === 'get_member_overview') throw new Error('没有查看成员共享的权限，请联系管理员。');

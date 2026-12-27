@@ -49,7 +49,7 @@ async function layout(view) {
   const visible = await view.locator('dialog[open]').count();
   if (visible) assert.ok(await view.locator('dialog[open]').evaluate(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; }), '弹窗越出窗口');
 }
-const themes = ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange'];
+const themes = ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange', 'windows'];
 const legacy = http.createServer((req, res) => { res.writeHead(404); res.end(); });
 await new Promise(resolve => legacy.listen(0, '127.0.0.1', resolve));
 try {
@@ -84,7 +84,7 @@ try {
     for (const theme of themes) { await management.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme); await layout(management); }
     await management.screenshot({ path: path.join(evidence, 'management-minimum.png') });
   });
-  await check('注册弹窗七主题及最小窗口、密码校验、真实注册回填并登录', async () => {
+  await check('注册弹窗七套主题和 Windows 主题、最小窗口、密码校验、真实注册回填并登录', async () => {
     await invoke(main, 'team_logout');
     await settings.getByRole('button', { name: '注册账号', exact: true }).waitFor();
     await settings.getByLabel('服务地址', { exact: true }).fill(base);
@@ -111,6 +111,53 @@ try {
     assert.equal(status.user.admin, false); assert.equal(status.user.mustChangePassword, false); assert.deepEqual(status.teams, []);
     assert.equal(await settings.getByRole('button', { name: '账号管理', exact: true }).count(), 0);
   });
+  await check('邀请与审核模式按服务端要求显示字段，经真实 IPC 提交并在审核通过后登录', async () => {
+    await invoke(main, 'team_logout');
+    const teamId = await api('POST', 'teams', { name: '自动分配验收' });
+    const target = { teamId, role: 'editor', lifecycleVersion: 1 };
+    for (const mode of ['invite', 'review']) {
+      const { version } = await api('GET', 'workspace/registration');
+      await api('PUT', 'workspace/registration', { mode, version });
+      await settings.getByLabel('服务地址', { exact: true }).fill(base);
+      await settings.getByRole('button', { name: '注册账号', exact: true }).click();
+      const dialog = settings.getByRole('dialog', { name: '注册账号' });
+      await dialog.waitFor();
+      await layout(settings);
+      assert.ok(await dialog.locator('button[type=submit]').evaluate(button => {
+        const box = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+      }), '注册操作被滚动内容遮挡');
+      if (mode === 'invite') {
+        assert.ok(await dialog.getByLabel('确认密码', { exact: true }).evaluate(input => {
+          const area = input.closest('.dialog-fields-scroll');
+          return input.getBoundingClientRect().bottom <= area.getBoundingClientRect().bottom;
+        }), '最小窗口未完整展示确认密码');
+        await settings.screenshot({ path: path.join(evidence, 'invitation-minimum.png') });
+        const { code } = await api('POST', 'workspace/invitations', { hours: 1, uses: 1, target });
+        await dialog.getByLabel('邀请码').fill(code);
+      } else assert.equal(await dialog.getByLabel('邀请码').count(), 0);
+      const username = 'qa-' + mode;
+      await dialog.getByLabel('注册用户名').fill(username);
+      await dialog.getByLabel('注册密码', { exact: true }).fill(userPassword);
+      await dialog.getByLabel('确认密码', { exact: true }).fill(userPassword);
+      await dialog.getByRole('button', { name: mode === 'review' ? '提交申请' : '注册', exact: true }).click();
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await settings.getByLabel('密码', { exact: true }).inputValue(), '');
+      assert.equal((await invoke(main, 'get_team_status')).user, null);
+      const policy = await api('GET', 'workspace/registration');
+      if (mode === 'invite') assert.equal(policy.invites.length, 0);
+      else {
+        await settings.getByText('申请已提交，管理员通过后即可登录。', { exact: true }).waitFor();
+        assert.equal(policy.pending[0].username, username);
+        await api('POST', 'workspace/reviews', { ids: [policy.pending[0].id], decision: 'approve', target });
+      }
+    }
+    await settings.getByLabel('密码', { exact: true }).fill(userPassword);
+    await settings.getByRole('button', { name: '登录', exact: true }).click();
+    await until(async () => (await invoke(main, 'get_team_status')).user?.username === 'qa-review');
+    await until(async () => (await invoke(main,'get_team_status')).teams.some(item => item.teamId === teamId && item.role === 'editor'));
+    await until(async () => (await api('GET','workspace/devices')).some(d => d.username === 'qa-review' && d.version && d.success && d.state === 'team'));
+  });
   await check('当前一级分类一键折叠、逐组展开、切分类保留与七主题紧凑布局', async () => {
     const roots = [];
     for (let i = 0; i < 2; i++) {
@@ -130,10 +177,15 @@ try {
       await main.getByRole('button', { name: '全部展开', exact: true }).click();
       assert.equal(await main.locator('.content-list [data-row]').count(), 2); await layout(main);
       assert.equal(await main.locator('.scope-bar').evaluate(el => el.getBoundingClientRect().height), initialHeight);
-      assert.ok(await main.locator('.scope-actions').evaluate(el => {
+      const position = await main.locator('.scope-actions').evaluate(el => {
+        const bar = el.closest('.scope-bar');
+        const style = getComputedStyle(bar);
+        const right = bar.getBoundingClientRect().right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth);
         const [collapse, menu] = [...el.children].map(button => button.getBoundingClientRect());
-        return menu.left - collapse.right <= 4 && menu.right <= innerWidth - 7 && collapse.width === menu.width;
-      }), '分类操作按钮没有在右侧紧邻对齐');
+        return { gap: menu.left - collapse.right, right, edge: menu.right, width: innerWidth, equal: collapse.width === menu.width };
+      });
+      assert.ok(position.gap >= 0 && position.gap <= 4 && Math.abs(position.edge - position.right) < 1 && position.edge <= position.width && position.equal,
+        '分类操作按钮没有在右侧紧邻对齐：' + JSON.stringify(position));
     }
     await main.getByRole('button', { name: '全部折叠', exact: true }).click();
     await main.getByRole('button', { name: '二级1-1', exact: true }).click();

@@ -240,3 +240,21 @@ it('权限管理独立授权，维护自动包含使用，取消使用同步取�
   fireEvent.click(within(dialog).getByRole('button',{ name: '保存worker权限' }));
   await waitFor(() => expect(call).toHaveBeenCalledWith('team_admin',{ action: 'update-user',id: 'viewer',sessionEpoch: 1,request: { cloudCommandPermissions: { canUse: false,canManage: false,expectedVersion: 1 } } }));
 });
+
+
+it('首次打开命令才请求目录，支持搜索聚焦、收藏与正文换行', async () => {
+  render(<CloudCenter />);
+  expect(call).not.toHaveBeenCalledWith('get_cloud_commands', expect.anything());
+  await openCommands();
+  fireEvent.keyDown(document, { key: 'f', ctrlKey: true });
+  expect(document.activeElement).toBe(screen.getByLabelText('搜索云命令'));
+  fireEvent.click(screen.getByRole('button', { name: '换行' }));
+  expect(document.querySelector('.command-code pre.wrapped')?.textContent).toBe(raw);
+  fireEvent.click(screen.getByRole('button', { name: '收藏' }));
+  fireEvent.click(screen.getByRole('button', { name: '仅收藏' }));
+  await screen.findByRole('button', { name: '已收藏' });
+  fireEvent.change(screen.getByLabelText('搜索云命令'), {target: {value: '安装'}});
+  await waitFor(() => expect(document.querySelector('.command-list-row mark')?.textContent).toBe('安装'));
+  fireEvent.click(screen.getByRole('button', { name: '已收藏' }));
+  await screen.findByText('没有匹配的命令');
+});

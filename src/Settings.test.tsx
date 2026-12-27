@@ -83,7 +83,6 @@ describe('常用设置贴边隐藏与发送间隔', () => {
     render(<SettingsWindow library={{ ...library, settings }} initialTab="常用设置" />);
     const help = screen.getByRole('button', { name: '贴边隐藏说明' });
     expect(help.closest('.settings-label')?.textContent).toBe('贴边隐藏');
-    expect(screen.getByRole('button', { name: '发送按键说明' }).closest('.settings-label')?.textContent).toBe('发送按键');
     expect(help.getAttribute('aria-expanded')).toBe('false');
     expect((screen.getByRole('checkbox', { name: '悬浮时贴边自动隐藏' }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole('radio', { name: '等0.5秒' }) as HTMLInputElement).checked).toBe(true);
@@ -97,7 +96,8 @@ describe('常用设置贴边隐藏与发送间隔', () => {
     expect(call).toHaveBeenLastCalledWith('patch_settings', { patch: { edgeAutoHide: true }, libraryId: undefined });
   });
   it('发送按键说明按需查看，仅在直接发送时显示草稿风险', async () => {
-    render(<SettingsWindow library={{ ...library, settings: { ...settings, phraseDoubleClick: 'insert' } }} initialTab="常用设置" />);
+    render(<SettingsWindow library={{ ...library, settings: { ...settings, phraseDoubleClick: 'insert' } }} initialTab="搜索与发送" />);
+    expect(screen.getByRole('button', { name: '发送按键说明' }).closest('.settings-label')?.textContent).toBe('发送按键');
     expect(screen.queryByText('需与目标软件的发送按键一致。')).toBeNull();
     expect(screen.queryByText('将发送输入框内的全部内容（含草稿）。')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '发送按键说明' }));
@@ -113,12 +113,17 @@ describe('常用设置贴边隐藏与发送间隔', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: '悬浮时贴边自动隐藏' }));
     await screen.findByText('Error: 保存失败');
     expect((screen.getByRole('checkbox', { name: '悬浮时贴边自动隐藏' }) as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(screen.getByRole('radio', { name: '100 毫秒' }));
+    fireEvent.click(screen.getByRole('button', { name: '搜索与发送' }));
+    await screen.findByText('部分设置未保存，请检查提示后重试。');
+    fireEvent.click(screen.getByRole('checkbox', { name: '悬浮时贴边自动隐藏' }));
+    await waitFor(() => expect(savedSettings.edgeAutoHide).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: '搜索与发送' }));
+    fireEvent.click(await screen.findByRole('radio', { name: '100 毫秒' }));
     await waitFor(() => expect(call).toHaveBeenLastCalledWith('patch_settings', { patch: { interval: 100 }, libraryId: undefined }));
     expect(screen.queryByRole('spinbutton', { name: '自定义分段间隔' })).toBeNull();
   });
   it('旧间隔沿用原值，切换预设后才覆盖', async () => {
-    render(<SettingsWindow library={{ ...library, settings: { ...settings, interval: 650 } }} initialTab="常用设置" />);
+    render(<SettingsWindow library={{ ...library, settings: { ...settings, interval: 650 } }} initialTab="搜索与发送" />);
     expect(screen.getByText('当前间隔 650 毫秒')).toBeTruthy();
     expect(savedSettings.interval).toBe(650);
     fireEvent.click(screen.getByRole('radio', { name: '1000 毫秒' }));
@@ -511,4 +516,19 @@ it('双软件吸附沿用常用设置的发送按键，只保存本次修改的�
   expect(savedSettings.enter).toBe('ctrl-enter');
   expect(screen.queryByText(/发送按键/)).toBeNull();
   expect(savedSettings.dockWecom).toBe(true);
+});
+
+it('设置搜索支持同义词、定位高亮，返回时恢复原滚动位置', async () => {
+  const { container } = render(<SettingsWindow library={{ ...library, settings: { ...library.settings, windowsTheme: true } }} initialTab="常用设置" />);
+  container.querySelector('.settings-content')!.scrollTop = 78;
+  const input = screen.getByLabelText('搜索设置');
+  fireEvent.change(input, { target: { value: '透明度' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  const slider = await screen.findByRole('slider', { name: '全局磨砂' });
+  expect(slider.closest('.setting-found')).toBeTruthy();
+  expect(screen.getByRole('group', { name: '主题预览' }).children).toHaveLength(8);
+  fireEvent.keyDown(input, { key: 'Escape' });
+  fireEvent.click(screen.getByRole('button', { name: '常用设置' }));
+  await screen.findByText('应用与窗口');
+  expect(container.querySelector('.settings-content')?.scrollTop).toBe(78);
 });

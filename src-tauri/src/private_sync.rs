@@ -92,12 +92,12 @@ pub fn set_sync_interval(device: &Store, minutes: u64) -> Result<()> {
 }
 
 /// 成功时间属于账号库；待提交、冲突和恢复核对未完成时保留上一次成功记录。
-fn record_success(store: &Store, generation: &str, timestamp: u64) -> Result<()> {
+fn record_success(store: &Store, generation: &str, timestamp: u64) -> Result<bool> {
     if local::meta(store, "enabled")? != "1"
         || local::meta(store, "generation")? != generation
         || local::meta(store, "reconcile")? == "1"
     {
-        return Ok(());
+        return Ok(false);
     }
     let unfinished: bool = store.conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sync_dirty) OR EXISTS(SELECT 1 FROM sync_inflight) OR EXISTS(SELECT 1 FROM sync_records WHERE conflict=1)",
@@ -105,7 +105,7 @@ fn record_success(store: &Store, generation: &str, timestamp: u64) -> Result<()>
     if !unfinished {
         local::set_meta(store, "lastSuccessfulSyncAt", &timestamp.to_string())?;
     }
-    Ok(())
+    Ok(!unfinished)
 }
 
 pub fn conflict_keys(store: &Store) -> Result<Keys> {
@@ -670,6 +670,18 @@ impl PrivateSync {
                             .is_ok()
                     })
                 {
+                    if let (Some(ctx), Err(error)) = (&account, &result) {
+                        let stage = if error.contains("素材") {
+                            "material"
+                        } else if error.contains("冲突") {
+                            "conflict"
+                        } else {
+                            "failed"
+                        };
+                        app.state::<AppState>()
+                            .teams
+                            .report_private_sync(ctx, stage);
+                    }
                     if let Err(error) = result {
                         *this.error.lock().unwrap() = error;
                     } else {
@@ -1195,17 +1207,23 @@ impl PrivateSync {
     ) -> Result<()> {
         let state = app.state::<AppState>();
         let store = state.store.lock().unwrap();
-        state.teams.with_account(ctx, || {
-            local::scope(&store, Some(library_id))?;
-            record_success(
-                &store,
-                generation,
-                SystemTime::now()
+        state
+            .teams
+            .with_account(ctx, || {
+                local::scope(&store, Some(library_id))?;
+                let timestamp = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_err(db_error)?
-                    .as_millis() as u64,
-            )
-        })
+                    .as_millis() as u64;
+                record_success(&store, generation, timestamp)
+            })
+            .map(|complete| {
+                if complete {
+                    state.teams.report_private_sync(ctx, "private");
+                } else if conflict_keys(&store).is_ok_and(|keys| !keys.is_empty()) {
+                    state.teams.report_private_sync(ctx, "conflict");
+                }
+            })
     }
     async fn commit(
         &self,

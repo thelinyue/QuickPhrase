@@ -18,6 +18,16 @@
 .team-connection label { display: flex; flex-direction: column; gap: 6px; }
 .team-connection > .setting-buttons { margin-top: var(--space-4); }
 .team-connection .password-field { margin: 0; }
+/* 小窗口采用左侧标签，邀请码和两次密码可以同屏核对，校验信息超长时正文仍可滚动。 */
+@media (max-height: 560px) {
+  .registration-dialog .dialog-fields > label,
+  .registration-dialog .password-field {
+    display: grid;
+    grid-template-columns: 88px minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-2);
+  }
+}
 .settings-window { background: var(--theme-surface); display: flex; flex-direction: column; }
 .settings-layout { display: flex; flex: 1; min-height: 0; }
 .settings-sidebar { background: var(--theme-panel); width: 134px; flex-shrink: 0; display: flex; flex-direction: column; padding: 12px 7px 0; border-right: 1px solid var(--line); }
@@ -228,6 +238,8 @@
 .member-root-choices { display: grid; gap: 9px; max-height: 220px; overflow: auto; }
 .member-root-choices label { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); margin: 0; }
 .member-root-choices input { width: auto; flex-shrink: 0; }
+.member-sources label > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.member-sources label > select { flex: 0 0 92px; width: 92px; }
 /* 同步行按实际内容宽度换行，不因窗口阈值提前把操作移到下一行。 */
 .account-section > h3 { display: flex; align-items: center; margin: 0 0 8px; font-size: var(--font-group); font-weight: 600; }
 .sync-setting { padding: 0; margin-top: 8px; min-width: 0; }
@@ -292,3 +304,24 @@
 .search-shortcut-control { display: flex; align-items: center; gap: var(--space-1); width: min(252px, 100%); min-width: 0; }
 .search-shortcut-control .search-shortcut-input { width: 220px; min-width: 0; flex: 1; }
 .search-shortcut-control .ui-icon-button { flex-shrink: 0; }
+
+.settings-sidebar .settings-search { width: 100%; min-height: 30px; flex: none; margin-bottom: 6px; }
+.settings-window .settings-group .ui-button { height: 31px; }
+.settings-group { display: grid; gap: 1px; min-width: 0; }
+.settings-group small, .settings-sidebar nav > small { color: var(--theme-muted); font-size: var(--font-caption); padding: 7px 8px 3px; }
+.settings-sidebar nav button.settings-match { align-items: flex-start; flex-direction: column; gap: 2px; height: auto; min-height: 32px; padding-block: 6px; }
+.settings-match > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.settings-match small { font-size: var(--font-caption); color: var(--theme-muted); }
+.settings-window .settings-brand { padding-bottom: 10px; flex-direction: row; justify-content: center; align-items: baseline; flex-wrap: wrap; }
+.setting-found { background: var(--theme-selection); box-shadow: inset 3px 0 var(--theme-accent); border-radius: var(--theme-radius); }
+.theme-samples { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; margin-block: 5px; }
+.theme-samples button { height: 36px; min-width: 0; padding: 3px; border: 1px solid var(--theme-control-line); }
+.theme-samples button[aria-pressed="true"] { border-color: var(--theme-accent); background: var(--theme-selection); }
+.theme-samples button span { display: grid; grid-template-columns: 3fr 5fr; gap: 3px; width: 100%; }
+.theme-samples button span::before { content: ''; grid-column: span 2; height: 5px; border-radius: 2px; background: currentColor; }
+.theme-samples i { height: 4px; background: currentColor; border-radius: 2px; }
+.theme-samples i + i { opacity: .4; }
+.theme-samples i:last-child { grid-column: span 2; width: 80%; }
+.theme-example { display: flex; gap: 8px; padding: 7px 10px; background: var(--theme-panel); border-radius: var(--theme-radius); white-space: nowrap; }
+.theme-example span { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 520px) { .theme-samples { grid-template-columns: repeat(4, minmax(0, 1fr)); } }

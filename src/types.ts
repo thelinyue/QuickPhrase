@@ -29,6 +29,7 @@ export type MainTab = 'personal' | 'file' | 'shared';
 export interface Settings { mainTabOrder?: MainTab[]; appearance?: Appearance; draftPolicy?: 'append' | 'insert' | 'stop'; startup: boolean; tray: boolean; showFloatingOnMinimize: boolean; enter: 'enter' | 'ctrl-enter'; interval: number; exitSearch: boolean; autoHide: boolean; hideDelay: number; edgeAutoHide: boolean; edgeRevealDelay: 0 | 500 | 1000; showNumbers: boolean; showPreview: boolean; showTitle: boolean; showSearch: boolean; showCommon: boolean; dockCommon: boolean; fontSize: number; expand: boolean; dock: boolean; dockWecom?: boolean; dockDingTalk?: boolean; dockSide: 'left' | 'right'; searchMode: 'fuzzy' | 'exact'; searchHotkey: string; quickSearchHotkey: string; windowHotkey: string; commonHotkey: string; customHotkeys: boolean; sequenceHotkeys: boolean; sequenceDirectSend: boolean; sequenceBindings: string[]; globalPhraseHotkeys: boolean; pinned: boolean; categoryHeight: number; phraseDoubleClick: 'insert' | 'send'; commonSingleClick: 'select' | 'insert' | 'send'; freeResize: boolean; rememberDock: boolean; windowsTheme?: boolean; mainBlur?: number; theme: 'default' | 'green' | 'blue' | 'black' | 'pink' | 'lavender' | 'orange'; titleColor: string; phraseCategoryColor: string; autoGroupColor?: boolean; groupColorMode?: 'light' | 'soft' | 'vivid' | 'mixed'; autoPhraseBackground?: boolean; fileCategoryColor: string; filesFirst: boolean; teamsFirst: boolean; fileCategoryHeight: number; commonHeight: number; dockCommonRows: number }
 export type PhraseColor = Pick<Phrase, 'id' | 'rootId' | 'groupId' | 'background' | 'position'>;
 export interface Library { categoryColorSources?: Record<string, 'legacy' | 'auto' | 'default'>; phraseColors?: PhraseColor[]; deletionIds?: string[]; settingsRevision?: number; categories: Category[]; phrases: Phrase[]; files: LinkedFile[]; commonPhrases: CommonPhrase[]; settings: Settings; dataDir: string; libraryId?: string; privateRevisions?: Record<string, number>; privateReady?: Record<string, boolean>; ownerLabel?: string }
+export interface CloudSearchHit { kind: 'knowledge' | 'command'; id: string; teamId: string; title: string; source: string }
 export interface SearchHit { previewSource?: string; matched?: string; snippet?: string; id: string; kind: 'phrase' | 'file'; phrase: Phrase | null; file: LinkedFile | null; sourceLabel?: string; teamId?: string; privateKey?: string }
 export type TeamRole = 'member' | 'editor' | 'manager';
 export const teamRoleLabel = (role: TeamRole) => role === 'manager' ? '库管理员' : role === 'editor' ? '编辑者' : '查看者';
@@ -43,12 +44,13 @@ export interface TeamInfo { teamId: string; name: string; version: number; edita
 export interface TeamStatus { sessionEpoch?: number; server: string; username: string; user: TeamUser | null; teams: TeamInfo[]; teamContentVersions?: Record<string, number>; teamSyncTimes?: Record<string, number>; offline: boolean; privateSync?: boolean; memberPhraseSync?: boolean; companyFiles?: boolean; companyFilePermissions?: boolean; cloudCommands?: boolean }
 export interface MemberSubscription { grantId: string | null; version: number }
 export interface MemberGrant { id: string; owner: TeamMemberIdentity; enabled: boolean; mode: 'all' | 'selected'; rootIds: string[]; roots: Category[]; version: number }
-export interface MemberOverview { sharing: MemberGrant | null; users: TeamMemberIdentity[]; offline?: boolean; available: MemberGrant[]; subscription: MemberSubscription; categories: Category[]; sourceReady: boolean }
+export interface MemberSources { grantIds: string[]; hiddenIds: string[]; expectedVersion: number }
+export interface MemberOverview { sources?: MemberSources | null; sharing: MemberGrant | null; users: TeamMemberIdentity[]; offline?: boolean; available: MemberGrant[]; subscription: MemberSubscription; categories: Category[]; sourceReady: boolean }
 export interface MemberView { categories: Category[]; phrases: Phrase[]; subscription: MemberSubscription; ownerLabel: string; state: string; message: string; lastSuccessfulSyncAt: number | null }
 export interface CompanyFile { assetId: string; name: string; size: number; uploadedBy: string; uploaderName: string; uploaderUsername?: string; createdAt: number; deletedAt: number | null; deletedBy?: string | null; deleterUsername?: string; cached: boolean }
 export interface CompanyUpload { id: string; name: string; size: number }
 export interface CompanyView { version: number; files: CompanyFile[]; uploads: CompanyUpload[]; offline?: boolean }
-export interface CompanyTransfer { sessionEpoch: number; assetId: string; name: string; direction: 'upload' | 'download'; done: number; total: number; status: string; revision: number; message?: string }
+export interface CompanyTransfer { sessionEpoch: number; assetId: string; name: string; direction: 'upload' | 'download'; automatic?: boolean; speed?: number; done: number; total: number; status: string; revision: number; message?: string }
 export interface TeamView { team: TeamInfo; categories: Category[]; phrases: Phrase[]; offline: boolean }
 export interface TeamMembership { userId: string; teamId: string; role: TeamRole }
 export interface TeamMemberIdentity { userId: string; username: string; displayName: string; disabled: boolean }
@@ -84,7 +86,8 @@ export function syncTime(value: number | null | undefined) {
 }
 
 /** 搜索身份不包含修订号，刷新后保留选中；执行仍使用带修订的内容引用。 */
-export function searchHitKey(hit: SearchHit) {
+export function searchHitKey(hit: SearchHit | CloudSearchHit) {
+  if (!('phrase' in hit)) return JSON.stringify([hit.kind, hit.teamId, hit.id]);
   const ref = hit.phrase?.contentRef;
   return JSON.stringify([hit.kind, ref?.source || (hit.teamId ? 'team' : hit.kind === 'file' ? 'file' : 'private'), ref?.source === 'private' ? ref.libraryId : ref?.source === 'team' ? ref.teamId : ref?.source === 'member' ? ref.grantId : hit.teamId || '', ref?.id || hit.id]);
 }

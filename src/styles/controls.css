@@ -60,7 +60,7 @@ input:is([type="checkbox"], [type="radio"], [type="range"]):focus-visible { filt
 .password-label { display: flex; align-items: center; justify-content: space-between; }
 .password-label > label { margin: 0; }
 .password-label > button { padding: 0; height: auto; }
-.account-dialog .password-field > label { margin: 0; }
+.account-dialog .password-label > label { margin: 0; }
 .password-control input { width: 100%; padding-right: 48px !important; }
 .password-control input::-ms-reveal { display: none; }
 .password-control input::-ms-clear { display: none; }
@@ -163,11 +163,13 @@ input:is([type="checkbox"], [type="radio"], [type="range"]):focus-visible { filt
 
 /* 账号弹窗保留固定标题和按钮，只有字段正文滚动。 */
 .dialog-fields { min-width: 0; border: 0; margin: 0; padding: 0; }
+.dialog-fields-scroll { display: contents; }
 .small-dialog.account-dialog { width: min(380px, calc(100vw - 24px)); padding: 16px; background: var(--theme-surface); max-height: calc(100vh - 48px); overflow: hidden; }
 .account-dialog form { display: flex; flex-direction: column; min-height: 0; max-height: calc(100vh - 82px); }
 .account-dialog.account-panel[open] { display: flex; flex-direction: column; min-height: 0; }
 .account-dialog h2 { margin: 0 0 16px; font-weight: 600; flex-shrink: 0; }
-.account-dialog .dialog-fields { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+/* WebView2 中直接滚动 fieldset 会让密码按钮越过边界，覆盖底部操作。 */
+.account-dialog .dialog-fields-scroll { display: block; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 .account-dialog label { display: flex; flex-direction: column; gap: 6px; margin: 0 0 12px; }
 .account-dialog label:has(.optional) { position: relative; }
 .account-dialog .optional { position: absolute; top: 0; left: 48px; color: var(--theme-muted); }
@@ -184,7 +186,6 @@ button[role="menuitem"]:focus { filter: none; }
 .standard-titlebar button:is(:hover:not(:disabled), :focus-visible) { background: color-mix(in srgb, var(--theme-brand) 85%, white); }
 .account-dialog .member-root-choices input { width: 15px; height: 15px; padding: 0; flex: 0 0 15px; }
 .account-panel-body { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
-.account-panel-body > .dialog-fields { overflow: visible; }
 /* 使用名单保持白底，滚动区域取得键盘焦点时不染色；按钮仍沿用统一焦点反馈。 */
 .account-panel-body:has(.member-users) { background: var(--theme-surface); }
 .account-panel-body:has(.member-users):focus-visible { background: var(--theme-surface); }

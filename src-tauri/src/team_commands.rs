@@ -36,10 +36,20 @@ pub async fn team_register(
     server: String,
     username: String,
     password: String,
+    invitation: Option<String>,
+    review: Option<bool>,
 ) -> Result<serde_json::Value> {
+    // 仅在新版服务声明对应模式时增加字段，兼容拒绝未知字段的旧服务。
+    let mut request = serde_json::json!({"username":username,"password":password});
+    if let Some(code) = invitation {
+        request["invitation"] = code.into();
+    }
+    if review == Some(true) {
+        request["review"] = true.into();
+    }
     state
         .teams
-        .registration_request(&server, Some(wire::Login { username, password }))
+        .registration_request(&server, Some(request))
         .await
 }
 #[tauri::command]
@@ -387,7 +397,10 @@ pub fn search_scoped_content(
 ) -> Result<Vec<serde_json::Value>> {
     use std::sync::atomic::Ordering;
     // 输入顺序由各 WebView 给出。后台线程启动可能乱序，主窗与快捷搜索互不取消。
-    let latest = &state.search_requests[usize::from(scope == "phrases")];
+    let latest = &state.search_requests[usize::from(matches!(
+        scope.as_str(),
+        "phrases" | "quick-all" | "quick-files"
+    ))];
     if let Some(id) = search_id {
         latest.fetch_max(id, Ordering::Relaxed);
     }
@@ -403,7 +416,7 @@ pub fn search_scoped_content(
         if let Some(id) = search_id {
             query.track(latest, id);
         }
-        let private = if matches!(scope.as_str(), "all" | "private" | "phrases") {
+        let private = if matches!(scope.as_str(), "all" | "private" | "phrases" | "quick-all") {
             Some(store.phrase_index()?)
         } else {
             None
@@ -413,7 +426,8 @@ pub fn search_scoped_content(
     let mut hits = Vec::new();
     if let Some(view) = private {
         let library_id = &view.library_id;
-        let quick = scope == "phrases" && summary_library_id.is_some();
+        let quick =
+            matches!(scope.as_str(), "phrases" | "quick-all") && summary_library_id.is_some();
         if quick && summary_library_id.as_ref() != Some(library_id) {
             return Err("个人库已切换，请重新打开快捷搜索。".into());
         }
@@ -423,7 +437,7 @@ pub fn search_scoped_content(
                 return Ok(vec![]);
             }
             if entry.matches(&query) {
-                found.push((index, entry, query.presentation(&entry.phrase)));
+                found.push((index, entry, entry.presentation(&query)));
             }
         }
         let references = found.len() > 100 && summary_library_id.as_ref() == Some(library_id);
@@ -474,16 +488,16 @@ pub fn search_scoped_content(
     if obsolete() {
         return Ok(vec![]);
     }
-    if scope == "all" || scope == "private" || scope == "phrases" {
+    if matches!(scope.as_str(), "all" | "private" | "phrases" | "quick-all") {
         hits.extend(state.teams.search_member(&query));
     }
-    if scope == "all" || scope == "file" {
+    if matches!(scope.as_str(), "all" | "file" | "quick-all" | "quick-files") {
         hits.extend(crate::linked_files::cached_view(&state)?.into_iter().take_while(|_| !obsolete()).filter(|file| query.matches(&file.name)).map(|file| serde_json::json!({"id":file.id,"kind":"file","phrase":null,"sourceLabel":if file.cloud.is_some() {"云文件"} else {"本地文件"},"file":file})));
     }
     if obsolete() {
         return Ok(vec![]);
     }
-    if scope == "all" || scope == "team" || scope == "phrases" {
+    if matches!(scope.as_str(), "all" | "team" | "phrases" | "quick-all") {
         hits.extend(state.teams.search(
             &query,
             if scope == "team" {

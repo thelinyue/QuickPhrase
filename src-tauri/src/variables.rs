@@ -24,6 +24,12 @@ pub(crate) struct Field {
     #[serde(default)]
     required: bool,
     #[serde(default)]
+    fill: String,
+    #[serde(default)]
+    empty: String,
+    #[serde(default)]
+    hint: String,
+    #[serde(default)]
     always: bool,
     #[serde(default)]
     initial: String,
@@ -110,7 +116,11 @@ fn pattern(source: &str) -> Result<regex::Regex> {
 
 fn validate_variable(field: &Field) -> Result<()> {
     let choice = matches!(field.kind.as_str(), "single" | "multiple");
-    if field.name.trim().is_empty()
+    if !matches!(field.fill.as_str(), "" | "free" | "blank")
+        || (field.required && !field.fill.is_empty())
+        || !matches!(field.empty.as_str(), "" | "name" | "prompt" | "custom")
+        || (field.empty == "custom" && (field.hint.trim().is_empty() || field.hint.contains('\0')))
+        || field.name.trim().is_empty()
         || field.name.contains(['\n', '\r', '⟦', '⟧'])
         || !matches!(
             field.kind.as_str(),
@@ -182,6 +192,32 @@ fn check_value(field: &Field, value: &str) -> Result<()> {
     Ok(())
 }
 
+impl Field {
+    fn reads_clipboard(&self) -> bool {
+        self.kind == "clipboard" && self.fill != "blank"
+    }
+
+    fn needs_input(&self, value: &str) -> bool {
+        // 旧版选填项没有 fill，沿用已就绪直接执行的行为。
+        self.always
+            || (self.fill != "blank"
+                && ((self.fill == "free" && value.trim().is_empty())
+                    || check_value(self, value).is_err()))
+    }
+
+    fn output(&self, value: &str) -> String {
+        if self.fill != "blank" && (!value.trim().is_empty() || self.fill.is_empty()) {
+            return value.to_owned();
+        }
+        match self.empty.as_str() {
+            "name" => format!("【{}】", self.name),
+            "prompt" => "【请填写】".into(),
+            "custom" => format!("【{}】", self.hint.trim()),
+            _ => String::new(),
+        }
+    }
+}
+
 fn defaults(fields: &[Field], clipboard: Option<&str>) -> Values {
     let now = unsafe { GetLocalTime() };
     let date = format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay);
@@ -190,6 +226,7 @@ fn defaults(fields: &[Field], clipboard: Option<&str>) -> Values {
         .iter()
         .map(|f| {
             let value = match f.kind.as_str() {
+                _ if f.fill == "blank" => String::new(),
                 "clipboard" => {
                     let text = clipboard.unwrap_or_default();
                     let text = if f.trim { text.trim() } else { text };
@@ -219,7 +256,7 @@ fn expand(segments: &mut [Segment], values: &Values) -> Result<()> {
                 *text = replace(text, |field| {
                     values
                         .get(&field.name)
-                        .cloned()
+                        .map(|value| field.output(value))
                         .ok_or_else(|| INVALID.into())
                 })?;
                 count += text.chars().count();
@@ -264,7 +301,7 @@ pub(crate) fn preview_candidates(
         if fields.is_empty() {
             continue;
         }
-        let uses_clipboard = fields.iter().any(|f| f.kind == "clipboard");
+        let uses_clipboard = fields.iter().any(Field::reads_clipboard);
         let input = if uses_clipboard {
             clipboard
                 .get_or_init(|| native::variable_text(owner))
@@ -278,10 +315,10 @@ pub(crate) fn preview_candidates(
             if let Block::Text { text } = block {
                 if let Ok(rendered) = replace(text, |field| {
                     let value = &values[&field.name];
-                    Ok(if value.is_empty() {
+                    Ok(if field.fill.is_empty() && value.is_empty() {
                         format!("⟦{}⟧", field.name)
                     } else {
-                        value.clone()
+                        field.output(value)
                     })
                 }) {
                     *text = rendered;
@@ -313,7 +350,7 @@ pub(crate) async fn fill<'a>(
     if fields.is_empty() {
         return Ok(None);
     }
-    let uses_clipboard = fields.iter().any(|f| f.kind == "clipboard");
+    let uses_clipboard = fields.iter().any(Field::reads_clipboard);
     let retry = delivery.as_ref().and_then(|d| d.retry(app, &fields));
     let retrying = retry.is_some();
     let mut values = if let Some(candidate) = candidate {
@@ -344,9 +381,7 @@ pub(crate) async fn fill<'a>(
     let mut panel = None;
     if retrying
         || (shared && uses_clipboard)
-        || fields
-            .iter()
-            .any(|f| f.always || check_value(f, &values[&f.name]).is_err())
+        || fields.iter().any(|f| f.needs_input(&values[&f.name]))
     {
         let preview = segments
             .iter()
@@ -368,6 +403,8 @@ pub(crate) async fn fill<'a>(
             app,
             state,
             Form {
+                segments: segments.to_vec(),
+                defaults: retrying.then(|| defaults(&fields, None)),
                 fields: fields.clone(),
                 values,
                 preview,
@@ -393,6 +430,10 @@ pub(crate) async fn fill<'a>(
 
 #[derive(Clone, Serialize)]
 pub(crate) struct Form {
+    #[serde(skip)]
+    segments: Vec<Segment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    defaults: Option<Values>,
     fields: Vec<Field>,
     values: Values,
     preview: String,
@@ -489,15 +530,26 @@ pub(crate) fn submit_variables(
     window: tauri::Window,
     state: tauri::State<Prompts>,
     values: Values,
-) -> Result<()> {
+) -> std::result::Result<(), serde_json::Value> {
     let mut pending = state.pending.lock().unwrap();
     let current = pending
         .as_ref()
         .filter(|p| p.label == window.label())
         .ok_or("本次填写已结束。")?;
+    // 先验证整条话术，避免提交后才发现空段或超长而丢失本次填写。
+    let mut errors = HashMap::new();
     for field in &current.form.fields {
-        check_value(field, values.get(&field.name).ok_or(INVALID)?)?;
+        let value = values.get(&field.name).ok_or(INVALID)?;
+        if field.fill != "blank" {
+            if let Err(error) = check_value(field, value) {
+                errors.insert(&field.name, error);
+            }
+        }
     }
+    if !errors.is_empty() {
+        return Err(serde_json::json!({ "fields": errors }));
+    }
+    expand(&mut current.form.segments.clone(), &values)?;
     native::consume_delivery_key(Some(0x0D));
     let _ = pending.take().unwrap().answer.send(values);
     Ok(())
@@ -676,6 +728,28 @@ mod tests {
             .unwrap()
             .contains("本次填写"));
         assert_eq!(shared.text(), format!("{token}\n{token}"));
+    }
+
+    #[test]
+    fn free_and_auto_blank_use_the_same_output_in_every_segment() {
+        let source = segment(
+            r#"姓名：⟦QP1:{"name":"姓名","kind":"text","fill":"free"}⟧，序号：⟦QP1:{"name":"序号","kind":"clipboard","fill":"blank","empty":"name"}⟧
+电话：⟦QP1:{"name":"电话","kind":"text","format":"phone","fill":"free","empty":"prompt"}⟧，日期：⟦QP1:{"name":"日期","kind":"datetime","fill":"blank","empty":"custom","hint":"请指定日期"}⟧"#,
+        );
+        let mut segments = vec![source.clone(), source];
+        let f = fields(&segments).unwrap();
+        let mut values = defaults(&f, Some("不能读取"));
+        assert!(!f.iter().any(Field::reads_clipboard));
+        assert!(values.values().all(String::is_empty));
+        assert!(f[0].needs_input(""));
+        assert!(!f[1].needs_input(""));
+        assert!(check_value(&f[2], "123").is_err());
+        assert_eq!(f[0].output(" "), "");
+        values.insert("姓名".into(), "林".into());
+        values.insert("序号".into(), "忽略".into());
+        expand(&mut segments, &values).unwrap();
+        let expected = segment("姓名：林，序号：【序号】\n电话：【请填写】，日期：【请指定日期】");
+        assert_eq!(segments, vec![expected.clone(), expected]);
     }
 
     #[test]

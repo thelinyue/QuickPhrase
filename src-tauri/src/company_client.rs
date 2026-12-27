@@ -89,6 +89,10 @@ pub struct CompanyTransfer {
     pub asset_id: String,
     pub name: String,
     pub direction: String,
+    pub automatic: bool,
+    pub speed: u64,
+    #[serde(skip)]
+    sample: Option<(std::time::Instant, u64)>,
     pub done: u64,
     pub total: u64,
     pub status: String,
@@ -127,7 +131,23 @@ fn advance_transfer(
 ) {
     let mut records = history.lock().unwrap();
     if let Some(record) = records.get_mut(key) {
+        // 记录始终取最新字节数。进度通知按时间合并，状态切换、重试和完成立即送达。
+        let now = std::time::Instant::now();
+        let previous = record.done;
         record.done = bytes.0;
+        if status == "传输中" && record.status == status && bytes.0 >= previous {
+            if let Some((last, base)) = record.sample {
+                let elapsed = now.duration_since(last);
+                if elapsed < Duration::from_millis(120) && bytes.0 < bytes.1 {
+                    return;
+                }
+                record.speed =
+                    (bytes.0.saturating_sub(base) as f64 / elapsed.as_secs_f64().max(0.001)) as u64;
+            }
+        } else {
+            record.speed = 0;
+        }
+        record.sample = Some((now, bytes.0));
         record.total = bytes.1;
         record.status = status.into();
         record.message.clear();
@@ -402,12 +422,16 @@ impl TeamClient {
                     asset_id: file.0.into(),
                     name: file.1.into(),
                     direction: direction.into(),
+                    automatic: false,
+                    speed: 0,
+                    sample: None,
                     done: bytes.0,
                     total: bytes.1,
                     status: status.into(),
                     revision: 0,
                     message: String::new(),
-                });
+                })
+                .automatic = crate::material_cache::prefetching();
             advance_transfer(app, &self.company_history, &key, bytes, status);
             Ok(())
         });
@@ -539,6 +563,9 @@ impl TeamClient {
                         asset_id: task.id,
                         name: task.name,
                         direction: "upload".into(),
+                        automatic: false,
+                        speed: 0,
+                        sample: None,
                         done: 0,
                         total: task.size,
                         status: "待核对".into(),
@@ -801,6 +828,9 @@ impl TeamClient {
                     asset_id: job.id.clone(),
                     name: job.name.clone(),
                     direction: "upload".into(),
+                    automatic: false,
+                    speed: 0,
+                    sample: None,
                     done: 0,
                     total: 0,
                     status: "等待上传".into(),
@@ -2011,6 +2041,9 @@ mod tests {
             asset_id: "download".into(),
             name: "下载.docx".into(),
             direction: "download".into(),
+            automatic: false,
+            speed: 0,
+            sample: None,
             done: 3,
             total: 3,
             status: "已完成".into(),

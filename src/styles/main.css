@@ -205,7 +205,7 @@
 .search-bar > button { border: 1px solid var(--theme-line); width: 16px; height: 16px; background: var(--theme-surface); color: var(--theme-muted); padding: 0; font-size: var(--font-body); line-height: 12px; }
 .search-backdrop { position: absolute; inset: 40px 0 76px; background: #26313b70; z-index: 2; }
 .search-panel { position: absolute; bottom: 10px; width: 100%; max-height: min(420px, calc(100% - 10px)); display: flex; flex-direction: column; background: var(--theme-surface); z-index: 3; padding-bottom: 7px; border-radius: var(--radius-popover); box-shadow: var(--shadow-popover); }
-.search-panel::after { content: ""; width: 0; height: 0; border-left: 8px solid transparent; border-right: 8px solid transparent; border-top: 8px solid white; position: absolute; bottom: -8px; left: calc(50% - 8px); }
+.search-panel::after { content: ""; width: 0; height: 0; border-left: 8px solid transparent; border-right: 8px solid transparent; border-top: 8px solid var(--theme-surface); position: absolute; bottom: -8px; left: calc(50% - 8px); }
 .search-panel > header { height: 34px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; color: var(--theme-muted); padding: 0 8px; font-size: var(--font-small); }
 .search-panel > header button { display: grid; place-items: center; width: 26px; height: 26px; border: 0; background: transparent; color: var(--theme-muted); padding: 0; font-size: 16px; }
 .search-panel > header button:hover:not(:disabled) { background: var(--theme-hover); color: var(--theme-text); }
@@ -382,3 +382,13 @@ button[role="option"]:focus-visible:not([aria-selected="true"]) { background: va
 
 /* 独立文件窗口不受主侧栏宽度限制；底栏固定，只有文件清单滚动。 */
 .file-association-window { height: 100vh; display: flex; flex-direction: column; background: var(--theme-surface); }
+
+/* 文字区缩小时优先保留标题和摘要，快捷键仍可在悬停预览中查看。 */
+.row-copy { container-type: inline-size; }
+@container (max-width: 192px) {
+  .row-copy > .row-shortcut { display: none; }
+  .row-copy > .row-title { margin-right: 4px; }
+}
+.content-row:focus-visible:not(.selected) { background: var(--theme-hover); }
+.search-group-title { position: sticky; top: 0; z-index: 1; background: var(--theme-surface); }
+#search-results, .quick-search-results { scroll-padding-top: 30px; }

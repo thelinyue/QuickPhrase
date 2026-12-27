@@ -1,5 +1,73 @@
 # 闪语验收记录
 
+## 企业微信、钉钉真实投递与知识关联插入（2026-12-27）
+
+### 知识库关联话术插入
+
+Windows 96 DPI，闪语 0.4.0 Debug 连接本机隔离闪云。管理员发布关联共享话术的知识文章，普通团队成员从闪语主菜单打开「闪云中心 → 知识库」。分别聚焦本人助手的空白输入框，再切回知识库，用鼠标单击一次「插入输入框」。两次均经真实 `deliver_content` 投递，页面显示「已提交插入」，对应聊天窗口和输入框恢复焦点。
+
+- 企业微信 5.0.16.6016 文件传输助手。对照截图确认草稿完整显示「知识关联企微505432」。[关联话术](../.build/knowledge-live-wx-1798357505432/article.png) · [输入框](../.build/knowledge-live-wx-1798357505432/composer.png) · [投递记录](../.build/knowledge-live-wx-1798357505432/report.json)
+- 钉钉 9.0.18.261221001 文件小助手。对照截图并通过 Windows UI 自动化读取编辑框，全文与「知识关联钉钉589944」一致。[关联话术](../.build/knowledge-live-dd-1798357589944/article.png) · [输入框](../.build/knowledge-live-dd-1798357589944/composer.png) · [投递记录](../.build/knowledge-live-dd-1798357589944/report.json)
+
+两端均保留为单份草稿，未出现新消息气泡。插入完成时剪贴板保留本次话术。验收后核对会话、草稿和剪贴板内容，清除测试标记，复查两个输入框及剪贴板均为空。
+
+### 主窗口直接发送
+
+Windows 96 DPI，闪语 0.4.0 Debug 使用隔离数据。分别确认本人助手会话和空白输入框，切回闪语主窗，鼠标单击一次「直接发送」，按 Enter 发送设置投递单段纯文本。两次均显示「已提交发送 1 段」，发送端气泡与各自的测试标记一致，投递后输入框恢复焦点，输入框和系统剪贴板均为空。
+
+- 企业微信 5.0.16.6016，文件传输助手。[气泡截图](../.build/wx-self-1798356088551/bubble.png) · [投递记录](../.build/wx-self-1798356088551/report.json)
+- 钉钉 9.0.18.261221001，文件小助手，截图时显示「未读」。[气泡截图](../.build/dd-self-1798355892260/bubble.png) · [投递记录](../.build/dd-self-1798355892260/report.json)
+- 接收设备上的到达与已读状态未核验。
+
+### 自动化回归
+
+- [云命令与知识复测 15 组通过](../.build/cloud-commands-1798355548639/report.json)。在 WebView2 中点击关联话术的「插入输入框」，核对当前共享修订的话术 ID、类型 `phrase` 和模式 `insert`。测试拦截 `deliver_content` 并模拟提交回执，验证「已提交插入」提示。
+
+## 闪云管理中心与闪语联动（2026-12-27，本地开发版）
+
+- [管理概览](../.build/workspace-1798354821503/overview.png)、[话术编辑](../.build/workspace-1798354821503/template.png)、[知识库](../.build/workspace-1798354821503/knowledge.png)。Edge 回环联调 13 组通过。验证个人多段话术、附件、历史、备份预览恢复、跨分类 ZIP 导入导出、批量复制、常用短语、四种未填写选项和自定义输出回读，以及邀请、审核、知识、撤权、搜索和批量授权。
+- [注册 5 组](../.build/registration-1798354883885/report.json)与[云命令及知识 15 组](../.build/cloud-commands-1798354897872/report.json)通过。审核通过后在真实 WebView2 登录，核对团队角色、版本和共享话术同步报告。从文章打开命令经实际 IPC 定位，插入话术使用模拟回执。
+- [个人同步 10 组](../.build/private-1798354963542/report.json)、[成员订阅 3 组](../.build/member-1798354989462/report.json)、[云文件 31 组](../.build/company-1798355001543/report.json)通过。两个隔离设备轮流验证合并、冲突、素材缓存、停服恢复后重新核对及账号隔离。云文件拖拽使用合成事件。
+- 闪语前端 562 项、Rust 300 项，闪云 Rust 84 项通过。双方构建、Rust 格式及 Clippy 通过。闪云按仓库默认跳过 1 项发布模式压力测试。此次使用本地隔离数据，正式镜像和生产数据迁移需在相应环境另行验收。真实聊天投递见上方本人助手会话记录。
+
+## 闪语 Windows 动态话术、设置与搜索（2026-12-27，本地开发版）
+
+- [编辑器与设置 12 组](../.build/illustrations-1798351312844/report.json)。隔离 WebView2 验证默认自由填写、折叠高级设置、自定义空值预览、试填不回写、保存失败保留草稿，以及 11 个设置栏目在 Windows 系统和七套配色下的 594×620 与 480×480 视口。[插入变量](../.build/illustrations-1798351312844/variable-default.png) · [高级设置](../.build/illustrations-1798351312844/variable-advanced.png) · [效果预览](../.build/illustrations-1798351312844/variable-effect.png) · [主题预览](../.build/illustrations-1798351312844/settings-594-1.png)
+- [主窗和搜索 4 组](../.build/search-history-1798351166804/report.json)。覆盖历史与短语切换、长文检索、列表 99／100／101 条切换、窄窗、七种配色、浅深色和 10／14／18 号字。Debug 构建用 1 万条合成话术，预热后 48 次中文、全拼、首字母和混合查询，个人库摘要 IPC 往返 P95 从 [150.1 ms](../.build/search-history-1798350970890/performance.json) 降至 [70.4 ms](../.build/search-history-1798351166804/performance.json)。这项计时不含输入防抖、绘制和全量正文传输。
+- [云命令与知识 15 组](../.build/cloud-commands-1798350801261/report.json)。使用回环闪云和隔离账号，查询与详情定位经过实际 IPC。快捷搜索会话和知识关联插入回执使用模拟值，验证插入模式与共享修订引用。闪云网页通过 11 组工作区联调，覆盖注册、审核、撤权、动态变量显示和正文保护。[网页账号管理](../.build/workspace-1798350473588/accounts.png)
+- [注册首轮](../.build/registration-1798351775551/report.json)和[第二轮](../.build/registration-1798351804113/report.json)各 5 组通过。先前两次出现账号切换后连接信息保存失败，原日志缺少系统错误码。补充 Windows 文件占用回归测试，验证连接文件被锁期间保留旧连接，短时占用解除后重试成功。复测使用真实注册、邀请、审核和登录接口。
+
+客户端前端 562 项和 Rust 300 项通过，格式及 Clippy 检查通过。闪云端 Rust 81 项通过，Debug 跳过仅在发布构建运行的 50 人并发压测。
+
+验证使用隐藏的 Debug 客户端、隔离数据库和测试账号。真实聊天应用投递、多屏 DPI、实体输入法、唤醒和热开耗时、滚动帧率及安装升级仍待实机验收。
+
+## 闪云 Ant Design 工作区与跨库联动（2026-12-27，本地开发版）
+
+Windows 上用独立数据目录、测试账号和回环端口启动内嵌网页的闪云。Edge 无头浏览器通过 10 组验收，覆盖浅色、深色及 360、390、1024、1280、1440 像素宽度。闪语 Debug 客户端通过 53 组 WebView2 专项，按单实例约束串行执行。
+
+- [账号与权限](../.build/workspace-1798330682202/directory-users.png) · [窄屏列表](../.build/workspace-1798330682202/account-list-mobile.png) · [窄屏编辑](../.build/workspace-1798330682202/account-mobile.png) · [邀请注册](../.build/workspace-1798330682202/register.png)。验证关闭、开放、邀请和审核注册，首次改密、批量创建与授权、四种角色、断网重连和在线撤权。
+- [知识目录](../.build/workspace-1798330682202/directory.png) · [深色阅读](../.build/workspace-1798330682202/dark.png) · [全局搜索](../.build/workspace-1798330682202/search.png)。验证全员与团队知识、草稿隔离、发布、附件、历史恢复、拖动排序、团队回收和还原、纠错处理、Word 与 Markdown 导入，以及 `Ctrl+K` 搜索后用键盘或鼠标打开相应资源。
+- [云命令与知识库 14 组](../.build/cloud-commands-1798330413007/report.json) · [团队命令](../.build/cloud-commands-1798330413007/team-command.png) · [760×480 阅读](../.build/cloud-commands-1798330413007/knowledge-minimum.png)。快捷搜索以合成会话接入预加载的 WebView，拦截窗口显隐和尺寸调整。实际查询和详情定位走客户端 IPC 与闪云服务。旧版缺少接口用代理返回 404 模拟。
+- [成员分享与订阅 3 组](../.build/member-1798330398220/report.json) · [管理订阅](../.build/member-1798330398220/subscriptions.png)。两个真实分享来源分别验证同名分类、素材保留、隐藏和取消订阅。复测命令为 `node scripts/verify-member.mjs --subscriptions-only`。
+- [桌面注册 5 组](../.build/registration-1798330437796/report.json) · [云文件 31 组](../.build/company-1798330451706/report.json)。覆盖七套主题与 Windows 系统主题、最小窗口、注册与审核登录、批量传输、重试和切号。
+
+旧开发版数据库副本升级后连续启动两次，核对 1 篇文章、1 条历史、2 条附件记录和 1 条搜索索引，逐行一致。新建的排序表为空，文章外键已指向知识空间，外键和数据库完整性检查通过。
+
+闪语前端 553 项、Rust 298 项、发布脚本 12 项通过。闪云 Rust 81 项、Python 4 项通过，Debug 按项目设置跳过 1 项发布构建压测。两端构建、类型检查、Rust 格式、Clippy 和 Compose 配置检查通过。本机缺少 Docker 基础镜像，完整镜像构建与容器运行待验。系统剪贴板写入、真实聊天投递、实体手机、多屏 DPI、安装升级和生产数据迁移待单独验证。
+
+## 闪云网页、团队知识库与闪云中心（2026-12-27，早期开发版）
+
+Windows 本地闪云程序内嵌 Ant Design 6 网页。使用独立数据目录、测试账号和回环端口，Edge 无头浏览器与闪语 Debug 客户端分别连接。桌面原生专项串行执行，共 49 组通过。
+
+- [网页账号与权限](../.build/workspace-1798314699768/accounts.png) · [邀请注册](../.build/workspace-1798314699768/register.png) · [知识目录](../.build/workspace-1798314699768/directory.png) · [深色阅读](../.build/workspace-1798314699768/dark.png) · [手机宽度](../.build/workspace-1798314699768/mobile.png)。Edge 覆盖 360、390、1024、1280、1440 像素宽度。验证四种注册方式、已登录时接受邀请或保留登录、重名和密码校验、注册后回填及焦点、首次改密、四种角色、撤权、断网隐藏和重连核权。文章草稿隔离、发布、下载附件、历史恢复、同级文章与目录拖动后刷新、团队回收还原、话术、文件、命令、设备和共享备份下载通过。
+- [云文件 31 组](../.build/company-1798313350729/report.json)。覆盖筛选分页、传输后返回、多个附件生成话术、个人副本与共享引用、自动缓存、取消、失败重试和切号。
+- [云命令与知识库 13 组](../.build/cloud-commands-1798314783236/report.json) · [知识阅读](../.build/cloud-commands-1798314783236/knowledge.png) · [最小窗口](../.build/cloud-commands-1798314783236/knowledge-minimum.png)。覆盖主题切换、命令草稿保护、修订冲突、中文检索、关联话术、附件另存和撤权。旧服务缺少工作区接口以代理返回 404 模拟。
+- [桌面注册 5 组](../.build/registration-1798313939215/report.json) · [480×480 邀请注册](../.build/registration-1798313939215/invitation-minimum.png)。覆盖七套主题与 Windows 系统主题、关闭和开放注册、邀请码、审核后登录。密码显隐控件与确认按钮均可操作。
+
+闪语前端 551 项、Rust 297 项、发布脚本 12 项通过。闪云 Rust 78 项与 Python 4 项通过，Debug 按项目设置跳过 1 项发布构建压测。两端构建、类型检查、Rust 格式与 Clippy 通过。网页可用 `SHANYU_TEAM_SERVER_EXE` 指向已嵌入网页的服务端后运行 `node scripts/verify-workspace.mjs` 复测。
+
+Compose 配置与 Docker 构建上下文检查通过。Docker 代理 `127.0.0.1:7897` 拒绝连接，基础镜像元数据读取受阻，完整镜像构建和容器运行待验。系统剪贴板成功写入、真实聊天投递、实体手机、多屏 DPI、安装升级、旧版本实机互通和生产数据迁移待单独验证。
+
 ## 聊天窗口吸附与话术投递（2026-12-27）
 
 在 Windows 上用隔离数据的 Debug 客户端连接真实聊天窗口。钉钉和普通企业微信测试会话在输入框失焦时，直接发送及填写变量后发送均出现对应消息气泡，投递后剪贴板清空。

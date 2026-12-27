@@ -1350,10 +1350,23 @@ async fn deliver_content_checked(
     let mut driver = native::WindowsDriver::new(owner, target.clone(), cancelled.clone());
     driver.set_progress(progress.clone());
     driver.set_trigger_input(replacement);
+    // 仅允许当前前台的闪云中心交回焦点，不能借用其他管理窗口或旧的窗口句柄。
+    let source = if label == "company-files" && mode == Mode::Insert {
+        let center = app.get_webview_window(label).ok_or("闪云中心已关闭。")?;
+        let handle = center.hwnd().map_err(|e| e.to_string())?.0 as i64;
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as i64 }
+            != handle
+        {
+            return Err("闪云中心已失焦，请重新选择话术。".into());
+        }
+        Some(handle)
+    } else {
+        state.native.delivery_source()
+    };
     driver.configure_chat(
         mode,
         docked,
-        state.native.delivery_source(),
+        source,
         state.native.clone(),
         guard.operation(),
     )?;
@@ -2095,6 +2108,10 @@ const PROJECT_URL: &str = "https://github.com/thelinyue/QuickPhrase";
 // 关于页只允许打开项目主页，避免向 WebView 暴露任意协议或文件的启动入口。
 #[tauri::command]
 fn open_project_homepage() -> Result<()> {
+    open_web_page(PROJECT_URL)
+}
+
+fn open_web_page(url: &str) -> Result<()> {
     use windows::{
         core::{w, HSTRING},
         Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
@@ -2103,7 +2120,7 @@ fn open_project_homepage() -> Result<()> {
         ShellExecuteW(
             None,
             w!("open"),
-            &HSTRING::from(PROJECT_URL),
+            &HSTRING::from(url),
             None,
             None,
             SW_SHOWNORMAL,
@@ -2112,7 +2129,7 @@ fn open_project_homepage() -> Result<()> {
     let code = result.0 as isize;
     if code <= 32 {
         return Err(format!(
-            "无法打开项目主页（Windows 错误码 {code}），请复制地址后在浏览器中打开。"
+            "无法打开网页（Windows 错误码 {code}），请复制地址后在浏览器中打开。"
         ));
     }
     Ok(())
@@ -2674,6 +2691,11 @@ pub fn run() {
                 private_commands::download_private_materials,
                 private_commands::backup_private_server,
                 team_commands::get_team_status,
+                team::knowledge::cloud_workspace,
+                team::knowledge::search_cloud_catalog,
+                team::knowledge::open_cloud_workspace,
+                team::knowledge::get_team_knowledge,
+                team::knowledge::knowledge_file,
                 team_preferences::get_default_team,
                 team_preferences::set_default_team,
                 team_commands::get_team_view,
@@ -2702,6 +2724,7 @@ pub fn run() {
                 member_commands::get_member_overview,
                 member_commands::save_member_share,
                 member_commands::set_member_subscription,
+                member_commands::set_member_sources,
                 member_commands::download_member_materials,
                 get_library,
                 window_sessions::begin_window_session,

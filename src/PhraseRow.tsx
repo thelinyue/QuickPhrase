@@ -13,7 +13,7 @@ export function PhraseRow({ canReorder, previewSource, material, source, snippet
   const enterSubmit = useEnterSubmit();
   const label = file?.name || (phrase ? labelOf(phrase) : '');
   // 旧版以橙色写入默认色；保留原记录，渲染时让旧默认色和新空值共同跟随全局设置。
-  return <div className={`content-row${file ? ' file-row' : ''}${selected || reorder?.picked ? ' selected' : ''}`} data-phrase-click={onPhraseClick ? '' : undefined} data-action={action} role="option" aria-selected={selected || !!reorder?.picked} tabIndex={0} data-row={file?.id || phrase?.id} data-row-index={index} data-drag-phrase={reorder ? phrase?.id : undefined} data-drop-ungrouped={reorder && !phrase?.groupId ? phrase?.rootId : undefined} data-drop={reorder?.drop} {...hover}
+  return <div className={`content-row${file ? ' file-row' : ''}${selected || reorder?.picked ? ' selected' : ''}`} data-phrase-click={onPhraseClick ? '' : undefined} data-action={action} role="option" id={query ? 'search-option-' + index : undefined} aria-selected={selected || !!reorder?.picked} tabIndex={0} data-row={file?.id || phrase?.id} data-row-index={index} data-drag-phrase={reorder ? phrase?.id : undefined} data-drop-ungrouped={reorder && !phrase?.groupId ? phrase?.rootId : undefined} data-drop={reorder?.drop} {...hover}
     onPointerDown={reorder?.press} onClick={e => {
       if (onPhraseClick) {
         if (!busy && !(e.ctrlKey || e.shiftKey || e.metaKey || e.altKey)) onPhraseClick(e.detail);

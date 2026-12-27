@@ -101,7 +101,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const [searchFailed, setSearchFailed] = useState(false);
   const [searchSource, setSearchSource] = useState<{ query: string; scope: string; source: string; valid: boolean } | null>(null);
   const results = searchSource?.query === query && searchSource.scope === searchScope ? storedResults : [];
-  const searchSelection = useRef<SearchHit | undefined>(undefined); searchSelection.current = results[searchIndex];
+  const searchSelection = useRef<SearchHit | undefined>(undefined); searchSelection.current = searchSource?.query === query ? storedResults[searchIndex] : undefined;
   const composing = useRef(false); const [compositionVersion, endComposition] = useState(0); const searchRef = useRef<HTMLInputElement>(null); const libraryRef = useRef(library); libraryRef.current = library;
   const searchPending = searching || composing.current || searchSource?.query !== query || searchSource.scope !== searchScope || searchSource.source !== searchStamp || !searchSource.valid;
   const searchGuard = useRef({ query, scope: searchScope, source: searchStamp, pending: searchPending }); searchGuard.current = { query, scope: searchScope, source: searchStamp, pending: searchPending };
@@ -376,7 +376,8 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       if (!active) return;
       const found = orderSearchResults(hits);
       const selected = searchSelection.current;
-      setSearchIndex(Math.max(0, found.findIndex(hit => !!selected && searchHitKey(hit) === searchHitKey(selected))));
+      // 同词刷新失去原项时保留未选中态，避免回车插入另一条话术。
+      setSearchIndex(previous => selected ? found.findIndex(hit => searchHitKey(hit) === searchHitKey(selected)) : previous < 0 ? -1 : 0);
       setResults(found);
       setSearchSource({ query, scope: searchScope, source: searchStamp, valid: true }); setSearching(false);
     }).catch(e => { if (active) { setSearchSource(previous => previous ? { ...previous, valid: false } : null); setMessage(String(e)); setSearching(false); setSearchFailed(true); } }); }, 40);
@@ -861,14 +862,14 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
         </div>}
     </div>
     {settings.showSearch && historyActive && <div className="search-backdrop" aria-hidden="true" />}
-    {settings.showSearch && historyActive && query.trim() && <section className="search-panel" aria-label="搜索结果"><header><span>搜索结果{!searchPending && !searchFailed && <small className="search-result-count">{results.length}</small>}</span><IconButton aria-label="关闭搜索" onClick={clearSearch}><Icon name="close" /></IconButton></header><div id="search-results" aria-busy={searchPending && !searchFailed}>{results.length ? <SearchResults selectedIndex={searchIndex} results={results} renderRow={(hit, i) => row(hit.phrase, hit.file, i, true, hit)} /> : <div className="no-results">{searchFailed ? '搜索失败，请重新输入关键词' : searchPending ? '正在搜索…' : '没有找到匹配的内容'}</div>}</div></section>}
+    {settings.showSearch && historyActive && query.trim() && <section className="search-panel" aria-label="搜索结果"><header><span>搜索结果{!searchPending && !searchFailed && <small className="search-result-count">{results.length}</small>}</span><IconButton aria-label="关闭搜索" onClick={clearSearch}><Icon name="close" /></IconButton></header><div id="search-results" role="listbox" aria-label="搜索结果" aria-busy={searchPending && !searchFailed}>{results.length ? <SearchResults selectedIndex={searchIndex} results={results} renderRow={(hit, i) => row(hit.phrase, hit.file, i, true, hit)} /> : <div className="no-results">{searchFailed ? '搜索失败，请重新输入关键词' : searchPending ? '正在搜索…' : '没有找到匹配的内容'}</div>}</div></section>}
     {(settings.showCommon || settings.showSearch) && <div ref={floatingToolsRef} className="main-floating-tools">
     {settings.showCommon && !(settings.showSearch && historyActive) && <CommonPhraseBar key={privateLibrary.libraryId} library={library} scope={noticeScope} busy={busy} onDeliver={(id, mode, triggerKey, target) => deliver(id, 'common', mode, triggerKey, undefined, target)} onError={setMessage} />}
     {settings.showSearch && historyActive && !query.trim() && <SearchHistoryBar presentation="main" items={history.items} clearing={history.clearing} onSelect={chooseHistory} onClear={() => run(history.confirmClear)} />}
-    {settings.showSearch && <div className="search-bar" id="search-bar"><Icon name="search" /><input ref={searchRef} data-shortcut-search aria-label="搜索话术、文件" placeholder="搜索话术、文件" value={query} onChange={e => { setHistoryActive(true); setQuery(e.target.value); setSearchIndex(0); setSearching(!!e.target.value.trim()); }} onCompositionStart={() => { composing.current = true; setSearching(true); }} onCompositionEnd={e => { composing.current = false; setQuery(e.currentTarget.value); endComposition(v => v + 1); }} onKeyDown={e => {
+    {settings.showSearch && <div className="search-bar" id="search-bar"><Icon name="search" /><input ref={searchRef} data-shortcut-search aria-label="搜索话术、文件" aria-controls={historyActive && query.trim() ? 'search-results' : undefined} aria-activedescendant={historyActive && !searchPending && results[searchIndex] ? 'search-option-' + searchIndex : undefined} placeholder="搜索话术、文件" value={query} onChange={e => { setHistoryActive(true); setQuery(e.target.value); setSearchIndex(0); setSearching(!!e.target.value.trim()); }} onCompositionStart={() => { composing.current = true; setSearching(true); }} onCompositionEnd={e => { composing.current = false; setQuery(e.currentTarget.value); endComposition(v => v + 1); }} onKeyDown={e => {
       if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setSearchIndex(i => Math.max(0, Math.min(results.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1))));  }
-      if (e.key === 'Enter' && historyActive && query.trim() && !sequenceLoading && results[searchIndex] && enterSubmit()) { e.preventDefault(); const item = results[searchIndex]; void deliver(searchDeliveryKey(item), item.kind, 'insert', 13, searchUsage()); }
+      if (e.key === 'Enter' && !e.repeat && !searchPending && historyActive && query.trim() && !sequenceLoading && results[searchIndex] && enterSubmit()) { e.preventDefault(); const item = results[searchIndex]; void deliver(searchDeliveryKey(item), item.kind, 'insert', 13, searchUsage()); }
       if (e.key === 'Escape') { e.preventDefault(); clearSearch(); e.currentTarget.blur(); listRef.current?.focus(); }
     }} />{historyActive && !searchPending && results[searchIndex] && <small className="search-action">Enter 插入</small>}{query && <IconButton aria-label="清空搜索" onClick={clearSearch}><Icon name="close" /></IconButton>}</div>}
     </div>}

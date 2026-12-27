@@ -53,3 +53,39 @@ it('单选支持方向键和单击提交，始终预览时需要确认', () => {
   fireEvent.click(screen.getByRole('button', { name: '发送' }));
   expect(invoke).toHaveBeenCalledWith('submit_variables', { values: { 操作: '回访' } });
 });
+
+it('自由填写可直接确认空值，自动留空跳过输入，同名引用在预览中同步', async () => {
+  const fields: Variable[] = [
+    { name: '姓名', kind: 'text', fill: 'free' },
+    { name: '序号', kind: 'text', fill: 'blank', empty: 'name' },
+    { name: '电话', kind: 'text', fill: 'free', empty: 'prompt' },
+    { name: '备注', kind: 'text', fill: 'free', empty: 'custom', hint: '查看标签' },
+  ];
+  const values = { 姓名: '', 序号: '', 电话: '', 备注: '' };
+  const preview = [...fields, fields[0]].map(token).join('，');
+  render(<VariableForm data={{ fields, values, preview, action: '发送' }} />);
+  expect(screen.queryByLabelText('序号')).toBeNull();
+  expect(document.querySelector('.variable-preview')?.textContent).toBe('，【序号】，【请填写】，【查看标签】，');
+  fireEvent.change(screen.getByLabelText('姓名'), { target: { value: '林' } });
+  expect(document.querySelector('.variable-preview')?.textContent).toBe('林，【序号】，【请填写】，【查看标签】，林');
+  fireEvent.click(screen.getByRole('button', { name: '清空' }));
+  fireEvent.click(screen.getByRole('button', { name: '发送' }));
+  expect(invoke).toHaveBeenCalledWith('submit_variables', { values });
+});
+
+it('自动留空安全降级为文本，重开编辑器仍保留来源', () => {
+  const field: Variable = { name: '序号', kind: 'clipboard', fill: 'blank', empty: 'name', trim: true };
+  expect(JSON.parse(token(field).slice(5, -1))).toMatchObject({ kind: 'text', initial: '【序号】' });
+  expect(parts(token(field))).toEqual([field]);
+});
+
+it('提交后同时定位必填和格式错误，更正单项保留其他错误', async () => {
+  const fields: Variable[] = [{ name: '电话', kind: 'text', required: true }, { name: '地址', kind: 'text', required: true }];
+  render(<VariableForm data={{ fields, values: { 电话: '1', 地址: '' }, preview: fields.map(token).join(' '), action: '复制' }} />);
+  vi.mocked(invoke).mockRejectedValueOnce({ fields: { 电话: '电话格式错误', 地址: '请填写地址' } });
+  fireEvent.click(screen.getByRole('button', { name: '复制' }));
+  expect(await screen.findAllByRole('alert')).toHaveLength(2);
+  expect(document.activeElement).toBe(screen.getByLabelText('电话'));
+  fireEvent.change(screen.getByLabelText('电话'), { target: { value: '13800000000' } });
+  expect(screen.getByRole('alert').textContent).toBe('请填写地址');
+});

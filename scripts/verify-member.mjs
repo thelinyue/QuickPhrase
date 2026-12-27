@@ -12,6 +12,7 @@ const repo = process.cwd(), evidence = path.join(repo, '.build', `member-${Date.
 // 微软拼音需要当前交互桌面的 TSF 服务；此选项仍只输入隔离宿主的固定测试内容。
 const verifyIme = process.argv.includes('--ime');
 const keyboard = process.argv.includes('--keyboard');
+const subscriptionsOnly = process.argv.includes('--subscriptions-only');
 if (!process.env.SHANYU_TEAM_SERVER_EXE) throw new Error('请通过 SHANYU_TEAM_SERVER_EXE 指定闪云程序。');
 await fs.mkdir(evidence, { recursive: true });
 const serverExe = path.join(evidence, 'quickphrase-hub.exe');
@@ -153,7 +154,7 @@ async function editSource(change) {
   const value = change(structuredClone(record.value));
   await api('source', 'POST', 'me/private/mutations', { generation: snapshot.generation, requestId: randomUUID(), changes: [{ kind: 'phrase', id: sourcePhrase, expectedVersion: record.version, value }], newAssets: [] });
 }
-try {
+async function verify() {
   service = startServer(); await until(async () => (await fetch(base + '/health')).ok);
   const admin = await api('admin', 'POST', 'login', { username: 'qa-admin', password: initial }); tokens.admin = admin.token;
   await api('admin', 'PUT', 'password', { currentPassword: initial, password });
@@ -194,7 +195,7 @@ try {
     const root = await category('常用'); ownId = await invoke('save_phrase', { phrase: { id: '', rootId: root, groupId: null, title: '本人保留', color: '', background: '', shortcut: '', position: 0, segments: [{ blocks: [{ kind: 'text', text: '本人内容' }] }] } });
     assert.equal((await invoke('get_private_status')).enabled, false);
     const view = await settings('共享话术'); await until(() => view.getByRole('button', { name: '选择成员', exact: true }).isEnabled());
-    await click(view.getByRole('button', { name: '选择成员', exact: true })); await view.locator('dialog').getByRole('combobox').selectOption(grant.id); await click(view.getByRole('button', { name: '使用话术', exact: true })); await view.locator('dialog').waitFor({ state: 'hidden' });
+    await click(view.getByRole('button', { name: '选择成员', exact: true })); await view.locator('dialog').getByRole('combobox', { name: /001.*订阅状态/ }).selectOption('active'); await click(view.getByRole('button', { name: '保存订阅', exact: true })); await view.locator('dialog').waitFor({ state: 'hidden' });
     const member = await memberView(v => v.phrases.length === 1); oldKey = member.phrases[0].id;
     assert.equal(member.categories.length, 2); assert.ok(member.categories.every(c => c.readOnly)); assert.ok(!member.phrases[0].shortcut);
     const categories = page.locator('.category-tabs button:not(.add-category)'); await until(() => categories.count(), n => n === 2); assert.equal(await categories.nth(0).innerText(), '常用'); assert.match(await categories.nth(1).innerText(), /001.*只读/);
@@ -211,6 +212,59 @@ try {
     assert.equal(syncLabel.wrap, 'nowrap'); assert.equal(syncLabel.lines, 1);
     await view.screenshot({ path: path.join(evidence, 'account-sharing.png') }); await closeView(view);
   });
+  if (subscriptionsOnly) {
+    await check('多来源同名分类独立，增订保留原素材，隐藏撤下旧引用，取消后只保留原来源', async () => {
+      const original = await memberView(v => v.phrases.length === 1 && v.phrases[0].ready);
+      const root = randomUUID(), id = randomUUID();
+      const snapshot = await api('admin', 'GET', 'me/private/snapshot');
+      await api('admin','POST','me/private/mutations', {
+        generation:snapshot.generation,requestId:randomUUID(),newAssets:[],changes:[
+          {kind:'category', id:root,expectedVersion:0,value:{id:root,name:'常用',parentId:null,position:0,background:''}},
+          {kind:'phrase', id,expectedVersion:0,value:{id,rootId:root,groupId:null,title:'成员验收话术',color:'',background:'',shortcut:'',position:0,segments:[{blocks:[{kind:'text',text:'另一个来源'}]}]}},
+        ],
+      });
+      const extra=await api('admin','PUT','me/phrase-sharing',{enabled:true,mode:'all',rootIds:[],expectedVersion:0});
+      const view=await settings('共享话术');
+      const change = async (mode) => {
+        await click(view.getByRole('button',{name:'管理订阅',exact:true}));
+        const dialog=view.getByRole('dialog',{name:'管理订阅'});
+        await dialog.getByRole('combobox',{name:/qa-admin.*订阅状态/}).selectOption(mode);
+        if (mode === 'active') {
+          for (const theme of ['default','green','blue','black','pink','lavender','orange','windows']) {
+            const fits = await dialog.evaluate((el, theme) => {
+              document.documentElement.dataset.theme = theme;
+              return [...el.querySelectorAll('.member-sources label')].every(row =>
+                row.scrollWidth <= row.clientWidth && row.querySelector('span').clientWidth > row.querySelector('select').clientWidth);
+            }, theme);
+            assert.ok(fits, theme+' 订阅来源与状态应完整显示');
+          }
+          await view.evaluate(() => document.documentElement.dataset.theme = 'default');
+          await view.screenshot({path:path.join(evidence,'subscriptions.png')});
+        }
+        await click(dialog.getByRole('button',{name:'保存订阅',exact:true}));
+        await dialog.waitFor({state:'hidden'});
+        // 订阅保存后会再核对目录。等提交保护解除后再进行下一项操作或请求关窗。
+        await until(() => view.getByRole('button',{name:'管理订阅',exact:true}).isEnabled());
+      };
+      await change('active');
+      const both=await memberView(v=>v.phrases.length===2);
+      assert.equal(new Set(both.categories.filter(c=>!c.parentId).map(c=>c.id)).size,2);
+      assert.equal(both.phrases[0].ready,true);
+      assert.ok(both.subscription.version > original.subscription.version);
+      const hits=await invoke('search_scoped_content',{query:'成员验收',scope:'phrases'});
+      assert.equal(hits.length,2);
+      assert.equal(new Set(hits.map(hit=>hit.sourceLabel)).size,2);
+      await change('hidden');
+      await memberView(v=>v.phrases.length===1&&v.phrases[0].contentRef.grantId===grant.id);
+      const overview=await api('recipient','GET','me/phrase-grants');
+      assert.deepEqual(overview.sources.hiddenIds,[extra.id]);
+      await assert.rejects(invoke('save_member_shortcut',{sessionEpoch:both.sessionEpoch,id:both.phrases[1].id,shortcut:'Ctrl+K'}));
+      await change('none');
+      assert.deepEqual((await api('recipient','GET','me/phrase-grants')).sources.grantIds,[grant.id]);
+      await closeView(view);
+    });
+    return;
+  }
   await check('分享话术个人快捷键独立保存，同键候选插入完整图文和附件', async () => {
     const epoch = (await invoke('get_team_status')).sessionEpoch;
     const bind = shortcut => invoke('save_member_shortcut', { id: oldKey, shortcut, sessionEpoch: epoch });
@@ -420,8 +474,11 @@ try {
     await until(() => invoke('get_library'), value => value.phrases.some(p => p.id === ownId));
     await closeView(view); await invoke('team_logout'); assert.equal((await invoke('get_member_view')).phrases.length, 0);
   });
+}
+try {
+  await verify();
   assert.deepEqual(faults, []);
-  await fs.writeFile(path.join(evidence, 'report.json'), JSON.stringify({ checks, keyboard, clientVersion: await invoke('plugin:app|version'), limits: ['真实 Windows WebView2、IPC、SQLite、凭据和回环 HTTP/SSE；接收方两个隔离设备轮流运行', '快捷键通过系统按键进入隔离宿主，缺失素材拒绝投递；投递使用系统剪贴板，仅核对宿主固定测试内容；未操作真实企业微信；局域网、代理、DPI和安装升级未验证'] }, null, 2));
+  await fs.writeFile(path.join(evidence, 'report.json'), JSON.stringify({ checks, keyboard, clientVersion: await invoke('plugin:app|version'), limits: subscriptionsOnly ? ['仅验证分享与订阅，未执行系统键盘或投递测试'] : ['真实 Windows WebView2、IPC、SQLite、凭据和回环 HTTP/SSE；接收方两个隔离设备轮流运行', '快捷键通过系统按键进入隔离宿主，缺失素材拒绝投递；投递使用系统剪贴板，仅核对宿主固定测试内容；未操作真实企业微信；局域网、代理、DPI和安装升级未验证'] }, null, 2));
   console.log('证据：' + evidence);
 } catch (error) {
   await page?.screenshot({ path: path.join(evidence, 'failure.png') }).catch(() => {});

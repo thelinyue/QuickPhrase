@@ -80,6 +80,15 @@ describe('主搜索后台刷新', () => {
     expect(view.row('B')).toBe(row); expect(row.getAttribute('aria-selected')).toBe('true');
     expect(row.textContent).toContain('新的 B'); expect((within(row).getByRole('button') as HTMLButtonElement).disabled).toBe(false);
   });
+  it('同词刷新删除选中项后，回车不能插入其他结果', async () => {
+    const view = setup(); await settle(0); fireEvent.click(view.row('B'));
+    view.update({ ...library, phrases: [phrases[0]] }); await settle(1, hits([phrases[0]]));
+    expect(view.row('A').getAttribute('aria-selected')).toBe('false');
+    fireEvent.keyDown(view.input, { key: 'Enter' });
+    expect(call).not.toHaveBeenCalledWith('deliver_content', expect.anything());
+    fireEvent.keyDown(view.input, { key: 'ArrowDown' });
+    expect(view.row('A').getAttribute('aria-selected')).toBe('true');
+  });
   it('关键词改变立即撤下旧结果，晚到的响应不覆盖新结果', async () => {
     const view = setup(); await waitFor(() => expect(requests).toHaveLength(1));
     fireEvent.change(view.input, { target: { value: 'B' } }); await settle(1, hits([phrases[1]]));

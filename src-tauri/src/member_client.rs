@@ -9,15 +9,50 @@ use std::collections::{BTreeMap, HashSet};
 #[serde(rename_all = "camelCase")]
 struct Cached {
     follow: wire::Follow,
+    #[serde(default)]
+    others: Vec<wire::Follow>,
     last_successful_sync_at: Option<u64>,
+}
+#[derive(Deserialize)]
+struct Projection {
+    #[serde(flatten)]
+    first: wire::Follow,
+    #[serde(default)]
+    others: Vec<wire::Follow>,
+}
+impl Cached {
+    fn follows(&self) -> impl Iterator<Item = &wire::Follow> {
+        std::iter::once(&self.follow).chain(&self.others)
+    }
+    fn source(&self, grant: &str) -> Option<&wire::Follow> {
+        self.follows()
+            .find(|f| f.subscription.grant_id.as_deref() == Some(grant))
+    }
+    fn resolve(&self, reference: &wire::ContentRef) -> Option<(&wire::Follow, &SharedPhrase)> {
+        let source = self.source(&reference.grant_id)?;
+        Some((source, find_phrase(source, reference)?))
+    }
+    // 一次响应里的所有来源必须属于同一接收账号和订阅版本，旧版缓存只有首项。
+    fn valid(&self, uid: &str) -> bool {
+        let mut unique = HashSet::new();
+        self.follows().all(|f| {
+            valid_follow(f, uid)
+                && f.subscription.version == self.follow.subscription.version
+                && unique.insert(&f.subscription.grant_id)
+        }) && (self.others.is_empty() || self.follows().all(|f| f.snapshot.is_some()))
+    }
 }
 /// 账号分区内保存目录与本人使用名单，计数由同一名单计算；退出登录统一删除此目录。
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
+    #[serde(default)]
     user_id: String,
     #[serde(flatten)]
     value: wire::Overview,
+    #[serde(default)]
+    sources: Option<serde_json::Value>,
+    #[serde(default)]
     offline: bool,
 }
 #[derive(Default)]
@@ -206,7 +241,7 @@ impl TeamClient {
             .filter(|c| {
                 active.authorization.capabilities.member_phrase_sync
                     && !active.authorization.user.must_change_password
-                    && valid_follow(&c.follow, &active.authorization.user.id)
+                    && c.valid(&active.authorization.user.id)
             })
             .unwrap_or_default();
         *member = MemberState {
@@ -230,14 +265,14 @@ impl TeamClient {
         self.member_invalidated(app, delivering, true);
     }
     fn member_invalidated(&self, app: &tauri::AppHandle, delivering: bool, content_changed: bool) {
-        let follow = self.member.lock().unwrap().cached.follow.clone();
+        let cached = self.member.lock().unwrap().cached.clone();
         if let Some(state) = app.try_state::<AppState>() {
             if delivering {
                 state.delivery.cancelled.store(true, Ordering::Release);
             }
             let mut map = state.native.sequence_map.write().unwrap();
             if map.0.iter().flatten().any(|id| {
-                wire::ContentRef::from_key(id).is_some_and(|r| find_phrase(&follow, &r).is_none())
+                wire::ContentRef::from_key(id).is_some_and(|r| cached.resolve(&r).is_none())
             }) {
                 *map = (vec![], true);
             }
@@ -288,14 +323,14 @@ impl TeamClient {
         let active = self.active()?;
         let path = self.member_dir(&active).join("overview.json");
         let result = self
-            .member_request::<wire::Overview>(epoch, Method::GET, "me/phrase-grants", None)
+            .member_request::<Overview>(epoch, Method::GET, "me/phrase-grants", None)
             .await;
         self.with_account(&ctx, || match result {
             Ok(value) => {
                 let cached = Overview {
                     user_id: ctx.user_id.clone(),
-                    value,
                     offline: false,
+                    ..value
                 };
                 save_json(&path, &cached)?;
                 Ok(cached)
@@ -323,18 +358,23 @@ impl TeamClient {
         self: &Arc<Self>,
         app: &tauri::AppHandle,
         epoch: u64,
-        request: wire::Subscribe,
+        route: &str,
+        request: serde_json::Value,
     ) -> Result<wire::Subscription> {
         let ctx = self.member_context(epoch)?;
         let mut refresh = self.member_refresh.lock().await;
         *refresh = None;
+        if route == "me/phrase-subscriptions" {
+            // 新接口一次返回全部仍可见来源，按授权差量清理；旧服务继续使用原来的单来源接口。
+            let data: Projection = self
+                .member_request(epoch, Method::PUT, route, Some(request))
+                .await?;
+            let subscription = data.first.subscription.clone();
+            self.accept_member(app, &ctx, data.first, data.others)?;
+            return Ok(subscription);
+        }
         let subscription: wire::Subscription = self
-            .member_request(
-                epoch,
-                Method::PUT,
-                "me/phrase-subscription",
-                Some(serde_json::to_value(request).map_err(io_error)?),
-            )
+            .member_request(epoch, Method::PUT, route, Some(request))
             .await?;
         // 已提交切换后先撤下旧缓存；后续刷新失败也不能继续显示或投递旧成员内容。
         let follow = wire::Follow {
@@ -342,7 +382,7 @@ impl TeamClient {
             subscription: subscription.clone(),
             snapshot: None,
         };
-        self.accept_member(app, &ctx, follow)?;
+        self.accept_member(app, &ctx, follow, vec![])?;
         drop(refresh);
         self.member_wake.notify_one();
         if let Err(error) = self.refresh_member(app).await {
@@ -355,8 +395,19 @@ impl TeamClient {
         app: &tauri::AppHandle,
         ctx: &AccountContext,
         follow: wire::Follow,
+        others: Vec<wire::Follow>,
     ) -> Result<()> {
-        if !valid_follow(&follow, &ctx.user_id) {
+        let next = Cached {
+            last_successful_sync_at: follow.snapshot.as_ref().map(|_| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64
+            }),
+            follow,
+            others,
+        };
+        if !next.valid(&ctx.user_id) {
             return Err("成员话术响应的来源或素材无效。".into());
         }
         let active = self.active()?;
@@ -367,31 +418,27 @@ impl TeamClient {
             if member.epoch != ctx.epoch {
                 return Err("旧成员同步已失效。".into());
             }
-            if follow.subscription.version < member.cached.follow.subscription.version {
+            if next.follow.subscription.version < member.cached.follow.subscription.version {
                 return Err("旧成员话术响应已丢弃。".into());
             }
-            let old = member.cached.follow.clone();
-            if !same_content(&old, &follow) {
+            let old = std::mem::replace(&mut member.cached, next);
+            if old.others.len() != member.cached.others.len()
+                || !old
+                    .follows()
+                    .zip(member.cached.follows())
+                    .all(|(left, right)| same_content(left, right))
+            {
                 content_changed = true;
                 member.cancel.cancel();
                 member.cancel = active.cancel.child_token();
                 cancel_delivery = member
                     .delivery
                     .as_ref()
-                    .is_some_and(|r| find_phrase(&follow, r).is_none());
+                    .is_some_and(|r| member.cached.resolve(r).is_none());
                 if cancel_delivery {
                     member.delivery = None;
                 }
             }
-            member.cached = Cached {
-                last_successful_sync_at: follow.snapshot.as_ref().map(|_| {
-                    SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64
-                }),
-                follow,
-            };
             member.refreshing = false;
             member.message.clear();
             let path = self.member_dir(&active).join("follow.json");
@@ -402,19 +449,18 @@ impl TeamClient {
                 return Err(error);
             }
             // 清理只针对本功能受控目录；缩小范围与切换成员后不保留旧来源的素材。
-            if let Some(previous) = old.snapshot {
-                let old_dir = self.member_assets(&active, &previous);
+            for previous in old.follows().filter_map(|f| f.snapshot.as_ref()) {
+                let old_dir = self.member_assets(&active, previous);
                 let current_dir = member
                     .cached
-                    .follow
-                    .snapshot
-                    .as_ref()
+                    .source(&previous.grant.id)
+                    .and_then(|f| f.snapshot.as_ref())
                     .map(|s| self.member_assets(&active, s));
                 if Some(&old_dir) != current_dir.as_ref() && old_dir.exists() {
                     fs::remove_dir_all(old_dir).map_err(io_error)?;
                 }
             }
-            if let Some(snapshot) = &member.cached.follow.snapshot {
+            for snapshot in member.cached.follows().filter_map(|f| f.snapshot.as_ref()) {
                 let assets = self.member_assets(&active, snapshot);
                 let allowed: HashSet<_> = snapshot
                     .assets
@@ -471,15 +517,15 @@ impl TeamClient {
             Ok(())
         })?;
         let result = self
-            .member_request::<wire::Follow>(
+            .member_request::<Projection>(
                 active.epoch,
                 Method::GET,
-                "me/phrase-subscription",
+                "me/phrase-subscription?multiple=true",
                 None,
             )
             .await;
         match result {
-            Ok(follow) => self.accept_member(app, &ctx, follow),
+            Ok(data) => self.accept_member(app, &ctx, data.first, data.others),
             Err(error) => {
                 if error.starts_with("401:")
                     || error.starts_with("403:")
@@ -492,7 +538,7 @@ impl TeamClient {
                         follow.snapshot = None;
                         Ok(follow)
                     })?;
-                    self.accept_member(app, &ctx, follow)?;
+                    self.accept_member(app, &ctx, follow, vec![])?;
                 }
                 let _ = self.with_account(&ctx, || {
                     let mut member = self.member.lock().unwrap();
@@ -645,12 +691,15 @@ impl TeamClient {
                 last_successful_sync_at: member.cached.last_successful_sync_at,
                 ..Default::default()
             };
-            if let Some(snapshot) = &member.cached.follow.snapshot {
-                view.owner_label = owner_label(snapshot);
-                view.categories = snapshot
-                    .categories
-                    .iter()
-                    .map(|c| ClientCategory {
+            let mut labels = Vec::new();
+            for follow in member.cached.follows() {
+                let Some(snapshot) = &follow.snapshot else {
+                    continue;
+                };
+                let label = owner_label(snapshot);
+                labels.push(label.clone());
+                view.categories.extend(snapshot.categories.iter().map(|c| {
+                    ClientCategory {
                         category: local::Category {
                             id: wire::category_key(&snapshot.grant.id, &c.id),
                             name: c.name.clone(),
@@ -663,22 +712,21 @@ impl TeamClient {
                             background: c.background.clone(),
                         },
                         read_only: true,
-                        source_label: view.owner_label.clone(),
-                    })
-                    .collect();
-                view.phrases = snapshot
-                    .phrases
-                    .iter()
-                    .map(|p| {
-                        self.local_member_phrase(
-                            &active,
-                            &member.cached.follow,
-                            p,
-                            &member.shortcuts,
-                        )
-                    })
-                    .collect();
+                        source_label: label.clone(),
+                    }
+                }));
+                view.phrases.extend(
+                    snapshot
+                        .phrases
+                        .iter()
+                        .map(|p| self.local_member_phrase(&active, follow, p, &member.shortcuts)),
+                );
             }
+            view.owner_label = if labels.len() > 1 {
+                format!("{} 位成员", labels.len())
+            } else {
+                labels.join("")
+            };
             Ok(view)
         })
     }
@@ -691,9 +739,11 @@ impl TeamClient {
             if member.epoch != ctx.epoch {
                 return Err("账号已变化，请重新选择话术。".into());
             }
-            let phrase = find_phrase(&member.cached.follow, &reference)
+            let (source, phrase) = member
+                .cached
+                .resolve(&reference)
                 .ok_or("成员话术或分享范围已更新，请重新选择。")?;
-            Ok(self.local_member_phrase(&active, &member.cached.follow, phrase, &member.shortcuts))
+            Ok(self.local_member_phrase(&active, source, phrase, &member.shortcuts))
         })
     }
     pub fn member_phrase(&self, key: &str, require_ready: bool) -> Result<local::Phrase> {
@@ -718,8 +768,7 @@ impl TeamClient {
         };
         self.with_account(&ctx, || {
             let mut member = self.member.lock().unwrap();
-            if member.epoch != ctx.epoch || find_phrase(&member.cached.follow, &reference).is_none()
-            {
+            if member.epoch != ctx.epoch || member.cached.resolve(&reference).is_none() {
                 return Err("账号、成员话术或分享范围已更新，请重新选择。".into());
             }
             let mut shortcuts = member.shortcuts.clone();
@@ -741,16 +790,39 @@ impl TeamClient {
         attachments: bool,
     ) -> Result<()> {
         let active = self.active()?;
+        // 一次批量缓存可能跨来源，素材 ID 仅在相应分享内唯一。
+        let mut groups = BTreeMap::<String, Vec<wire::ContentRef>>::new();
+        for key in keys {
+            let r = wire::ContentRef::from_key(&key).ok_or("成员话术引用无效。")?;
+            groups.entry(r.grant_id.clone()).or_default().push(r);
+        }
+        for (grant, refs) in groups {
+            self.prepare_source(app, &active, &grant, &refs, attachments)
+                .await?;
+        }
+        Ok(())
+    }
+    async fn prepare_source(
+        self: &Arc<Self>,
+        app: &tauri::AppHandle,
+        active: &Active,
+        grant: &str,
+        refs: &[wire::ContentRef],
+        attachments: bool,
+    ) -> Result<()> {
         let mut ctx = self.member_context(active.epoch)?;
         let (follow, assets, cancel) = self.with_account(&ctx, || {
             let member = self.member.lock().unwrap();
-            let follow = member.cached.follow.clone();
+            let follow = member
+                .cached
+                .source(grant)
+                .ok_or("成员话术已变化，请重新选择。")?
+                .clone();
             let snapshot = follow.snapshot.as_ref().ok_or("请先选择使用话术的成员。")?;
             let mut ids = HashSet::new();
-            for key in &keys {
-                let reference = wire::ContentRef::from_key(key).ok_or("成员话术引用无效。")?;
+            for reference in refs {
                 let phrase =
-                    find_phrase(&follow, &reference).ok_or("成员话术已变化，请重新选择。")?;
+                    find_phrase(&follow, reference).ok_or("成员话术已变化，请重新选择。")?;
                 for block in phrase.segments.iter().flat_map(|s| &s.blocks) {
                     if let Some((id, kind)) = block.asset() {
                         if attachments || kind == "image" {
@@ -787,7 +859,7 @@ impl TeamClient {
                 let temp = this.account_download_route(&ctx, &route, &target, asset.size, asset.kind == "image").await?;
                 this.with_account(&ctx, || {
                     let member = this.member.lock().unwrap();
-                    if ctx.cancel.is_cancelled() || !same_content(&follow, &member.cached.follow) { return Err("分享范围已变化，旧下载已丢弃。".into()); }
+                    if ctx.cancel.is_cancelled() || !member.cached.source(grant).is_some_and(|current| same_content(&follow,current)) { return Err("分享范围已变化，旧下载已丢弃。".into()); }
                     temp.persist(&target).map_err(io_error)?;
                     save_json(&target.with_extension("ready.json"), &asset.size)?;
                     changed.store(true, Ordering::Release);
@@ -834,7 +906,7 @@ impl TeamClient {
         let ctx = self.member_context(active.epoch)?;
         self.with_account(&ctx, || {
             let mut member = self.member.lock().unwrap();
-            if find_phrase(&member.cached.follow, &reference).is_none() {
+            if member.cached.resolve(&reference).is_none() {
                 return Err("成员话术已更新，请重新选择。".into());
             }
             member.delivery = Some(reference);
@@ -855,7 +927,8 @@ impl TeamClient {
             let text = format!("{} {} {} {}", p.phrase.title, p.phrase.text(), p.phrase.shortcut, filenames).to_lowercase();
             if !query.matches(&text) { return None; }
             let (rank, snippet, matched) = query.presentation(&p.phrase);
-            let source = format!("来自{}", view.owner_label);
+            let label = view.categories.iter().find(|c|c.category.id==p.phrase.root_id).map(|c| &c.source_label).unwrap_or(&view.owner_label);
+            let source = format!("来自{}", label);
             let path = p.phrase.preview_source(&source, view.categories.iter().map(|item| &item.category));
             Some(serde_json::json!({"previewSource": path, "rank":rank,"snippet": snippet, "matched": matched,"id":p.phrase.id,"kind":"phrase","phrase":p,"file":null,"sourceLabel":source}))
         }).collect()
@@ -881,6 +954,7 @@ mod tests {
         let path = client.member_dir(&active).join("overview.json");
         let mut cached = Overview {
             user_id: active.authorization.user.id.clone(),
+            sources: None,
             value: serde_json::from_value(serde_json::json!({
                 "sharing":null,"users":[],"available":[],
                 "subscription":{"grantId":null,"version":0},
@@ -957,6 +1031,65 @@ mod tests {
         }
     }
     #[test]
+    fn multiple_members_keep_category_references_and_shortcuts_separate() {
+        let (_dir, client, ctx) = super::super::tests::setup();
+        let uid = &ctx.active.authorization.user.id;
+        client
+            .inner
+            .lock()
+            .unwrap()
+            .active
+            .as_mut()
+            .unwrap()
+            .authorization
+            .capabilities
+            .member_phrase_sync = true;
+        let first = fixture(uid);
+        let mut second = fixture(uid);
+        second.snapshot.as_mut().unwrap().phrases[0].id =
+            first.snapshot.as_ref().unwrap().phrases[0].id.clone();
+        let cached = Cached {
+            follow: first.clone(),
+            others: vec![second.clone()],
+            last_successful_sync_at: None,
+        };
+        assert!(cached.valid(uid));
+        assert!(!Cached {
+            others: vec![first.clone()],
+            ..cached.clone()
+        }
+        .valid(uid));
+        let mut old = serde_json::to_value(&cached).unwrap();
+        old.as_object_mut().unwrap().remove("others");
+        assert_eq!(
+            serde_json::from_value::<Cached>(old)
+                .unwrap()
+                .follows()
+                .count(),
+            1
+        );
+        save_json(&client.member_dir(&ctx.active).join("follow.json"), &cached).unwrap();
+        client.initialize_member();
+        let view = client.member_view().unwrap();
+        assert_eq!(view.phrases.len(), 2);
+        assert_ne!(
+            view.categories[0].category.id,
+            view.categories[1].category.id
+        );
+        assert_ne!(view.phrases[0].phrase.id, view.phrases[1].phrase.id);
+        client
+            .save_member_shortcut(ctx.active.epoch, &view.phrases[1].phrase.id, "Control+K")
+            .unwrap();
+        let view = client.member_view().unwrap();
+        assert!(view.phrases[0].phrase.shortcut.is_empty());
+        assert!(!view.phrases[1].phrase.shortcut.is_empty());
+        let mut remaining = cached;
+        remaining.others.clear();
+        assert!(remaining.resolve(&view.phrases[1].content_ref).is_none());
+        assert!(remaining.resolve(&view.phrases[0].content_ref).is_some());
+    }
+
+    #[test]
     fn personal_shortcuts_persist_without_changing_shared_content_and_reject_stale_accounts() {
         let (_dir, client, ctx) = super::super::tests::setup();
         client
@@ -974,6 +1107,7 @@ mod tests {
         save_json(
             &client.member_dir(&ctx.active).join("follow.json"),
             &Cached {
+                others: vec![],
                 follow: follow.clone(),
                 last_successful_sync_at: None,
             },
@@ -1066,6 +1200,7 @@ mod tests {
             save_json(
                 &client.member_dir(&active).join("follow.json"),
                 &Cached {
+                    others: vec![],
                     follow: follow.clone(),
                     last_successful_sync_at: None,
                 },
@@ -1108,6 +1243,7 @@ mod tests {
         save_json(
             &client.member_dir(&ctx.active).join("follow.json"),
             &Cached {
+                others: vec![],
                 follow: follow.clone(),
                 last_successful_sync_at: Some(1234),
             },

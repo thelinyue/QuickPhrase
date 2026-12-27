@@ -59,7 +59,26 @@ pub async fn set_member_subscription(
 ) -> Result<wire::Subscription> {
     state
         .teams
-        .member_subscribe(&app, session_epoch, request)
+        .member_subscribe(
+            &app,
+            session_epoch,
+            "me/phrase-subscription",
+            serde_json::json!(request),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn set_member_sources(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_epoch: u64,
+    grant_ids: Vec<String>,
+    hidden_ids: Vec<String>,
+    expected_version: u64,
+) -> Result<wire::Subscription> {
+    state.teams.member_subscribe(&app,session_epoch,"me/phrase-subscriptions",
+        serde_json::json!({"grantIds":grant_ids,"hiddenIds":hidden_ids,"expectedVersion":expected_version}))
         .await
 }
 

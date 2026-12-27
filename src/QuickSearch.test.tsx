@@ -1,13 +1,13 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { QuickSearch, QuickSearchHost } from './QuickSearch';
 import { listen } from '@tauri-apps/api/event';
 import { SearchShortcutInput, recordedSearchShortcut, searchShortcutLabel } from './SearchShortcutInput';
-import { call, useTeams } from './api';
+import { call, openCloudResult, useTeams } from './api';
 import { useMembers } from './useMembers';
 import type { Library, Phrase, SearchHit, TeamStatus } from './types';
 
-vi.mock('./api', () => ({ call: vi.fn(), useTeams: vi.fn() }));
+vi.mock('./api', () => ({ call: vi.fn(), openCloudResult: vi.fn(), useTeams: vi.fn() }));
 vi.mock('./useMembers', () => ({ useMembers: vi.fn(() => null) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 const library = { libraryId: 'local', phrases: [], categories: [], files: [], commonPhrases: [], settings: { showTitle: true, showPreview: true, searchMode: 'fuzzy' } } as unknown as Library;
@@ -39,6 +39,7 @@ async function search() {
   await screen.findByRole('option', { name: /正文A/ });
   return input;
 }
+const resultRows = () => within(screen.getByRole('listbox', { name: '搜索结果', hidden: true })).queryAllByRole('option');
 const deliveries = () => vi.mocked(call).mock.calls.filter(([name]) => name === 'deliver_quick_search');
 const searches = () => vi.mocked(call).mock.calls.filter(([name]) => name === 'search_scoped_content');
 
@@ -170,7 +171,7 @@ it('重复后台通知及同步时间变化不重搜，不丢失选择或滚动'
   fireEvent.change(input, { target: { value: '正文' } });
   await screen.findByRole('option', { name: /正文B/ });
   fireEvent.keyDown(input, { key: 'ArrowDown' });
-  const selected = screen.getAllByRole('option')[1], scroll = vi.fn();
+  const selected = resultRows()[1], scroll = vi.fn();
   selected.scrollIntoView = scroll;
   for (let version = 1; version <= 20; version++) {
     vi.mocked(useTeams).mockReturnValue({ version, loaded: true, status: { server: '', username: '', user: null, teams: [], offline: !!(version % 2), teamSyncTimes: { team: version } } });
@@ -178,7 +179,7 @@ it('重复后台通知及同步时间变化不重搜，不丢失选择或滚动'
   }
   expect(searches()).toHaveLength(1);
   expect(screen.queryByText('正在搜索…')).toBeNull();
-  expect(screen.getAllByRole('option')[1]).toBe(selected);
+  expect(resultRows()[1]).toBe(selected);
   expect(selected.getAttribute('aria-selected')).toBe('true');
   expect(scroll).not.toHaveBeenCalled();
 });
@@ -194,12 +195,12 @@ it('同词刷新保持列表及期间选择，返回后按身份保留选择并�
   vi.mocked(call).mockImplementation((name, args) => name === 'search_scoped_content' ? new Promise(resolve => { finish = resolve; }) : base(name, args));
   view.rerender(<QuickSearch library={{ ...library, phrases: [phrase('新内容')] }} sessionId="session" />);
   expect(screen.queryByText('正在搜索…')).toBeNull();
-  expect(screen.getAllByRole('option')).toHaveLength(2);
+  expect(resultRows()).toHaveLength(2);
   fireEvent.keyDown(input, { key: 'ArrowDown' });
   fireEvent.keyDown(input, { key: 'Enter' }); expect(deliveries()).toHaveLength(0);
   await waitFor(() => expect(finish).toBeTypeOf('function'));
   await act(async () => finish([{ ...hits[1], privateKey: 'private:local:phrase:B:2' }, hits[0]]));
-  expect(screen.getAllByRole('option')[0].getAttribute('aria-selected')).toBe('true');
+  expect(resultRows()[0].getAttribute('aria-selected')).toBe('true');
   fireEvent.keyDown(input, { key: 'Enter' });
   await waitFor(() => expect(call).toHaveBeenCalledWith('deliver_quick_search', { sessionId: 'session', id: 'private:local:phrase:B:2', query: '正文', triggerKey: 13 }));
 });
@@ -208,12 +209,12 @@ it('中文组字不清空同词结果，确认候选不发送或重复搜索', a
   const input = await search();
   fireEvent.keyDown(input, { key: 'ArrowDown' });
   fireEvent.compositionStart(input);
-  expect(screen.getAllByRole('option')).toHaveLength(2);
+  expect(resultRows()).toHaveLength(2);
   expect(screen.queryByText('正在搜索…')).toBeNull();
   fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
   expect(deliveries()).toHaveLength(0);
   fireEvent.compositionEnd(input);
-  expect(screen.getAllByRole('option')[1].getAttribute('aria-selected')).toBe('true');
+  expect(resultRows()[1].getAttribute('aria-selected')).toBe('true');
   expect(searches()).toHaveLength(1);
 });
 
@@ -227,7 +228,7 @@ it('后台刷新失败保留列表和选择，禁止旧结果发送并允许改�
   vi.mocked(call).mockImplementation((name, args) => name === 'search_scoped_content' ? Promise.reject(new Error('缓存读取失败')) : base(name, args));
   view.rerender(<QuickSearch library={{ ...library, phrases: [phrase('更新')] }} sessionId="session" />);
   await screen.findByText(/搜索失败：.*缓存读取失败/);
-  expect(screen.getAllByRole('option')[1].getAttribute('aria-selected')).toBe('true');
+  expect(resultRows()[1].getAttribute('aria-selected')).toBe('true');
   fireEvent.keyDown(input, { key: 'Enter' }); expect(deliveries()).toHaveLength(0);
   vi.mocked(call).mockImplementation(base);
   fireEvent.change(input, { target: { value: '重试' } });
@@ -247,7 +248,7 @@ it('共享缓存真正就绪会刷新，同步提示不刷新，撤权后立即�
   await waitFor(() => expect(screen.getByRole('listbox', { name: '搜索结果' }).getAttribute('aria-busy')).toBe('false'));
   vi.mocked(useTeams).mockReturnValue({ status: { ...status, teams: [] }, version: 2, loaded: true });
   view.rerender(<QuickSearch library={library} sessionId="session" />);
-  expect(screen.queryAllByRole('option')).toHaveLength(0);
+  expect(resultRows()).toHaveLength(0);
   fireEvent.keyDown(input, { key: 'Enter' }); expect(deliveries()).toHaveLength(0);
 });
 
@@ -314,7 +315,7 @@ it('符号按实际键名录入，Shift 变体与旧 Alt 配置显示完整且�
 });
 it('单击和双击只选择，上下选择后 Enter 通过会话提交带修订的发送', async () => {
   const input = await search();
-  fireEvent.click(screen.getAllByRole('option')[0]); fireEvent.doubleClick(screen.getAllByRole('option')[0]);
+  fireEvent.click(resultRows()[0]); fireEvent.doubleClick(resultRows()[0]);
   expect(deliveries()).toHaveLength(0);
   fireEvent.keyDown(input, { key: 'ArrowDown' }); fireEvent.keyDown(input, { key: 'Enter' });
   await waitFor(() => expect(call).toHaveBeenCalledWith('deliver_quick_search', { sessionId: 'session', id: 'private:local:phrase:B:1', query: '正文', triggerKey: 13 }));
@@ -324,7 +325,7 @@ it('中文组字、旧查询结果和长按 Enter 均不能造成误发或重复
   fireEvent.compositionStart(input); fireEvent.keyDown(input, { key: 'Enter', isComposing: true }); expect(deliveries()).toHaveLength(0);
   fireEvent.compositionEnd(input, { data: '正文' });
   await screen.findByRole('option', { name: /正文A/ });
-  fireEvent.keyDown(screen.getAllByRole('option')[0], { key: 'Enter', keyCode: 229 });
+  fireEvent.keyDown(resultRows()[0], { key: 'Enter', keyCode: 229 });
   fireEvent.keyDown(screen.getAllByRole('button', { name: /直接发送/ })[0], { key: 'Enter', keyCode: 229 });
   expect(deliveries()).toHaveLength(0);
   fireEvent.change(input, { target: { value: '新词' } }); fireEvent.keyDown(input, { key: 'Enter' }); expect(deliveries()).toHaveLength(0);
@@ -354,7 +355,7 @@ it('切换个人库立即隐藏旧结果并禁止发送', async () => {
   const input = screen.getByRole('textbox', { name: '搜索话术' });
   fireEvent.change(input, { target: { value: '正文' } }); await screen.findByRole('option', { name: /正文A/ });
   await act(async () => view.rerender(<QuickSearch library={{ ...library, libraryId: 'other' }} sessionId="session" />));
-  expect(screen.queryAllByRole('option')).toHaveLength(0);
+  expect(resultRows()).toHaveLength(0);
   fireEvent.keyDown(input, { key: 'Enter' }); expect(deliveries()).toHaveLength(0);
 });
 it('迟到的旧搜索响应不能覆盖新查询的无结果状态', async () => {
@@ -368,7 +369,7 @@ it('迟到的旧搜索响应不能覆盖新查询的无结果状态', async () =
   await waitFor(() => expect(resolveOld).toBeTypeOf('function'));
   fireEvent.change(input, { target: { value: '新词' } }); await screen.findByText('没有匹配的话术');
   await act(async () => resolveOld(hits));
-  expect(screen.queryAllByRole('option')).toHaveLength(0);
+  expect(resultRows()).toHaveLength(0);
   fireEvent.keyDown(input, { key: 'Enter' }); expect(deliveries()).toHaveLength(0);
 });
 it('发送等待期间拒绝重复操作，但 Esc 仍能使会话失效', async () => {
@@ -420,4 +421,101 @@ it('空搜索方向键循环选择单行历史，Enter先搜索且不投递，�
   fireEvent.keyDown(input, { key: 'Enter' }); expect(input).toHaveProperty('value', '第三词'); expect(deliveries()).toHaveLength(0);
   fireEvent.keyDown(input, { key: 'Enter', repeat: true }); expect(deliveries()).toHaveLength(0);
   await screen.findByRole('option', { name: /正文A/ }); expect(screen.queryByRole('listbox', { name: '历史搜索' })).toBeNull();
+});
+
+it('默认只查本机话术，明确选择跨库后文件定位、知识和命令打开详情，均不触发发送', async () => {
+  const status = { server: 'server', sessionEpoch: 3, user: { id: 'a', admin: true }, teams: [], offline: false } as unknown as TeamStatus;
+  vi.mocked(useTeams).mockReturnValue({ version: 0, loaded: true, status });
+  const original = vi.mocked(call).getMockImplementation()!;
+  vi.mocked(call).mockImplementation(async (name, args) => {
+    if (name === 'search_cloud_catalog') return [
+      { kind: 'knowledge', id: 'doc', teamId: 'public', title: '帮助', source: '全员知识' },
+      { kind: 'command', id: 'cmd', teamId: 'team', title: '检测', source: '售后' },
+    ];
+    if (name === 'search_scoped_content' && args?.scope === 'quick-all') return [...hits, { id: 'asset', kind: 'file', file: { name: '明细' } }];
+    return original(name, args);
+  });
+  const input = await search();
+  expect(vi.mocked(call).mock.calls.some(([name]) => name === 'search_cloud_catalog')).toBe(false);
+  fireEvent.change(screen.getByLabelText('搜索范围'), {target: {value: 'all'}});
+  await screen.findByText('帮助');
+  expect(resultRows()).toHaveLength(5);
+  fireEvent.click(screen.getByText('明细'));
+  await waitFor(() => expect(call).toHaveBeenCalledWith('open_linked_file', { id: 'asset', reveal: true }));
+  await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(false));
+  fireEvent.click(screen.getByText('帮助'));
+  await waitFor(() => expect(openCloudResult).toHaveBeenCalledWith('knowledge', 'doc', 'public', 3));
+  await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(false));
+  fireEvent.click(screen.getByText('检测'));
+  await waitFor(() => expect(openCloudResult).toHaveBeenCalledWith('command', 'cmd', 'team', 3));
+  expect(deliveries()).toHaveLength(0);
+});
+
+it('命令撤权时移除旧结果，迟到响应和回车不会落到同名话术', async () => {
+  const base = vi.mocked(call).getMockImplementation()!;
+  let finish!: (rows: unknown[]) => void;
+  vi.mocked(call).mockImplementation((name, args) => name === 'search_cloud_catalog'
+    ? new Promise(resolve => { finish = resolve; }) : base(name, args));
+  function update(canUse: boolean) {
+    const status = {server: 'server', sessionEpoch: 3, user: {id: 'a', cloudCommandPermissions: {canUse}}, teams: [], offline: false} as unknown as TeamStatus;
+    vi.mocked(useTeams).mockReturnValue({ version: 0, loaded: true, status });
+  }
+  update(true);
+  const panel = render(<QuickSearch library={library} sessionId="session" />);
+  const input = screen.getByRole('textbox');
+  await waitFor(() => expect(input).toHaveProperty('disabled', false));
+  fireEvent.change(screen.getByLabelText('搜索范围'), { target: { value: 'command' } });
+  fireEvent.change(input, { target: { value: '正文' } });
+  await waitFor(() => expect(finish).toBeDefined());
+  update(false);
+  panel.rerender(<QuickSearch library={library} sessionId="session" />);
+  await act(async () => finish([{kind:'command',id:'x',teamId:'',title:'正文',source:'公共资源'}]));
+  await screen.findByText(/命令权限已变化/);
+  fireEvent.keyDown(input, {key:'Enter'});
+  expect(resultRows()).toHaveLength(0);
+  expect(deliveries()).toHaveLength(0);
+  expect(openCloudResult).not.toHaveBeenCalled();
+});
+
+it('全部范围本机可先选，云端失败重试后追加且不抢选中行', async () => {
+  const status = { server: 'server', sessionEpoch: 3, user: { id: 'a', admin: true }, teams: [], offline: false } as unknown as TeamStatus;
+  vi.mocked(useTeams).mockReturnValue({ version: 0, loaded: true, status });
+  const base = vi.mocked(call).getMockImplementation()!;
+  let fail!: (error: Error) => void;
+  vi.mocked(call).mockImplementation((name, args) => name === 'search_cloud_catalog'
+    ? new Promise((_, reject) => { fail = reject; }) : base(name, args));
+  const input = await search();
+  fireEvent.change(screen.getByLabelText('搜索范围'), { target: { value: 'all' } });
+  await waitFor(() => expect(fail).toBeDefined());
+  await waitFor(() => expect(resultRows()).toHaveLength(2));
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  const row = resultRows()[1];
+  expect(row.getAttribute('aria-selected')).toBe('true');
+  await act(async () => fail(new Error('断网')));
+  vi.mocked(call).mockImplementation(async (name, args) => name === 'search_cloud_catalog'
+    ? [{ kind: 'knowledge', id: 'doc', teamId: 'public', title: '帮助', source: '全员知识' }] : base(name, args));
+  fireEvent.click(await screen.findByRole('button', { name: '重试闪云搜索' }));
+  await screen.findByText('帮助');
+  expect(resultRows()[1]).toBe(row);
+  expect(input.getAttribute('aria-activedescendant')).toBe(row.id);
+  expect(row.getAttribute('aria-selected')).toBe('true');
+});
+
+it('同词刷新删除原选中项后，必须重新选择才能回车发送', async () => {
+  const view = render(<QuickSearch library={library} sessionId="session" />);
+  const input = screen.getByRole('textbox', { name: '搜索话术' });
+  await waitFor(() => expect(input).toHaveProperty('disabled', false));
+  fireEvent.change(input, { target: { value: '正文' } });
+  await screen.findByRole('option', { name: /正文A/ });
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  const base = vi.mocked(call).getMockImplementation()!;
+  vi.mocked(call).mockImplementation(async (name, args) => name === 'search_scoped_content' ? [hits[0]] : base(name, args));
+  view.rerender(<QuickSearch library={{ ...library, phrases: [phrase('新内容')] }} sessionId="session" />);
+  await waitFor(() => expect(resultRows()).toHaveLength(1));
+  expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(deliveries()).toHaveLength(0);
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(deliveries()).toHaveLength(1));
 });

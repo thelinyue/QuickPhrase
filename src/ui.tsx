@@ -328,7 +328,26 @@ export function FormDialog({ spec, close, windowClose }: { spec: DialogSpec; clo
   // 同步锁覆盖同一事件批次内的重复提交；执行期间 Escape 也不能提前关闭确认窗口。
   async function submit(e: FormEvent<HTMLFormElement>) { e.preventDefault(); if (busyRef.current || modal.isClosing() || spec.submitDisabled) return; busyRef.current = true; setBusy(true); try { await spec.onSubmit(new FormData(e.currentTarget)); close(); } catch (e) { setError(String(e)); } finally { busyRef.current = false; setBusy(false); } }
   // 默认代理被原生模态阻断的宿主 ×；预览可显式关闭代理，仅保留返回页面的关闭入口。
-  return <dialog ref={modal.ref} className={`small-dialog ${spec.className || ''}`} aria-labelledby={titleId} onCancel={modal.onCancel} onKeyDown={modal.onKeyDown}>{(windowClose ?? modal.windowClose) && <DialogWindowClose busy={busy} blocked={() => busyRef.current || modal.isClosing()} />}<form onSubmit={submit}><DialogHeader title={spec.title} id={titleId} busy={busy} close={() => void modal.requestClose()} /><fieldset className="dialog-fields" disabled={busy}>{spec.fields}{(error || modal.error) && <p className="validation-error" role="alert">{error || modal.error}</p>}</fieldset><div className="dialog-actions"><Button onClick={() => void modal.requestClose()} disabled={busy}>取消</Button><Button type="submit" variant="primary" danger={spec.danger} disabled={spec.submitDisabled} busy={busy}>{busy ? '提交中…' : spec.submit || '确定'}</Button></div></form></dialog>;
+  const failure = error || modal.error;
+  useEffect(() => {
+    if (failure) modal.ref.current?.querySelector('.validation-error[role="alert"]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [failure]);
+  return <dialog ref={modal.ref} className={`small-dialog ${spec.className || ''}`} aria-labelledby={titleId} onCancel={modal.onCancel} onKeyDown={modal.onKeyDown}>
+    {(windowClose ?? modal.windowClose) && <DialogWindowClose busy={busy} blocked={() => busyRef.current || modal.isClosing()} />}
+    <form onSubmit={submit}>
+      <DialogHeader title={spec.title} id={titleId} busy={busy} close={() => void modal.requestClose()} />
+      <div className="dialog-fields-scroll">
+        <fieldset className="dialog-fields" disabled={busy}>
+          {spec.fields}
+          {failure && <p className="validation-error" role="alert">{failure}</p>}
+        </fieldset>
+      </div>
+      <div className="dialog-actions">
+        <Button onClick={() => void modal.requestClose()} disabled={busy}>取消</Button>
+        <Button type="submit" variant="primary" danger={spec.danger} disabled={spec.submitDisabled} busy={busy}>{busy ? '提交中…' : spec.submit || '确定'}</Button>
+      </div>
+    </form>
+  </dialog>;
 }
 export function CategoryPicker({ categories, rootId, groupId = null }: { categories: Category[]; rootId: string; groupId?: string | null }) {
   const [root, setRoot] = useState(rootId);

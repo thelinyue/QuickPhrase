@@ -3,13 +3,15 @@ import type { Phrase } from './types';
 export const variableKinds = { text: '文本输入', clipboard: '剪贴板', single: '单项选择', multiple: '多项选择', datetime: '日期时间' };
 export type Variable = {
   name: string; kind: keyof typeof variableKinds; required?: boolean; always?: boolean;
+  fill?: 'free' | 'blank'; empty?: 'name' | 'prompt' | 'custom'; hint?: string;
   initial?: string; options?: string[]; custom?: boolean; multiline?: boolean;
   trim?: boolean; format?: string; pattern?: string;
 };
 
 export const formats = { any: '不限制', digits: '纯数字', alphanumeric: '英文字母和数字', phone: '中国大陆手机号', email: '邮箱地址', url: '网址', custom: '自定义正则表达式' };
 export function variableTitle(field: Variable) {
-  const rules = [field.name, variableKinds[field.kind], field.required ? '必填' : '选填'];
+  const rules = [field.name, variableKinds[field.kind], field.required ? '必填' : field.fill === 'blank' ? '自动留空' : field.fill === 'free' ? '自由填写' : '选填'];
+  if (field.fill === 'blank') return [...rules, variableOutput(field, '') || '留空'].join(' · ');
   if (field.kind === 'datetime') {
     rules.push(field.format === 'date' ? '当前日期' : field.format === 'time' ? '当前时间' : '当前日期和时间');
   } else if (field.kind === 'single' || field.kind === 'multiple') {
@@ -23,9 +25,23 @@ export function variableTitle(field: Variable) {
   return rules.join(' · ');
 }
 
+export function variableOutput(field: Variable, value: string) {
+  if (field.fill !== 'blank' && (value.trim() || !field.fill)) return value;
+  if (field.empty === 'name') return '【' + field.name + '】';
+  if (field.empty === 'prompt') return '【请填写】';
+  if (field.empty === 'custom') return '【' + (field.hint || '').trim() + '】';
+  return '';
+}
+
 // 定义留在原文字块，避免改变附件位置、共享协议及备份结构。分隔符在 JSON 字符串内转义。
 export function token(field: Variable) {
-  return '⟦QP1:' + JSON.stringify(field).replaceAll('⟧', '\\u27e7').replaceAll('⟦', '\\u27e6') + '⟧';
+  // 老客户端忽略新属性，自动留空需按普通文本保存，避免降级后读取剪贴板或日期。
+  let encoded: Variable & { source?: Partial<Variable> } = field;
+  if (field.fill === 'blank') {
+    const { name, fill, empty, hint, always, ...source } = field;
+    encoded = { name, fill, empty, hint, always, kind: 'text', initial: variableOutput(field, ''), source };
+  }
+  return '⟦QP1:' + JSON.stringify(encoded).replaceAll('⟧', '\\u27e7').replaceAll('⟦', '\\u27e6') + '⟧';
 }
 
 export function parts(text: string): (string | Variable)[] {
@@ -33,11 +49,14 @@ export function parts(text: string): (string | Variable)[] {
   const result: (string | Variable)[] = [];
   let start = 0;
   for (const match of text.matchAll(/⟦QP1:([^⟧]+)⟧/gu)) {
-    let field: Variable;
+    let field: Variable & { source?: Variable };
     try { field = JSON.parse(match[1]); } catch { continue; }
     if (typeof field?.name !== 'string' || !Object.hasOwn(variableKinds, field.kind)) continue;
     if (match.index > start) result.push(text.slice(start, match.index));
-    result.push(field);
+    if (field.fill === 'blank' && field.source && Object.hasOwn(variableKinds, field.source.kind)) {
+      const { source, initial: _initial, kind: _kind, ...policy } = field;
+      result.push({ ...source, ...policy });
+    } else result.push(field);
     start = match.index + match[0].length;
   }
   if (start < text.length) result.push(text.slice(start));

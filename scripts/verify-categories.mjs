@@ -638,8 +638,8 @@ try {
   });
   await check('设置侧栏各项选中时悬停仍可读', async () => {
     await openSettings();
-    const items = settings.locator('.settings-sidebar nav button');
-    assert.deepEqual(await items.allTextContents(), ['常用设置', '界面设置', '吸附设置', '账号与团队', 'AI 连接', '导入数据', '导出数据', '快捷键', '数据管理', '关于']);
+    const items = settings.locator('.settings-sidebar nav button').filter({ hasNotText: '回收站' });
+    assert.deepEqual(await items.allTextContents(), ['常用设置', '界面设置', '吸附设置', '搜索与发送', '快捷键', '账号与团队', 'AI 连接', '导入数据', '导出数据', '数据管理', '关于']);
     for (const item of await items.all()) {
       await click(item);
       await item.evaluate(el => el.scrollIntoView({ block: 'nearest' }));
@@ -825,6 +825,7 @@ try {
     await invoke('patch_settings', { patch: { draftPolicy: 'stop' } });
     await settings.screenshot({ path: path.join(evidence, 'switches.png') });
     assert.equal((await invoke('get_library')).settings.draftPolicy, 'stop');
+    await click(settings.getByRole('button', { name: '搜索与发送', exact: true }));
     const doubleRow = settings.locator('.settings-row').filter({ hasText: '搜索结果双击' });
     assert.equal(await settings.locator('.settings-row').filter({ hasText: '常用短语单击' }).count(), 0);
     await page.waitForFunction(() => document.querySelector('[data-row]'));

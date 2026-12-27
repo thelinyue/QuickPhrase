@@ -36,7 +36,7 @@
 .media-block.inline-image button { position: absolute; top: 0; right: 0; opacity: 0; }
 .media-block.inline-image:hover:not(:disabled) button { opacity: 1; }
 .media-block.inline-image:focus-within button { opacity: 1; }
-.editor-footer { display: flex; align-items: center; gap: 13px; padding-top: 16px; }
+.editor-footer { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; padding-top: 12px; }
 .editor-footer .ui-button--text svg { color: var(--theme-muted); width: 27px; height: 21px; }
 .attachment-limit { margin-left: auto; color: var(--theme-muted); font-size: var(--font-caption); white-space: nowrap; }
 .shortcut-dialog, .variable-dialog { width: 396px; max-width: calc(100vw - 20px); max-height: calc(100vh - 20px); overflow-y: auto; padding: 0; border: 1px solid var(--blue); background: var(--theme-surface); color: var(--theme-text); border-radius: var(--radius-popover); box-shadow: var(--shadow-popover); }
@@ -102,3 +102,28 @@
 .variable-action { color: var(--theme-muted); margin-right: auto; }
 .variable-required { color: var(--theme-accent); }
 .variable-body footer { justify-content: flex-end; margin-top: auto; }
+
+.variable-advanced { border-top: 1px solid var(--theme-control-line); padding-top: 8px; }
+.variable-advanced summary { cursor: pointer; color: var(--theme-text); }
+.variable-advanced > * + * { margin-top: 10px; }
+.variable-line > span, .variable-list label { overflow-wrap: anywhere; }
+.variable-line > .validation-error { grid-column: 2; margin: 0; }
+.variable-preview .variable-chip { margin: 0; background: none; padding: 0; white-space: pre-wrap; }
+.variable-preview .variable-chip.current { background: color-mix(in srgb, var(--theme-accent) 18%, transparent); }
+.variable-preview .current:empty { box-shadow: inset 2px 0 var(--theme-accent); padding-left: 2px; }
+.variable-body footer { flex-wrap: wrap; }
+
+.segment-label > span { margin-right: auto; }
+.editor-shortcut span { max-width: 116px; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 550px) {
+  .editor-shortcut span { display: none; }
+  .editor-footer { column-gap: 6px; }
+  .attachment-limit { font-size: var(--font-small); }
+}
+.variable-dialog { scrollbar-width: thin; }
+.variable-dialog .variable-body { gap: 10px; }
+.variable-dialog .variable-advanced > * + * { margin-top: 8px; }
+.effect-preview { width: min(520px, calc(100vw - 20px)); }
+.effect-preview .variable-body { max-height: calc(100vh - 64px); }
+.effect-preview .variable-preview { flex-basis: auto; min-height: 88px; }
+.effect-preview .variable-fields { flex: 0 1 auto; max-height: 36vh; }

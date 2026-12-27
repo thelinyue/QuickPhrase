@@ -7,7 +7,7 @@ import { call } from './api';
 import { AccountModal, isConnectionFailure } from './AccountControls';
 import { useCloseGuard } from './close';
 import { useMembers } from './useMembers';
-import { categoryLabel, type MemberOverview, type TeamMemberIdentity, type TeamStatus } from './types';
+import { categoryLabel, type MemberOverview, type MemberSources, type TeamMemberIdentity, type TeamStatus } from './types';
 
 const memberName = (user: TeamMemberIdentity) => user.displayName ? `${user.displayName}（${user.username}）` : user.username;
 interface ShareDraft { mode: 'all' | 'selected'; roots: string[]; version: number }
@@ -21,6 +21,7 @@ export function MemberSyncSettings({ account, syncPaused = false, onConnectionEr
   useCloseGuard({ busy: () => busyRef.current });
   const chooseInitial = useRef(''), shareInitial = useRef('');
   const [share, setShare] = useState<ShareDraft | null>(null);
+  const [sources, setSources] = useState<MemberSources>();
   const [choose, setChoose] = useState(false); const [chosen, setChosen] = useState('');
   const [usersOpen, setUsersOpen] = useState(false); const [loading, setLoading] = useState(false); const [loadError, setLoadError] = useState('');
   const owner = `${account.server}:${account.user?.id || ''}:${account.sessionEpoch ?? ''}`;
@@ -45,7 +46,7 @@ export function MemberSyncSettings({ account, syncPaused = false, onConnectionEr
     void listen('member-content-changed', () => { if (!disposed) void refresh(); }).then(fn => { if (disposed) fn(); else stop = fn; });
     return () => { disposed = true; sequence.current++; stop?.(); };
   }, [owner, readable, account.offline]);
-  useEffect(() => { setOverview(null); setShare(null); setChoose(false); setUsersOpen(false); setMessage(''); }, [owner]);
+  useEffect(() => { setOverview(null); setSources(undefined); setShare(null); setChoose(false); setUsersOpen(false); setMessage(''); }, [owner]);
   async function run(work: (current: () => boolean) => Promise<void>) {
     if (busyRef.current) return;
     busyRef.current = true; setBusy(true); setMessage(''); const scope = owner;
@@ -58,7 +59,21 @@ export function MemberSyncSettings({ account, syncPaused = false, onConnectionEr
   const currentGrant = overview?.available.find(g => g.id === overview.subscription.grantId);
   const selectedGrant = overview?.available.find(g => g.id === chosen);
   const selectedRoots = share?.roots.filter(id => overview?.categories.some(c => c.id === id)) || [];
-  const using = !!(overview?.subscription.grantId || view?.subscription.grantId);
+  const using = overview?.sources ? overview.sources.grantIds.length > 0 : !!(overview?.subscription.grantId || view?.subscription.grantId);
+  const hidden = overview?.sources?.hiddenIds.length || 0;
+  function setSource(id: string, mode: string) {
+    setSources(previous => {
+      if (!previous) return previous;
+      const ids = previous.grantIds.filter(key => key !== id);
+      const hiddenIds = previous.hiddenIds.filter(key => key !== id);
+      if (mode === 'hidden') hiddenIds.push(id);
+      const grantIds = mode === 'none' ? ids : previous.grantIds.includes(id) ? previous.grantIds : [...ids, id];
+      return { ...previous, hiddenIds, grantIds };
+    });
+  }
+  function saveSources(draft: MemberSources) {
+    return call('set_member_sources', { sessionEpoch: epoch, ...draft });
+  }
   const usedCategories = sharing?.roots.map(category => categoryLabel(category, sharing.roots)).join('、') || '暂无有效分类';
   const users = [...(overview?.users || [])].sort((a, b) => a.username < b.username ? -1 : a.username > b.username ? 1 : 0);
   const connectionError = [view?.message || '', loadError, message].find(isConnectionFailure) || '';
@@ -67,11 +82,25 @@ export function MemberSyncSettings({ account, syncPaused = false, onConnectionEr
   const offline = overview?.offline || account.offline;
   if (!account.user) return null;
   return <>
-    <div className="sync-setting member-sync-settings"><div className="sync-row"><strong>成员话术</strong><div className="sync-controls"><span className="sync-summary">{view?.ownerLabel || (currentGrant && memberName(currentGrant.owner))}{(view?.ownerLabel || currentGrant) && ' · '}{view?.state || '未使用'}</span>
-      <div className="setting-buttons"><Button disabled={busy || !online || !overview} onClick={() => { chooseInitial.current = overview?.subscription.grantId || ''; setChosen(chooseInitial.current); setChoose(true); setMessage(''); void refresh(); }}>{using ? '更换成员' : '选择成员'}</Button>
-        {using && <Button disabled={busy || !online || !overview?.subscription.grantId} onClick={() => void run(async () => {
-          if (await confirm('停止使用并清除本机成员缓存？此设置会同步到同账号的其他设备。', { title: '停止使用' })) await call('set_member_subscription', { sessionEpoch: epoch, request: { grantId: null, expectedVersion: overview!.subscription.version } });
-        })}>停止使用</Button>}</div></div></div>
+    <div className="sync-setting member-sync-settings"><div className="sync-row"><strong>成员话术</strong><div className="sync-controls"><span className="sync-summary">{view?.ownerLabel || (currentGrant && memberName(currentGrant.owner))}{(view?.ownerLabel || currentGrant) && ' · '}{view?.state || '未使用'}{hidden > 0 && ` · 已隐藏 ${hidden} 位`}</span>
+      <div className="setting-buttons">
+        <Button disabled={busy || !online || !overview} onClick={() => {
+          if (overview?.sources) {
+            chooseInitial.current = JSON.stringify(overview.sources);
+            setSources(overview.sources);
+          } else {
+            chooseInitial.current = overview?.subscription.grantId || '';
+            setChosen(chooseInitial.current);
+            setChoose(true);
+          }
+          setMessage(''); void refresh();
+        }}>{using ? overview?.sources ? '管理订阅' : '更换成员' : '选择成员'}</Button>
+        {using && <Button disabled={busy || !online || !overview} onClick={() => void run(async () => {
+          if (!await confirm('停止使用并清除本机成员缓存？此设置会同步到同账号的其他设备。', { title: '停止使用' })) return;
+          if (overview?.sources) await saveSources({ ...overview.sources, grantIds: [], hiddenIds: [] });
+          else await call('set_member_subscription', { sessionEpoch: epoch, request: { grantId: null, expectedVersion: overview!.subscription.version } });
+        })}>停止使用</Button>}
+      </div></div></div>
       {view?.message && !(onConnectionError && isConnectionFailure(view.message)) && <p role="status" className="validation-error">{view.message}</p>}
       {offline && <p className="account-hint">离线 · 使用已缓存成员话术</p>}{!supported && <p className="account-warning">闪云需升级后才能使用成员话术。</p>}
     </div>
@@ -89,6 +118,22 @@ export function MemberSyncSettings({ account, syncPaused = false, onConnectionEr
       {!loading && !loadError && !users.length && <p>暂无成员使用</p>}
       {!!users.length && <table className="member-users"><thead><tr><th scope="col">成员</th><th scope="col">使用分类</th></tr></thead><tbody>{users.map(user => <tr key={user.userId}><td>{memberName(user)}</td><td>{usedCategories}</td></tr>)}</tbody></table>}
     </AccountModal>}
+    {sources && <AccountModal title="管理订阅" busy={busy} dirty={JSON.stringify(sources) !== chooseInitial.current}
+      close={() => { setSources(undefined); setMessage(''); }} footer={requestClose => <>
+        <Button disabled={busy} onClick={requestClose}>取消</Button>
+        <Button variant="primary" disabled={busy || !online || JSON.stringify(sources) === chooseInitial.current || sources.expectedVersion !== overview?.subscription.version}
+          onClick={() => void run(async current => { await saveSources(sources); if (current()) setSources(undefined); })}>保存订阅</Button>
+      </>}>
+      {overview && !overview.available.length && <p>暂无成员开放共享</p>}
+      {!!overview?.available.length && <div className="member-root-choices member-sources">{overview.available.map(g => <label key={g.id}>
+        <span>{memberName(g.owner)}<small className="account-hint"> · {g.mode === 'all' ? '全部分类' : g.roots.map(c => c.name).join('、')}</small></span>
+        <select aria-label={memberName(g.owner) + ' 订阅状态'} value={sources.hiddenIds.includes(g.id) ? 'hidden' : sources.grantIds.includes(g.id) ? 'active' : 'none'} onChange={e => setSource(g.id, e.target.value)}>
+          <option value="none">未订阅</option><option value="active">使用</option><option value="hidden" disabled={!sources.grantIds.includes(g.id)}>隐藏</option>
+        </select>
+      </label>)}</div>}
+      {sources.expectedVersion !== overview?.subscription.version && <p role="alert">订阅已变更，请重新打开后核对。</p>}
+      {message && <p role="alert" className="validation-error">{message}</p>}
+    </AccountModal>}
     {choose && <AccountModal title="选择成员" busy={busy} dirty={chosen !== chooseInitial.current} close={() => { setChoose(false); setMessage(''); }} footer={requestClose => <><Button disabled={busy} onClick={requestClose}>取消</Button><Button variant="primary" disabled={busy || !online || !selectedGrant || chosen === overview?.subscription.grantId} onClick={() => void run(async current => {
       await call('set_member_subscription', { sessionEpoch: epoch, request: { grantId: chosen, expectedVersion: overview!.subscription.version } }); if (current()) setChoose(false);
     })}>使用话术</Button></>}><label>成员<select value={chosen} onChange={e => setChosen(e.target.value)}><option value="">请选择成员</option>{overview?.available.map(grant => <option key={grant.id} value={grant.id}>{memberName(grant.owner)}</option>)}</select></label>
@@ -105,6 +150,6 @@ export function MemberSyncSettings({ account, syncPaused = false, onConnectionEr
       <p className="account-hint">所选分类内新增内容自动共享；包含话术、图片和附件。</p>
       {message && <p role="alert" className="validation-error">{message}</p>}
     </AccountModal>}
-    {message && !(onConnectionError && isConnectionFailure(message)) && !share && !choose && <p role="alert" className="validation-error">{message}</p>}
+    {message && !(onConnectionError && isConnectionFailure(message)) && !share && !choose && !sources && <p role="alert" className="validation-error">{message}</p>}
   </>;
 }

@@ -66,11 +66,11 @@ it('手动刷新只读取一次文件目录，保留同账号的现有列表', a
 
 it('无共享话术用户可查看下载云文件，不能管理文件', async () => {
   render(<CompanyFilesWindow />); await screen.findByText(file.name); expect(screen.queryByRole('button', { name: '上传新文件' })).toBeNull(); expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: '下载' })); await waitFor(() => expect(call).toHaveBeenCalledWith('download_company_file', { sessionEpoch: 1, id: 'cloud' }));
+  fireEvent.click(screen.getByRole('button', { name: '缓存到本机' })); await waitFor(() => expect(call).toHaveBeenCalledWith('download_company_file', { sessionEpoch: 1, id: 'cloud' }));
 });
 it('旧版闪云关闭目录能力，忽略旧会话的传输通知', async () => {
   status = { ...status, companyFiles: false }; render(<CompanyFilesWindow />); await screen.findByText('当前闪云版本不支持云文件，请升级服务端。'); expect(call).not.toHaveBeenCalled();
-  await act(async () => callbacks.get('company-transfer')?.({ payload: { sessionEpoch: 0, assetId: 'old', direction: 'download', done: 1, total: 2, status: '传输中' } })); expect(screen.queryByText(/传输中/)).toBeNull();
+  await act(async () => callbacks.get('company-transfer')?.({ payload: { sessionEpoch: 0, assetId: 'old', direction: 'download', done: 1, total: 2, status: '传输中' } })); expect(screen.queryByText('传输中')).toBeNull();
 });
 it('云文件选择保持ID和会话，不将ID冒充本地路径', async () => {
   const confirm = vi.fn(), close = vi.fn(); render(<CompanyFilePicker limit={1} onConfirm={confirm} close={close} />); await screen.findByText(file.name);
@@ -93,7 +93,7 @@ it('搜索清空已选文件并遵守整条话术的附件上限', async () => {
 it('账号切换清空文件选择，旧任务错误不进入新账号窗口', async () => {
   let reject: (value: unknown) => void = () => {};
   vi.mocked(call).mockImplementation(async command => command === 'download_company_file' ? new Promise((_resolve, r) => { reject = r; }) : command === 'get_company_transfers' ? [] : { version: 1, files: [file], uploads: [] });
-  const { rerender } = render(<CompanyFilesWindow />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('button', { name: '下载' }));
+  const { rerender } = render(<CompanyFilesWindow />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('button', { name: '缓存到本机' }));
   await waitFor(() => expect(call).toHaveBeenCalledWith('download_company_file', { sessionEpoch: 1, id: 'cloud' }));
   status = { ...status, sessionEpoch: 2 }; rerender(<CompanyFilesWindow />);
   await act(async () => reject('旧账号下载失败')); expect(screen.queryByText('旧账号下载失败')).toBeNull();
@@ -112,9 +112,9 @@ function permissionApi(records: () => TeamUser[], save: () => Promise<unknown> =
 
 it('顶部按钮与标题栏按桌面参考排列，未下载文件显示系统图标', async () => {
   administrator(); const { container } = render(<CompanyFilesWindow />); await screen.findByText(file.name);
-  expect(Array.from(container.querySelectorAll('.company-toolbar > button')).map(b => b.textContent)).toEqual(['刷新', '下载管理', '上传管理', '上传新文件']);
+  expect(Array.from(container.querySelectorAll('.company-toolbar > button')).map(b => b.textContent)).toEqual(['刷新', '传输中心', '上传新文件']);
   expect(screen.getByRole('button', { name: '最小化窗口' })).toBeTruthy(); fireEvent.click(screen.getByRole('button', { name: '最大化或还原窗口' })); expect(windowEvents.toggleMaximize).toHaveBeenCalled();
-  expect(screen.getByText('未缓存')).toBeTruthy(); await waitFor(() => expect(container.querySelector('.company-file-name img')?.getAttribute('src')).toBe('/icons/xlsx.png'));
+  expect(screen.getByText('未缓存', {selector:'.company-cache-status'})).toBeTruthy(); await waitFor(() => expect(container.querySelector('.company-file-name img')?.getAttribute('src')).toBe('/icons/xlsx.png'));
   expect(Array.from(container.querySelectorAll('tbody button')).every(button => button.textContent === '' && button.getAttribute('title') && button.getAttribute('aria-label'))).toBe(true);
   expect(call).toHaveBeenCalledWith('get_file_icon', { path: file.name });
 });
@@ -174,7 +174,7 @@ it('传输快照恢复任务，较旧快照不覆盖事件，清空保留运行�
   administrator(); const running: CompanyTransfer = { sessionEpoch: 1, assetId: 'running', name: '在途.pdf', direction: 'upload', done: 2, total: 10, status: '传输中', revision: 1 };
   const unresolved = { ...running, assetId: 'pending', name: '待核对.xlsx', status: '待核对' }, finished = { ...running, assetId: 'done', name: '完成.docx', status: '已完成' };
   vi.mocked(call).mockImplementation(async command => command === 'get_company_transfers' ? [running, unresolved, finished] : command === 'clear_company_transfers' ? [running, unresolved] : command === 'get_file_icon' ? '' : { version: 1, files: [file], uploads: [] });
-  render(<CompanyFilesWindow />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('button', { name: '上传管理' })); await screen.findByText(finished.name);
+  render(<CompanyFilesWindow />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('button', { name: '传输中心' })); fireEvent.change(screen.getByLabelText('传输方向'), { target: { value: 'upload' } }); await screen.findByText(finished.name);
   await act(async () => callbacks.get('company-transfer')?.({ payload: { ...running, done: 8, revision: 2 } })); expect(screen.getByText('80%')).toBeTruthy();
   await act(async () => callbacks.get('company-transfer')?.({ payload: running })); expect(screen.getByText('80%')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '清空' })); await waitFor(() => expect(screen.queryByText(finished.name)).toBeNull()); expect(screen.getByText(unresolved.name)).toBeTruthy(); expect(screen.getByText(running.name)).toBeTruthy();
@@ -184,8 +184,8 @@ it('传输快照恢复任务，较旧快照不覆盖事件，清空保留运行�
 it('批量下载在后台运行，仍能进入下载管理停止任务', async () => {
   let finish: () => void = () => {};
   vi.mocked(call).mockImplementation(async command => command === 'download_company_file' ? new Promise<void>(r => { finish = r; }) : command === 'get_company_transfers' ? [] : command === 'get_file_icon' ? '' : { version: 1, files: [file], uploads: [] });
-  render(<CompanyFilesWindow />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('checkbox', { name: '选择当前页全部文件' })); fireEvent.click(screen.getByRole('button', { name: '批量操作' })); fireEvent.click(screen.getByRole('menuitem', { name: '批量下载' }));
-  await waitFor(() => expect(call).toHaveBeenCalledWith('download_company_file', { sessionEpoch: 1, id: file.assetId })); fireEvent.click(screen.getByRole('button', { name: '下载管理' })); expect(await screen.findByRole('button', { name: '返回' })).toBeTruthy();
+  render(<CompanyFilesWindow />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('checkbox', { name: '选择当前页全部文件' })); fireEvent.click(screen.getByRole('button', { name: '批量操作' })); fireEvent.click(screen.getByRole('menuitem', { name: '批量缓存' }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith('download_company_file', { sessionEpoch: 1, id: file.assetId })); fireEvent.click(screen.getByRole('button', { name: '传输中心' })); fireEvent.change(screen.getByLabelText('传输方向'), { target: { value: 'download' } }); expect(await screen.findByRole('button', { name: '返回' })).toBeTruthy();
   await act(async () => finish());
 });
 
@@ -243,25 +243,25 @@ it('拖动期间切号、撤权或离线不提交文件，管理弹窗和下载�
   fireEvent.click(screen.getByRole('button', { name: '删除' })); await drag(event); await drag({ ...event, type: 'drop' });
   expect(call).not.toHaveBeenCalledWith('enqueue_company_uploads', expect.anything());
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }));
-  fireEvent.click(screen.getByRole('button', { name: '下载管理' })); await screen.findByRole('button', { name: '返回' });
+  fireEvent.click(screen.getByRole('button', { name: '传输中心' })); fireEvent.change(screen.getByLabelText('传输方向'), { target: { value: 'download' } }); await screen.findByRole('button', { name: '返回' });
   await drag(event); await drag({ ...event, type: 'drop' }); expect(call).not.toHaveBeenCalledWith('enqueue_company_uploads', expect.anything());
 });
 
 it('等待及准备中的上传可停止，关闭窗口不取消后台任务，重开从快照恢复', async () => {
   administrator(); const preparing = { ...waiting, assetId: 'batch-2', name: '准备副本.pdf', status: '准备中', revision: 2 }; uploadApi([waiting, preparing]);
-  render(<CompanyFilesWindow />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('button', { name: '上传管理' })); await screen.findByText(preparing.name);
+  render(<CompanyFilesWindow />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('button', { name: '传输中心' })); fireEvent.change(screen.getByLabelText('传输方向'), { target: { value: 'upload' } }); await screen.findByText(preparing.name);
   fireEvent.click(screen.getAllByRole('button', { name: '停止' })[0]); await waitFor(() => expect(call).toHaveBeenCalledWith('cancel_company_transfer', { sessionEpoch: 1, id: waiting.assetId }));
   const event = { preventDefault: vi.fn() }; await act(async () => windowEvents.onCloseRequested.mock.calls.at(-1)?.[0](event)); expect(event.preventDefault).not.toHaveBeenCalled();
-  cleanup(); render(<CompanyFilesWindow />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('button', { name: '上传管理' })); expect(await screen.findByText(preparing.name)).toBeTruthy();
+  cleanup(); render(<CompanyFilesWindow />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('button', { name: '传输中心' })); fireEvent.change(screen.getByLabelText('传输方向'), { target: { value: 'upload' } }); expect(await screen.findByText(preparing.name)).toBeTruthy();
   expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'cancel_company_transfer')).toHaveLength(1); expect(call).not.toHaveBeenCalledWith('enqueue_company_uploads', expect.anything());
 });
 
 it('文件右键替代默认菜单，复用下载且普通用户不能删除', async () => {
   render(<CompanyFilesWindow />); const row = (await screen.findByText(file.name)).closest('tr')!;
   expect(fireEvent.contextMenu(row, { clientX: 100, clientY: 100 })).toBe(false);
-  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['下载', '另存为', '生成话术']);
+  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['缓存到本机', '另存为', '生成话术']);
   expect(screen.getByText('已选 1 项')).toBeTruthy();
-  fireEvent.click(screen.getByRole('menuitem', { name: '下载' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: '缓存到本机' }));
   await waitFor(() => expect(call).toHaveBeenCalledWith('download_company_file', { sessionEpoch: 1, id: file.assetId }));
 });
 it('右键已勾选行保留批量范围，未勾选行切为单选，空白菜单不改变勾选', async () => {
@@ -270,12 +270,12 @@ it('右键已勾选行保留批量范围，未勾选行切为单选，空白菜�
   const { container } = render(<CompanyFilesWindow />); await screen.findByText(file.name);
   fireEvent.click(screen.getByLabelText(`选择 ${file.name}`)); fireEvent.click(screen.getByLabelText('选择 说明.pdf'));
   fireEvent.contextMenu(screen.getByText(file.name).closest('tr')!);
-  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['批量下载', '批量删除']);
+  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['批量缓存', '生成一条话术', '批量删除']);
   fireEvent.contextMenu(screen.getByText('合同.docx').closest('tr')!);
   expect(screen.getByText('已选 1 项')).toBeTruthy(); expect((screen.getByLabelText('选择 合同.docx') as HTMLInputElement).checked).toBe(true);
   expect(screen.getByRole('menuitem', { name: '删除' })).toBeTruthy();
   fireEvent.contextMenu(container.querySelector('.company-list')!);
-  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['刷新', '上传新文件', '下载管理', '上传管理']);
+  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['刷新', '上传新文件', '传输中心']);
   expect(screen.getByText('已选 1 项')).toBeTruthy();
 });
 it('右键删除与回收站恢复保留确认，永久删除只需明确确认', async () => {
@@ -289,7 +289,7 @@ it('右键删除与回收站恢复保留确认，永久删除只需明确确认'
 });
 it('菜单支持键盘选择和Esc恢复焦点，失焦及权限变化关闭', async () => {
   administrator(); const { rerender } = render(<CompanyFilesWindow />); const row = (await screen.findByText(file.name)).closest('tr')!;
-  fireEvent.contextMenu(row); expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: '下载' }));
+  fireEvent.contextMenu(row); expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: '缓存到本机' }));
   fireEvent.keyDown(screen.getByRole('menu'), { key: 'End' }); expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: '删除' }));
   fireEvent.keyDown(screen.getByRole('menu'), { key: 'Home' }); fireEvent.keyDown(screen.getByRole('menu'), { key: 'ArrowDown' }); expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: '另存为' }));
   fireEvent.keyDown(document, { key: 'Escape' }); expect(screen.queryByRole('menu')).toBeNull(); expect(document.activeElement).toBe(row);
@@ -299,7 +299,7 @@ it('菜单支持键盘选择和Esc恢复焦点，失焦及权限变化关闭', a
 it('输入框保留编辑菜单，传输页空白不弹业务或默认菜单', async () => {
   const { container } = render(<CompanyFilesWindow />); await screen.findByText(file.name);
   expect(fireEvent.contextMenu(screen.getByRole('textbox', { name: '搜索云文件' }))).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: '下载管理' })); await screen.findByText('暂无下载记录');
+  fireEvent.click(screen.getByRole('button', { name: '传输中心' })); fireEvent.change(screen.getByLabelText('传输方向'), { target: { value: 'download' } }); await screen.findByText('暂无下载记录');
   expect(fireEvent.contextMenu(container.querySelector('.company-list')!)).toBe(false); expect(screen.queryByRole('menu')).toBeNull();
 });
 it('选择器新增入口使用下一步并只允许选择一个文件', async () => {
@@ -354,10 +354,10 @@ it('离线打开仍加载最近目录，区分离线可用与未缓存并禁止�
   await screen.findByText(file.name);
   expect(screen.getByText('连接已断开，显示最近目录；已缓存文件仍可使用。')).toBeTruthy();
   expect(screen.getByText('离线可用')).toBeTruthy();
-  expect(screen.getByText('未缓存')).toBeTruthy();
+  expect(screen.getByText('未缓存', {selector:'.company-cache-status'})).toBeTruthy();
   expect(call).toHaveBeenCalledWith('get_company_files', { sessionEpoch: 1, recycled: false, query: '' });
   expect(screen.getByRole('button', { name: '上传新文件' }).hasAttribute('disabled')).toBe(true);
-  expect(screen.getAllByRole('button', { name: '下载' }).every(button => button.hasAttribute('disabled'))).toBe(true);
+  expect(screen.getAllByRole('button', { name: '缓存到本机' }).every(button => button.hasAttribute('disabled'))).toBe(true);
   expect(screen.getAllByRole('button', { name: '删除' }).every(button => button.hasAttribute('disabled'))).toBe(true);
 });
 
@@ -366,7 +366,7 @@ it('目录请求异常返回离线快照时，账号尚未标记离线也显示�
   vi.mocked(call).mockImplementation(async command => command === 'get_company_transfers' ? [] : command === 'get_file_icon' ? '' : { version: 1, files: [{ ...file, cached: true }], uploads: [], offline: true });
   render(<CompanyFilesWindow />); await screen.findByText(file.name);
   expect(screen.getByText('离线可用')).toBeTruthy();
-  await waitFor(() => expect(screen.getByRole('button', { name: '下载' }).hasAttribute('disabled')).toBe(true));
+  await waitFor(() => expect(screen.getByRole('button', { name: '缓存到本机' }).hasAttribute('disabled')).toBe(true));
   const row = screen.getByText(file.name).closest('tr')!;
   fireEvent.contextMenu(row);
   expect((await screen.findByRole('menuitem', { name: '生成话术' })).hasAttribute('disabled')).toBe(true);
@@ -377,14 +377,14 @@ it('目录异常后切到上传管理仍禁用云端操作，成功刷新后恢�
   administrator(); let offline = true;
   vi.mocked(call).mockImplementation(async command => command === 'get_company_transfers' ? [{ sessionEpoch: 1, assetId: 'pending', name: '待核对.pdf', direction: 'upload', done: 0, total: 4, status: '待核对', revision: 1, message: '' }] : command === 'get_file_icon' ? '' : { version: 1, files: [{ ...file, cached: true }], uploads: [], offline });
   render(<CompanyFilesWindow />); await screen.findByText('离线可用');
-  fireEvent.click(screen.getByRole('button', { name: '上传管理' }));
+  fireEvent.click(screen.getByRole('button', { name: '传输中心' })); fireEvent.change(screen.getByLabelText('传输方向'), { target: { value: 'upload' } });
   await screen.findByText('待核对.pdf');
   expect(screen.getByRole('button', { name: '继续原任务' }).hasAttribute('disabled')).toBe(true);
   expect(screen.getByRole('button', { name: '查询结果' }).hasAttribute('disabled')).toBe(true);
   offline = false;
   fireEvent.click(screen.getByRole('button', { name: '返回' }));
-  await screen.findByText('已下载');
-  expect(screen.getByRole('button', { name: '下载' }).hasAttribute('disabled')).toBe(false);
+  await screen.findByText('已缓存', {selector:'.company-cache-status'});
+  expect(screen.getByRole('button', { name: '缓存到本机' }).hasAttribute('disabled')).toBe(false);
 });
 
 it('离线选择器展示目录但不能新增关联，切入离线时清空旧选择', async () => {
@@ -396,4 +396,27 @@ it('离线选择器展示目录但不能新增关联，切入离线时清空旧�
   await screen.findByText(file.name);
   expect(screen.getByLabelText(`选择 ${file.name}`).hasAttribute('disabled')).toBe(true);
   expect(screen.getByRole('button', { name: '添加文件' }).hasAttribute('disabled')).toBe(true);
+});
+
+
+it('组合筛选后生成一条多附件话术，传输中心返回保留文件页和搜索', async () => {
+  const files = Array.from({ length: 15 }, (_, i) => ({ ...file, assetId: `id-${i}`, name: `资料${i}.pdf`, createdAt: i, cached: i !== 0 }));
+  vi.mocked(call).mockImplementation(async name => name === 'get_company_files' ? { files, uploads: [], version: 2 } : name === 'get_company_transfers' ? [] : '');
+  render(<CompanyFilesWindow />);
+  await screen.findByText('资料14.pdf');
+  fireEvent.change(screen.getByLabelText('搜索云文件'), { target: { value: '资料' } });
+  await screen.findByText('资料14.pdf');
+  fireEvent.click(screen.getByLabelText('文件筛选'));
+  fireEvent.change(screen.getByLabelText('文件类型'), { target: { value: 'PDF' } });
+  fireEvent.change(screen.getByLabelText('上传人'), { target: { value: 'admin' } });
+  fireEvent.change(screen.getByLabelText('缓存状态'), { target: { value: 'cached' } });
+  fireEvent.click(screen.getByLabelText('下一页'));
+  expect(screen.queryByText('资料0.pdf')).toBeNull();
+  fireEvent.click(screen.getByText('传输中心')); fireEvent.click(screen.getByText('返回'));
+  await screen.findByText('资料4.pdf');
+  expect((screen.getByLabelText('搜索云文件') as HTMLInputElement).value).toBe('资料');
+  fireEvent.click(screen.getByLabelText('选择 资料4.pdf'));fireEvent.click(screen.getByLabelText('选择 资料2.pdf'));
+  fireEvent.click(screen.getByRole('button', { name: '生成一条话术' }));
+  fireEvent.click(screen.getByRole('button', { name: '下一步' }));
+  await waitFor(() => expect(openWindow).toHaveBeenCalledWith('editor', '', '', 'cloud:1:id-4,id-2', '', '', ''));
 });

@@ -181,6 +181,12 @@ export function openWindow(route: WindowRoute, id = '', afterId = '', tab = '', 
   return withWindowLock(route, () => showWindow(route, query));
 }
 
+export function openCloudResult(tab: 'knowledge' | 'command', id: string, teamId: string, epoch: number) {
+  // 复用闪云窗口时只传定位标识，正文由目标窗口按当前权限重新读取。
+  const query = new URLSearchParams({ tab, id, teamId, sessionEpoch: String(epoch) });
+  return withWindowLock('company-files', () => showWindow('company-files', query));
+}
+
 export function warmWindow(route: 'settings' | 'editor') {
   if (!('__TAURI_INTERNALS__' in window)) return;
   void withWindowLock(route, () => showWindow(route, new URLSearchParams(), true)).catch(() => {});
@@ -209,6 +215,7 @@ async function showWindow(route: WindowRoute, query: URLSearchParams, standby = 
     if (route === 'usage-guide') await existing.unminimize();
     if (route === 'editor' && (tab.startsWith('cloud:') || tab === 'local-file')) { await existing.show(); await existing.setFocus(); throw new Error('请先完成或关闭当前话术编辑窗口，再生成新话术。'); }
     // 设置页复用现有窗口时也更新入口上下文，尤其是同名分类必须按所点击的ID预选。
+    if (route === 'company-files' && id) await emitTo(route, 'cloud-navigation', query.toString());
     if (route === 'settings') await emitTo(route, 'settings-navigation', { tab, categoryId, teamId });
     if (route === 'team-management') await emitTo(route, 'team-management-navigation', { tab, teamId });
     if (route === 'recycle-bin') await emitTo(route, 'recycle-navigation', { teamId });

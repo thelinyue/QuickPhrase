@@ -179,7 +179,7 @@ try {
   });
   await check('云文件管理真实窗口显示目录、权限和中文名称', async () => {
     cloud = await window('company-files', 'company-files'); await cloud.getByText('价格表.xlsx', { exact: true }).waitFor();
-    assert.deepEqual(await cloud.locator('#cloud-files-panel .company-toolbar > button').allTextContents(), ['刷新', '下载管理', '上传管理', '上传新文件']);
+    assert.deepEqual(await cloud.locator('#cloud-files-panel .company-toolbar > button').allTextContents(), ['刷新', '传输中心', '上传新文件']);
     await cloud.locator('.company-file-name img').waitFor(); assert.ok(await cloud.locator('.company-file-name img').evaluate(img => img.complete && img.naturalWidth > 0));
     assert.equal(await cloud.getByRole('combobox', { name: '每页条数' }).inputValue(), '10'); await cloud.getByRole('button', { name: '最小化窗口' }).waitFor(); await cloud.getByRole('button', { name: '最大化或还原窗口' }).waitFor();
     assert.ok(await cloud.locator('tbody button').evaluateAll(buttons => buttons.every(b => !b.textContent && b.title && b.getAttribute('aria-label'))));
@@ -188,15 +188,15 @@ try {
   await check('云文件右键阻止默认菜单、复用业务动作并在最小窗口避让边缘', async () => {
     const row = cloud.locator('tbody tr').filter({ hasText: asset.name });
     const right = async target => target.evaluate(el => { const rect = el.getBoundingClientRect(); return !el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left + 20, clientY: rect.top + 10 })); });
-    assert.equal(await right(row), true); assert.deepEqual(await cloud.getByRole('menuitem').allTextContents(), ['下载', '另存为', '生成话术', '重命名云文件', '删除']);
-    assert.equal(await cloud.getByRole('menuitem', { name: '下载', exact: true }).evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+    assert.equal(await right(row), true); assert.deepEqual(await cloud.getByRole('menuitem').allTextContents(), ['缓存到本机', '另存为', '生成话术', '重命名云文件', '删除']);
+    assert.equal(await cloud.getByRole('menuitem', { name: '缓存到本机', exact: true }).evaluate(el => getComputedStyle(el).outlineStyle), 'none');
     await cloud.screenshot({ path: path.join(evidence, 'company-context-menu.png') }); await cloud.keyboard.press('End'); assert.equal(await cloud.evaluate(() => document.activeElement.textContent), '删除');
     await cloud.keyboard.press('Escape'); assert.ok(await row.evaluate(el => el === document.activeElement));
     await resizeCloud(760, 480);
     await row.evaluate(el => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: innerWidth - 1, clientY: innerHeight - 1 })));
     await until(() => cloud.getByRole('menu').evaluate(el => { const rect = el.getBoundingClientRect(); return rect.left >= 2 && rect.top >= 2 && rect.right <= innerWidth - 1 && rect.bottom <= innerHeight - 1; }));
     await cloud.screenshot({ path: path.join(evidence, 'company-context-minimum.png') }); await cloud.keyboard.press('Escape');
-    assert.equal(await right(cloud.locator('.company-list')), true); assert.deepEqual(await cloud.getByRole('menuitem').allTextContents(), ['刷新', '上传新文件', '下载管理', '上传管理']);
+    assert.equal(await right(cloud.locator('.company-list')), true); assert.deepEqual(await cloud.getByRole('menuitem').allTextContents(), ['刷新', '上传新文件', '传输中心']);
     await cloud.keyboard.press('Escape'); await resizeCloud(1000, 650);
   });
   await check('批量入队逐项失败、同源去重、同名不同路径各自上传且不修改源文件', async () => {
@@ -208,7 +208,7 @@ try {
     const tasks = await finishBatch(records); assert.equal(tasks.filter(task => task.status === '已完成').length, 2); assert.equal(tasks.filter(task => task.status === '准备失败' && task.message).length, 4);
     assert.equal(new Set(tasks.map(task => task.assetId)).size, 6); assert.equal(tasks[0].name, tasks[1].name);
     for (let i = 0; i < 2; i++) { const response = await fetch(`${base}/api/company/files/${tasks[i].assetId}/content`, { headers: { Authorization: `Bearer ${token}` } }); assert.equal(await response.text(), `各自的内容${i}`); assert.equal(await fs.readFile(sources[i], 'utf8'), `各自的内容${i}`); }
-    await cloud.getByRole('button', { name: '上传管理', exact: true }).click(); await cloud.getByText('文件夹不支持上传，请选择文件。', { exact: true }).waitFor(); await cloud.screenshot({ path: path.join(evidence, 'company-batch-errors.png') });
+    await cloud.getByRole('button', { name: '传输中心', exact: true }).click(); await cloud.getByLabel('传输方向').selectOption('upload'); await cloud.getByText('文件夹不支持上传，请选择文件。', { exact: true }).waitFor(); await cloud.screenshot({ path: path.join(evidence, 'company-batch-errors.png') });
     await discardUploaded(tasks.filter(task => task.status === '已完成')); await cloud.getByRole('button', { name: '返回', exact: true }).click();
   });
   await check('真实WebView2多选入口与Tauri拖拽事件链直接入队，正文外拒绝且拖出清除反馈', async () => {
@@ -251,7 +251,7 @@ try {
     const uploads = uploadCount, resumed = invoke('upload_company_file', { sessionEpoch: epoch, id: staged.id }).then(value => ({ value }), error => ({ error }));
     await until(async () => (await transferSnapshot()).some(task => task.assetId === staged.id && task.status === '等待上传')); assert.equal(uploadCount, uploads);
     await invoke('cancel_company_transfer', { sessionEpoch: epoch, id: queued[1].assetId }); await until(async () => (await transferSnapshot()).some(task => task.assetId === queued[1].assetId && task.status === '已停止'));
-    await closeCloud(); cloud = await window('company-files', 'company-files'); await cloud.getByRole('button', { name: '上传管理', exact: true }).click();
+    await closeCloud(); cloud = await window('company-files', 'company-files'); await cloud.getByRole('button', { name: '传输中心', exact: true }).click(); await cloud.getByLabel('传输方向').selectOption('upload');
     await cloud.getByText('等待上传', { exact: true }).first().waitFor(); assert.equal(batchHeld.size, 2); await cloud.screenshot({ path: path.join(evidence, 'company-batch-queue.png') });
     const tasks = await finishBatch(records); const result = await resumed; assert.ok(result.value, String(result.error)); assert.equal(tasks.filter(task => task.status === '已完成').length, 3); assert.equal(tasks.filter(task => task.status === '已停止').length, 1);
     await discardUploaded([...tasks.filter(task => task.status === '已完成'), { assetId: staged.id, name: staged.name }]); await cloud.getByRole('button', { name: '返回', exact: true }).click();
@@ -273,9 +273,9 @@ try {
     await cloud.getByRole('button', { name: '刷新', exact: true }).click(); await cloud.getByText('共3页 23条').waitFor();
     assert.equal(await cloud.locator('tbody tr').count(), 10); await cloud.getByRole('checkbox', { name: '选择当前页全部文件' }).check(); assert.equal(await cloud.locator('tbody input:checked').count(), 10); await cloud.getByText('已选 10 项', { exact: true }).waitFor();
     await cloud.locator('tbody tr').first().evaluate(el => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 260, clientY: 210 })));
-    assert.deepEqual(await cloud.getByRole('menuitem').allTextContents(), ['批量下载', '批量删除']); assert.equal(await cloud.locator('tbody input:checked').count(), 10); await cloud.keyboard.press('Escape');
+    assert.deepEqual(await cloud.getByRole('menuitem').allTextContents(), ['批量缓存', '生成一条话术', '批量删除']); assert.equal(await cloud.locator('tbody input:checked').count(), 10); await cloud.keyboard.press('Escape');
     await cloud.locator('tbody input').last().uncheck(); await cloud.locator('tbody tr').last().evaluate(el => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 260, clientY: 350 })));
-    assert.equal(await cloud.locator('tbody input:checked').count(), 1); assert.deepEqual(await cloud.getByRole('menuitem').allTextContents(), ['下载', '另存为', '生成话术', '重命名云文件', '删除']); await cloud.keyboard.press('Escape');
+    assert.equal(await cloud.locator('tbody input:checked').count(), 1); assert.deepEqual(await cloud.getByRole('menuitem').allTextContents(), ['缓存到本机', '另存为', '生成话术', '重命名云文件', '删除']); await cloud.keyboard.press('Escape');
     await cloud.getByRole('button', { name: '下一页' }).click(); assert.equal(await cloud.locator('tbody input:checked').count(), 0);
     await cloud.getByRole('textbox', { name: '跳转页码' }).fill('3'); await cloud.getByRole('button', { name: '跳转' }).click(); assert.equal(await cloud.locator('tbody tr').count(), 3);
     await cloud.getByRole('button', { name: '上传时间倒序' }).click(); await cloud.getByRole('button', { name: '上传时间正序' }).waitFor();
@@ -299,6 +299,30 @@ try {
     await cloud.screenshot({ path: path.join(evidence, 'company-batch-menu.png') }); await cloud.keyboard.press('Escape'); assert.ok(await batchButton.evaluate(el => el === document.activeElement));
     await cloud.locator('.company-list').evaluate(el => { el.scrollLeft = 0; }); await cloud.screenshot({ path: path.join(evidence, 'company-minimum.png') });
     await resizeCloud(1000, 650);
+    await cloud.getByRole('checkbox', { name: '选择当前页全部文件' }).uncheck();
+    await cloud.getByRole('textbox', { name: '搜索云文件' }).fill('公司资料');
+    await cloud.getByText('共3页 22条').waitFor();
+    await cloud.getByRole('button', { name: '下一页' }).click();
+    const items = cloud.locator('tbody .company-file-details [title]');
+    const names = (await items.allTextContents()).slice(0, 2);
+    await cloud.getByRole('button', { name: '传输中心', exact: true }).click();
+    await cloud.getByRole('button', { name: '返回', exact: true }).click();
+    await cloud.getByText('共3页 22条').waitFor();
+    assert.equal(await cloud.locator('.company-page-number').innerText(), '2');
+    assert.deepEqual((await items.allTextContents()).slice(0, 2), names);
+    for (const name of names) await cloud.getByRole('checkbox', { name: `选择 ${name}`, exact: true }).check();
+    await batchButton.click();
+    await cloud.getByRole('menuitem', { name: '生成一条话术' }).click();
+    await cloud.getByRole('button', { name: '下一步', exact: true }).click();
+    editor = await until(() => browser.contexts()[0].pages().find(p => !p.isClosed() && p.url().includes('#editor?')));
+    for (const name of names) await editor.getByRole('button', { name: `删除附件 ${name}`, exact: true }).waitFor();
+    await editor.getByLabel('话术标题（可不填）').fill('多文件生成');
+    await editor.getByRole('button', { name: '确定', exact: true }).click();
+    await until(() => sessionClosed(editor));
+    const phrase = (await invoke('get_library')).phrases.find(p => p.title === '多文件生成');
+    const attachments = phrase.segments[0].blocks.filter(block => block.kind === 'file');
+    assert.deepEqual(attachments.map(file => path.basename(file.path)), names);
+    await cloud.getByRole('textbox', { name: '搜索云文件' }).fill('');
     for (const id of temporary) { await api('POST', `company/files/${id}/recycle`); const file = await api('GET', `company/files/${id}`); await api('DELETE', `company/files/${id}`, { confirmName: file.name }); }
     await cloud.getByRole('button', { name: '刷新', exact: true }).click(); await cloud.getByText('共1页 1条').waitFor();
   });
@@ -545,7 +569,7 @@ try {
     await until(() => heldUpload); await until(async () => (await fs.readdir(path.join(evidence, 'server', 'temp'))).length > 0);
     await update(false, false); assert.match(String(await pending), /授权|停止/);
     const uploads = uploadCount; await assert.rejects(invoke('query_company_upload', { sessionEpoch: epoch, id: task.id }), /未登记/); assert.equal(uploadCount, uploads);
-    await cloud.getByRole('button', { name: '上传管理', exact: true }).click(); await cloud.getByText(task.name, { exact: true }).waitFor(); assert.equal(await cloud.getByRole('button', { name: '继续原任务', exact: true }).count(), 0);
+    await cloud.getByRole('button', { name: '传输中心', exact: true }).click(); await cloud.getByLabel('传输方向').selectOption('upload'); await cloud.getByText(task.name, { exact: true }).waitFor(); assert.equal(await cloud.getByRole('button', { name: '继续原任务', exact: true }).count(), 0);
     await update(true, false); releaseUpload?.(); await until(() => uploadSettled); assert.equal(uploadSettled, 409);
     assert.equal((await fetch(`${base}/api/company/files/${task.id}`, { headers: { Authorization: `Bearer ${workerToken}` } })).status, 404);
     const result = await invoke('upload_company_file', { sessionEpoch: epoch, id: task.id }); assert.equal(result.assetId, task.id); assert.equal(uploadCount, uploads + 1);
@@ -559,7 +583,7 @@ try {
     const user = (await api('GET', 'users')).find(u => u.id === worker), oldVersion = user.companyFilePermissions.uploadVersion;
     await api('PUT', `users/${worker}`, { companyFilePermissions: { canUpload: true, canRecycle: false, canRestore: true, expectedVersion: user.companyFilePermissions.version } });
     await until(async () => (await invoke('get_team_status')).user?.companyFilePermissions.canRestore); assert.equal((await invoke('get_team_status')).user.companyFilePermissions.uploadVersion, oldVersion);
-    await closeCloud(); cloud = await window('company-files', 'company-files'); await cloud.getByRole('button', { name: '上传管理', exact: true }).click();
+    await closeCloud(); cloud = await window('company-files', 'company-files'); await cloud.getByRole('button', { name: '传输中心', exact: true }).click(); await cloud.getByLabel('传输方向').selectOption('upload');
     await cloud.getByRole('button', { name: '停止', exact: true }).waitFor(); await cloud.getByText('待核对', { exact: true }).waitFor();
     await cloud.getByRole('button', { name: '清空', exact: true }).click(); await cloud.getByRole('button', { name: '停止', exact: true }).waitFor();
     await verifyProgressLayout(); await cloud.screenshot({ path: path.join(evidence, 'company-upload.png') });
@@ -570,7 +594,7 @@ try {
     for (const id of [task.id, staged.id]) { await api('POST', `company/files/${id}/recycle`); await api('DELETE', `company/files/${id}`, { confirmName: task.name }); }
     const current = (await api('GET', 'users')).find(u => u.id === worker); await api('PUT', `users/${worker}`, { companyFilePermissions: { canUpload: false, canRecycle: false, canRestore: false, expectedVersion: current.companyFilePermissions.version } });
     await until(async () => !(await invoke('get_team_status')).user?.companyFilePermissions.canUpload);
-    await cloud.getByRole('button', { name: '返回', exact: true }).click(); await cloud.getByRole('button', { name: '下载管理', exact: true }).click(); await cloud.getByText('已完成', { exact: true }).first().waitFor(); await verifyProgressLayout(); await cloud.screenshot({ path: path.join(evidence, 'company-download.png') }); await cloud.getByRole('button', { name: '返回', exact: true }).click();
+    await cloud.getByRole('button', { name: '返回', exact: true }).click(); await cloud.getByRole('button', { name: '传输中心', exact: true }).click(); await cloud.getByLabel('传输方向').selectOption('download'); const automatic = cloud.getByRole('checkbox', { name: /自动缓存/ }); if (await automatic.count()) await automatic.check(); await cloud.locator('.company-transfer-table tbody').getByText('已完成', { exact: true }).first().waitFor(); await verifyProgressLayout(); await cloud.screenshot({ path: path.join(evidence, 'company-download.png') }); await cloud.getByRole('button', { name: '返回', exact: true }).click();
   });
   await check('重新登录后自动缓存云文件和共享话术，两共享话术使用同一缓存', async () => {
     await invoke('team_logout'); const admin = await invoke('team_login', { server: clientBase, username: 'qa-admin', password }); epoch = admin.sessionEpoch;

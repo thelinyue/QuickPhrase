@@ -7,7 +7,7 @@ import { useEffect, useRef, type RefObject } from 'react';
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
 /** 分栏比例只留在当前窗口。实际列宽始终受限，弹性只作用于把手，避免挤压正文或改变业务状态。 */
-export function CommandSplitter({ workspace, active }: { workspace: RefObject<HTMLDivElement | null>; active: boolean }) {
+export function CommandSplitter({ workspace, active, knowledge = false }: { knowledge?: boolean; workspace: RefObject<HTMLDivElement | null>; active: boolean }) {
   const handle = useRef<HTMLDivElement>(null), path = useRef<SVGPathElement>(null), ratio = useRef(.34);
   useEffect(() => {
     const container = workspace.current!, separator = handle.current!, ink = path.current!;
@@ -25,7 +25,7 @@ export function CommandSplitter({ workspace, active }: { workspace: RefObject<HT
       separator.setAttribute('aria-valuemin', String(percent(240)));
       separator.setAttribute('aria-valuemax', String(percent(width - 320)));
       separator.setAttribute('aria-valuenow', String(percent(value)));
-      separator.setAttribute('aria-valuetext', `命令列表宽度 ${percent(value)}%`);
+      separator.setAttribute('aria-valuetext', `${knowledge ? '知识' : '命令'}列表宽度 ${percent(value)}%`);
     }
     function choose(value: number) { ratio.current = legal(value) / width; updateWidth(); }
     function stopMotion() {
@@ -109,6 +109,6 @@ export function CommandSplitter({ workspace, active }: { workspace: RefObject<HT
       separator.removeEventListener('blur', end); separator.removeEventListener('dblclick', reset); separator.removeEventListener('keydown', key);
       window.removeEventListener('blur', end); window.removeEventListener('resize', measure); document.removeEventListener('visibilitychange', measure); media?.removeEventListener('change', wake);
     };
-  }, [workspace, active]);
-  return <div className="command-splitter" ref={handle} role="separator" tabIndex={active ? 0 : -1} aria-label="调整命令列表宽度" aria-orientation="vertical" aria-controls="cloud-command-list"><svg viewBox="0 0 24 80" aria-hidden="true"><path ref={path} d="M12 10 Q12 40 12 70" /></svg></div>;
+  }, [workspace, active, knowledge]);
+  return <div className="command-splitter" ref={handle} role="separator" tabIndex={active ? 0 : -1} aria-label={knowledge ? '调整知识列表宽度' : '调整命令列表宽度'} aria-orientation="vertical" aria-controls={knowledge ? 'knowledge-list' : 'cloud-command-list'}><svg viewBox="0 0 24 80" aria-hidden="true"><path ref={path} d="M12 10 Q12 40 12 70" /></svg></div>;
 }

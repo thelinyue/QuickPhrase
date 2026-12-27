@@ -4,10 +4,10 @@ import { closeWindow } from './api';
 import { WindowCloseScope, useCloseGuard, useEditorEscape } from './close';
 import { Button, Titlebar } from './ui';
 import type { WindowLayout } from './Loading';
-import { parts, type Variable } from './variables';
+import { parts, variableOutput, type Variable } from './variables';
 
 type Values = Record<string, string>;
-export interface FormData { fields: Variable[]; values: Values; preview: string; action: string }
+export interface FormData { fields: Variable[]; values: Values; defaults?: Values; preview: string; action: string }
 
 export function VariableWindow() {
   const [data, setData] = useState<FormData>();
@@ -28,7 +28,7 @@ export function VariableWindow() {
   </section></WindowCloseScope>;
 }
 
-function FieldInput({ field, value, update }: { field: Variable; value: string; update: (value: string) => void }) {
+export function FieldInput({ field, value, update }: { field: Variable; value: string; update: (value: string) => void }) {
   const props = { 'aria-label': field.name, value, required: field.required };
   if (field.kind === 'single' && !field.custom) return <select {...props} onChange={e => update(e.target.value)}>
     <option value="">请选择</option>{field.options?.map(item => <option key={item}>{item}</option>)}
@@ -55,20 +55,42 @@ export function VariableForm({ data }: { data: FormData }) {
   const form = useRef<HTMLFormElement>(null);
   const pending = useRef(false);
   useCloseGuard({ busy: () => pending.current });
-  const first = data.fields[0];
-  const quick = data.fields.length === 1 && first.kind === 'single' && !first.custom && !first.always;
+  const [issues, setIssues] = useState<Values>({});
+  const [active, setActive] = useState('');
+  const defaults = data.defaults || data.values;
+  const editable = data.fields.filter(field => field.fill !== 'blank');
+  const first = editable[0];
+  const quick = data.fields.length === 1 && first && !first.fill && first.kind === 'single' && !first.custom && !first.always;
   useEffect(() => {
-    const empty = data.fields.findIndex(f => f.required && !data.values[f.name]?.trim());
-    const target = form.current?.querySelectorAll('.variable-line')[Math.max(0, empty)];
+    const fields = data.fields.filter(field => field.fill !== 'blank');
+    const empty = fields.findIndex(f => f.required && !data.values[f.name]?.trim());
+    const missing = fields.findIndex(f => !data.values[f.name]?.trim());
+    const target = form.current?.querySelectorAll('.variable-line')[empty >= 0 ? empty : Math.max(0, missing)];
     target?.querySelector<HTMLElement>('input, select, textarea, button')?.focus();
   }, [data]);
+  useEffect(() => {
+    form.current?.querySelector('.variable-preview .current')?.scrollIntoView?.({ block: 'nearest' });
+  }, [active]);
+  function change(next: Values) {
+    setValues(next); setError(''); setIssues({});
+  }
   async function submit(answer: Values) {
     if (pending.current) return;
     pending.current = true; setBusy(true);
     try { await invoke('submit_variables', { values: answer }); }
-    catch (e) { setError(String(e)); pending.current = false; setBusy(false); }
+    catch (e) {
+      if (e && typeof e === 'object' && 'fields' in e) {
+        const errors = e.fields as Values;
+        setIssues(errors);
+        const index = editable.findIndex(field => Object.hasOwn(errors, field.name));
+        const row = form.current?.querySelectorAll('.variable-line')[index];
+        row?.querySelector<HTMLElement>('input, select, textarea')?.focus();
+        row?.scrollIntoView?.({ block: 'nearest' });
+      } else setError(String(e));
+      pending.current = false; setBusy(false);
+    }
   }
-  return <form ref={form} className="variable-body" autoComplete="off" onSubmit={e => { e.preventDefault(); void submit(values); }} onKeyDown={e => {
+  return <form noValidate ref={form} className="variable-body" autoComplete="off" onSubmit={e => { e.preventDefault(); void submit(values); }} onKeyDown={e => {
     if (e.nativeEvent.isComposing) return;
     if (e.repeat && e.key === 'Enter') { e.preventDefault(); return; }
     if (quick && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -81,14 +103,25 @@ export function VariableForm({ data }: { data: FormData }) {
       e.preventDefault(); form.current?.requestSubmit();
     }
   }}>
-    <div className="variable-fields">{data.fields.map(field => <div className="variable-line" key={field.name}>
+    {editable.length > 0 && <div className="variable-fields">{editable.map(field => <div className="variable-line" key={field.name} onFocus={() => setActive(field.name)}>
       <span>{field.name}{field.required && <span className="variable-required"> *</span>}</span>
       {quick ? <div className="variable-list">{field.options?.map((item, index) => <Button key={item} disabled={busy} onFocus={() => { setChoice(index); setValues({ [field.name]: item }); }} onClick={() => void submit({ [field.name]: item })}>{item}</Button>)}</div>
-        : <FieldInput field={field} value={values[field.name]} update={value => { setValues({ ...values, [field.name]: value }); setError(''); }} />}
-    </div>)}</div>
-    <div className="variable-preview">{parts(data.preview).map((item, i) => typeof item === 'string' ? item : <span className="variable-chip" key={i}>{values[item.name] || (item.required ? item.name : '')}</span>)}</div>
+        : <FieldInput field={field} value={values[field.name]} update={value => {
+          setValues({ ...values, [field.name]: value }); setError('');
+          setIssues({ ...issues, [field.name]: '' });
+        }} />}
+      {Object.hasOwn(issues, field.name) && issues[field.name] && <span className="validation-error" role="alert">{issues[field.name]}</span>}
+    </div>)}</div>}
+    <div className="variable-preview">{parts(data.preview).map((item, i) => {
+      if (typeof item === 'string') return item;
+      const text = variableOutput(item, values[item.name] || '');
+      return <span className={item.name === active ? 'variable-chip current' : 'variable-chip'} key={i}>{text}</span>;
+    })}</div>
     {error && <div className="validation-error" role="alert">{error}</div>}
-    <footer>{quick && <span className="variable-action">选择后{data.action}</span>}<Button disabled={busy} onClick={() => void closeWindow()}>取消</Button>
+    <footer>{!quick && <div className="variable-action">
+      {editable.some(f => values[f.name]) && <Button disabled={busy} variant="text" size="compact" onClick={() => change(Object.fromEntries(data.fields.map(f => [f.name, ''])))}>清空</Button>}
+      {editable.some(f => defaults[f.name] && defaults[f.name] !== values[f.name]) && <Button disabled={busy} variant="text" size="compact" onClick={() => change(defaults)}>恢复默认</Button>}
+    </div>}{quick && <span className="variable-action">选择后{data.action}</span>}<Button disabled={busy} onClick={() => void closeWindow()}>取消</Button>
       {!quick && <Button variant="primary" type="submit" busy={busy}>{data.action}</Button>}
     </footer>
   </form>;

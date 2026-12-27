@@ -2,6 +2,10 @@
 .quick-search-window { height: 100%; display: flex; flex-direction: column; background: var(--theme-surface); border: 1px solid var(--theme-line); overflow: hidden; }
 .quick-search-bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--theme-line); flex-shrink: 0; }
 .quick-search-bar > input { flex: 1; min-width: 0; }
+.quick-search-bar > select { width: 72px; flex-shrink: 0; }
+.quick-search-results .quick-resource { width: calc(100% - 10px); height: var(--list-row-height); gap: 8px; justify-content: flex-start; padding-inline: 8px; }
+.quick-resource .row-title { text-align: left; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.quick-resource .row-source { max-width: 32%; overflow: hidden; text-overflow: ellipsis; }
 .quick-search-bar .ui-icon-button { width: 28px; height: 28px; }
 .quick-search-results { flex: 1; min-height: 0; overflow: auto; }
 .quick-search-content { display: flow-root; }

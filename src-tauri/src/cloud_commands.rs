@@ -8,20 +8,25 @@ pub async fn get_cloud_commands(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_epoch: u64,
+    team_id: Option<String>,
     query: CloudCommandQuery,
 ) -> Result<CloudCommands> {
-    state.teams.cloud_commands(&app, session_epoch, query).await
+    state
+        .teams
+        .cloud_commands(&app, session_epoch, team_id.as_deref(), query)
+        .await
 }
 #[tauri::command]
 pub async fn get_cloud_command(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_epoch: u64,
+    team_id: Option<String>,
     id: String,
 ) -> Result<CloudCommand> {
     state
         .teams
-        .cloud_command(&app, session_epoch, &id, None)
+        .cloud_command(&app, session_epoch, &id, team_id.as_deref(), None)
         .await
 }
 #[tauri::command]
@@ -29,12 +34,13 @@ pub async fn save_cloud_command(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_epoch: u64,
+    team_id: Option<String>,
     id: Option<String>,
     request: CloudCommandWrite,
 ) -> Result<CloudCommand> {
     state
         .teams
-        .save_cloud_command(&app, session_epoch, id, request)
+        .save_cloud_command(&app, session_epoch, id, team_id.as_deref(), request)
         .await
 }
 #[tauri::command]
@@ -42,13 +48,21 @@ pub async fn manage_cloud_command(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_epoch: u64,
+    team_id: Option<String>,
     id: String,
     operation: String,
     request: CloudCommandRevision,
 ) -> Result<()> {
     state
         .teams
-        .manage_cloud_command(&app, session_epoch, &id, &operation, request)
+        .manage_cloud_command(
+            &app,
+            session_epoch,
+            &id,
+            &operation,
+            team_id.as_deref(),
+            request,
+        )
         .await
 }
 #[tauri::command]
@@ -56,19 +70,35 @@ pub async fn copy_cloud_command(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     session_epoch: u64,
+    team_id: Option<String>,
     id: String,
     expected_revision: u64,
 ) -> Result<()> {
-    let version = state
-        .teams
-        .status()
+    let status = state.teams.status();
+    let version = status
         .user
         .ok_or("请先登录闪云。")?
         .cloud_command_permissions
         .version;
+    let scope = if let Some(id) = team_id.as_deref() {
+        let info = status
+            .teams
+            .iter()
+            .find(|t| t.team_id == id)
+            .ok_or("请重新选择团队。")?;
+        Some((id, info.lifecycle_version, info.membership_version))
+    } else {
+        None
+    };
     let command = state
         .teams
-        .cloud_command(&app, session_epoch, &id, Some(expected_revision))
+        .cloud_command(
+            &app,
+            session_epoch,
+            &id,
+            team_id.as_deref(),
+            Some(expected_revision),
+        )
         .await?;
     let owner = app
         .get_webview_window("company-files")
@@ -77,7 +107,9 @@ pub async fn copy_cloud_command(
         .map_err(|e| e.to_string())?
         .0 as i64;
     // 最后一次会话核对与写剪贴板共用账号锁，避免切号落在两者之间。
-    state.teams.with_cloud_commands(session_epoch, version, || {
-        crate::native::copy_text_exact(owner, &command.body)
-    })
+    state
+        .teams
+        .with_cloud_commands(session_epoch, version, scope, || {
+            crate::native::copy_text_exact(owner, &command.body)
+        })
 }

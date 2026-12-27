@@ -146,3 +146,5 @@
 .search-history-confirm p { margin: 0; }
 .search-history-confirm [role=alert] { color: var(--theme-danger); font-size: var(--font-small); margin-top: 10px; }
 .search-history-confirm > footer { display: flex; justify-content: flex-end; gap: var(--space-3); padding: 12px 24px; }
+
+.phrase-preview-segment img.preview-loading { width: 192px; height: 108px; background: var(--theme-panel); }

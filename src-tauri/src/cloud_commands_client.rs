@@ -24,6 +24,7 @@ impl TeamClient {
         &self,
         epoch: u64,
         version: u64,
+        team: Option<(&str, u64, u64)>,
         work: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
         let inner = self.inner.lock().unwrap();
@@ -32,6 +33,13 @@ impl TeamClient {
         if active.authorization.user.cloud_command_permissions.version != version {
             return Err("云命令授权已变化，请刷新后重新操作。".into());
         }
+        if let Some((id, life, membership)) = team {
+            if !active.authorization.teams.iter().any(|t| {
+                t.team_id == id && t.lifecycle_version == life && t.membership_version == membership
+            }) {
+                return Err("团队授权已变化，请重新打开命令。".into());
+            }
+        }
         work()
     }
     /// 不重试写请求；失败后只复核授权。复制使用服务端 expectedRevision，绝不静默取新版。
@@ -39,7 +47,7 @@ impl TeamClient {
         self: &Arc<Self>,
         app: &tauri::AppHandle,
         epoch: u64,
-        access: (bool, bool),
+        access: (bool, bool, Option<&str>),
         method: Method,
         path: &str,
         body: Option<serde_json::Value>,
@@ -50,12 +58,45 @@ impl TeamClient {
         self.refresh_authorization(app).await?;
         let active = self.active()?;
         allowed(&active, epoch, access.0, access.1)?;
+        // 团队路径独立于公共命令，旧服务返回缺失时不能降级写入公共库。
+        let scoped;
+        let path = if let Some(team) = access.2 {
+            command_id(team)?;
+            let info = active
+                .authorization
+                .teams
+                .iter()
+                .find(|t| t.team_id == team)
+                .ok_or("已失去该团队的访问权限。")?;
+            if access.0 && !info.editable {
+                return Err("此团队的命令仅可查看。".into());
+            }
+            scoped = format!(
+                "teams/{team}/{}",
+                path.strip_prefix("cloud/").ok_or("命令路径无效。")?
+            );
+            &scoped
+        } else {
+            path
+        };
         let response = self.request(&active, method, path, body).await;
         let authorization = self.refresh_authorization(app).await;
         let result: T = response?;
         authorization?;
         let current = self.active()?;
         allowed(&current, epoch, access.0, access.1)?;
+        if let Some(team) = access.2 {
+            let version = |a: &Active| {
+                a.authorization
+                    .teams
+                    .iter()
+                    .find(|t| t.team_id == team)
+                    .map(|t| (t.membership_version, t.lifecycle_version))
+            };
+            if version(&active) != version(&current) {
+                return Err("团队成员或权限已变化，请重新读取命令。".into());
+            }
+        }
         if active.authorization.user.cloud_command_permissions
             != current.authorization.user.cloud_command_permissions
             || active.authorization.user.admin != current.authorization.user.admin
@@ -68,6 +109,7 @@ impl TeamClient {
         self: &Arc<Self>,
         app: &tauri::AppHandle,
         epoch: u64,
+        team: Option<&str>,
         query: CloudCommandQuery,
     ) -> Result<CloudCommands> {
         let mut url = Url::parse("http://localhost/cloud/commands").unwrap();
@@ -85,7 +127,7 @@ impl TeamClient {
         self.cloud_request(
             app,
             epoch,
-            (query.recycled, false),
+            (query.recycled, false, team),
             Method::GET,
             &format!("cloud/commands?{}", url.query().unwrap()),
             None,
@@ -97,6 +139,7 @@ impl TeamClient {
         app: &tauri::AppHandle,
         epoch: u64,
         id: &str,
+        team: Option<&str>,
         revision: Option<u64>,
     ) -> Result<CloudCommand> {
         command_id(id)?;
@@ -106,7 +149,7 @@ impl TeamClient {
                 .map(|r| format!("?expectedRevision={r}"))
                 .unwrap_or_default()
         );
-        self.cloud_request(app, epoch, (false, false), Method::GET, &path, None)
+        self.cloud_request(app, epoch, (false, false, team), Method::GET, &path, None)
             .await
     }
     pub async fn save_cloud_command(
@@ -114,6 +157,7 @@ impl TeamClient {
         app: &tauri::AppHandle,
         epoch: u64,
         id: Option<String>,
+        team: Option<&str>,
         request: CloudCommandWrite,
     ) -> Result<CloudCommand> {
         request.validate()?;
@@ -127,7 +171,7 @@ impl TeamClient {
         self.cloud_request(
             app,
             epoch,
-            (true, false),
+            (true, false, team),
             if id.is_some() {
                 Method::PUT
             } else {
@@ -144,6 +188,7 @@ impl TeamClient {
         epoch: u64,
         id: &str,
         operation: &str,
+        team: Option<&str>,
         request: CloudCommandRevision,
     ) -> Result<()> {
         command_id(id)?;
@@ -155,7 +200,7 @@ impl TeamClient {
         self.cloud_request(
             app,
             epoch,
-            (true, operation == "purge"),
+            (true, operation == "purge", team),
             method,
             &path,
             Some(serde_json::to_value(request).map_err(io_error)?),
@@ -210,7 +255,7 @@ mod tests {
             };
         }
         assert!(client
-            .with_cloud_commands(context.active.epoch, 1, || Ok(()))
+            .with_cloud_commands(context.active.epoch, 1, None, || Ok(()))
             .is_ok());
         {
             let mut inner = client.inner.lock().unwrap();
@@ -225,7 +270,9 @@ mod tests {
             p.version = 2;
         }
         assert!(client
-            .with_cloud_commands::<()>(context.active.epoch, 1, || panic!("撤权后不能写剪贴板"))
+            .with_cloud_commands::<()>(context.active.epoch, 1, None, || panic!(
+                "撤权后不能写剪贴板"
+            ))
             .is_err());
         {
             let mut inner = client.inner.lock().unwrap();
@@ -240,10 +287,14 @@ mod tests {
             p.version = 3;
         }
         assert!(client
-            .with_cloud_commands::<()>(context.active.epoch, 1, || panic!("重新授权不能接受旧响应"))
+            .with_cloud_commands::<()>(context.active.epoch, 1, None, || panic!(
+                "重新授权不能接受旧响应"
+            ))
             .is_err());
         assert!(client
-            .with_cloud_commands::<()>(context.active.epoch + 1, 3, || panic!("切号不能接受旧复制"))
+            .with_cloud_commands::<()>(context.active.epoch + 1, 3, None, || panic!(
+                "切号不能接受旧复制"
+            ))
             .is_err());
     }
 }

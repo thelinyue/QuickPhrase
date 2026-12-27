@@ -2,7 +2,7 @@ import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState
 import { emit, listen } from '@tauri-apps/api/event';
 import { getVersion } from '@tauri-apps/api/app';
 import { open } from '@tauri-apps/plugin-dialog';
-import { call } from './api';
+import { call, openWindow } from './api';
 import { accountTab, hasTab, initialSettingsTab, SettingsSidebar } from './SettingsSidebar';
 import { Button, CategoryColorPicker, Feedback, FormDialog, HelpPopover, Icon, IconButton, phraseTitleColor, Titlebar, type DialogSpec } from './ui';
 import { colorModes, defaultCategoryBackground } from './categoryColors';
@@ -172,6 +172,12 @@ type SettingsWindowProps = { onCacheActive?: (active: boolean) => void; library:
 export function SettingsWindow(props: SettingsWindowProps) {
   return <SettingsSaveScope><SettingsContent {...props} /></SettingsSaveScope>;
 }
+const themeOptions = [
+  ['windows', 'Windows 系统（默认）', 'var(--windows-accent, #0067c0)'], ['default', '雾蓝灰', '#49657d'],
+  ['green', '清新绿', '#3e7256'], ['blue', '竹月蓝', '#30697e'], ['black', '鸦青黑', '#45515b'],
+  ['pink', '少女粉', '#965672'], ['lavender', '长春花蓝', '#686294'], ['orange', '活力橙', '#9b5f30'],
+] as const;
+
 function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId = '', initialTeamId = '' }: SettingsWindowProps) {
   const [tab, setTab] = useState<string>(() => initialSettingsTab(initialTab)); const [saving, setSaving] = useState(false);
   const notices = useNotices(); const setMessage = notices.error;
@@ -184,10 +190,36 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     setMessage('部分设置未保存，请检查提示后重试。'); return false;
   }, true);
   useCloseGuard({ busy: () => savingRef.current || choosingDirectoryRef.current || navigating.current });
-  async function navigate(next: string, after?: () => void) {
+  const panel = useRef<HTMLDivElement>(null);
+  const scrollPositions = useRef(new Map<string, number>());
+  const [location, setLocation] = useState<{ target: string }>();
+  useLayoutEffect(() => {
+    const root = panel.current;
+    if (!root) return;
+    const key = location?.target;
+    const control = key && (root.querySelector<HTMLElement>(`[data-setting="${key}"]`)
+      || (key === 'mainBlur' && root.querySelector<HTMLElement>('[data-setting="theme"]')));
+    if (!control) {
+      root.scrollTop = scrollPositions.current.get(tab) || 0;
+      return;
+    }
+    const row = control.closest('.settings-row, .setting-block, .panel-options label') || control;
+    row.scrollIntoView?.({ block: 'center' });
+    row.classList.add('setting-found');
+    const timer = setTimeout(() => row.classList.remove('setting-found'), 1800);
+    return () => { clearTimeout(timer); row.classList.remove('setting-found'); };
+  }, [tab, location]);
+  async function navigate(next: string, after?: () => void, target = '') {
     if (navigating.current || closeBusy() || document.querySelector('dialog[open]')) return;
     navigating.current = true;
-    try { if (await prepare()) { setTab(next); after?.(); } }
+    try {
+      if (!await prepare()) return;
+      if (next === '回收站') { await openWindow('recycle-bin'); return; }
+      scrollPositions.current.set(tab, panel.current?.scrollTop || 0);
+      setLocation({ target });
+      setTab(next);
+      after?.();
+    } catch (error) { setMessage(String(error)); }
     finally { navigating.current = false; }
   }
   const navigateRef = useRef(navigate); navigateRef.current = navigate;
@@ -328,6 +360,8 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
   }
   const folder = (kind: string) => void call('open_directory', { kind }).catch(e => setMessage(String(e)));
   let content: ReactNode;
+  const selectTheme = (theme: string) => void change(theme === 'windows' ? { windowsTheme: true }
+    : { theme: theme as Settings['theme'], ...(settings.windowsTheme ? { windowsTheme: false } : {}) });
   if (tab === '常用设置') content = <div className="general-settings">
     <section className="settings-section"><h2 className="settings-section-title">应用与窗口</h2>
       <Row label="开机启动">{checkbox('startup', '开机启动')}</Row>
@@ -336,6 +370,8 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
       <Row label={<>贴边隐藏<HelpPopover name="贴边隐藏说明"><p>独立主窗口贴屏幕左右边缘时隐藏，鼠标停留后展开。</p></HelpPopover></>}>{checkbox('edgeAutoHide', '悬浮时贴边自动隐藏')}</Row>
       {settings.edgeAutoHide && <Row label="停留展开">{radio('edgeRevealDelay', 0, '不等待')}{radio('edgeRevealDelay', 500, '等0.5秒')}{radio('edgeRevealDelay', 1000, '等1秒')}</Row>}
     </section>
+  </div>;
+  else if (tab === '搜索与发送') content = <div className="general-settings">
     <section className="settings-section"><h2 className="settings-section-title">发送</h2>
       <Row label={<>发送按键<HelpPopover name="发送按键说明"><p>需与目标软件的发送按键一致。</p><p>企业微信和钉钉会一并发送输入框中的已有内容。</p></HelpPopover></>}>{radio('enter', 'enter', 'Enter 键')}{radio('enter', 'ctrl-enter', 'Ctrl+Enter 键')}</Row>
       <Row label="搜索结果双击" hint={settings.phraseDoubleClick === 'send' ? '将发送输入框内的全部内容（含草稿）。' : undefined}>{radio('phraseDoubleClick', 'insert', '插入输入框')}{radio('phraseDoubleClick', 'send', '直接发送')}</Row>
@@ -350,9 +386,18 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     <section className="settings-section"><h2 className="settings-section-title">面板与显示</h2><div className="panel-settings"><div className="panel-options">{checkbox('showSearch', '显示主窗口搜索功能')}{checkbox('showCommon', '显示主窗口常用短语')}{checkbox('dockCommon', '显示底部吸附常用短语')}{checkbox('freeResize', '支持窗口自由拉宽拉窄')}{checkbox('showNumbers', '显示话术序号')}{checkbox('rememberDock', '记住主窗口吸附状态')}{checkbox('pinned', '主窗口置顶')}</div></div></section>
     <section className="settings-section"><h2 className="settings-section-title">主题与文字</h2>
     <Row label="外观">{radio('appearance', 'light', '浅色')}{radio('appearance', 'dark', '深色')}{radio('appearance', 'system', '跟随系统')}</Row>
-    <Row label="主题风格"><select aria-label="主题风格" data-setting="theme" value={settings.windowsTheme ? 'windows' : settings.theme} disabled={busy('theme') || busy('windowsTheme')} onChange={e => { const theme = e.target.value; void change(theme === 'windows' ? { windowsTheme: true } : { theme: theme as Settings['theme'], ...(settings.windowsTheme ? { windowsTheme: false } : {}) }); }}>{([['windows', 'Windows 系统（默认）'], ['default', '雾蓝灰'], ['green', '清新绿'], ['blue', '竹月蓝'], ['black', '鸦青黑'], ['pink', '少女粉'], ['lavender', '长春花蓝'], ['orange', '活力橙']] as const).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Row>
+    <Row label="主题风格"><select aria-label="主题风格" data-setting="theme" value={settings.windowsTheme ? 'windows' : settings.theme} disabled={busy('theme') || busy('windowsTheme')} onChange={e => selectTheme(e.target.value)}>{themeOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Row>
+    <div className="theme-samples" role="group" aria-label="主题预览">
+      {themeOptions.map(([value, label, color]) => <Button key={value} variant="ghost" title={label} aria-label={'应用' + label}
+        aria-pressed={value === (settings.windowsTheme ? 'windows' : settings.theme)} disabled={busy('theme') || busy('windowsTheme')}
+        onClick={() => selectTheme(value)}><span style={{ color }}><i /><i /><i /></span></Button>)}
+    </div>
+    {location?.target === 'mainBlur' && !settings.windowsTheme && <p className="settings-hint">选择 Windows 系统主题后可调节全局磨砂。</p>}
     {settings.windowsTheme && <Row label="全局磨砂"><BlurSlider value={settings.mainBlur ?? 60} save={mainBlur => change({ mainBlur })} /></Row>}
     <Row label="话术字体大小"><select aria-label="话术字体大小" data-setting="fontSize" value={settings.fontSize} disabled={busy('fontSize')} onChange={e => void change({ fontSize: Number(e.target.value) })}>{[...new Set([10, 12, 14, 16, 18, settings.fontSize ?? 14])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}</option>)}</select></Row>
+    <div className="theme-example" style={{ fontSize: settings.fontSize }}>
+      <strong style={{ color: phraseTitleColor('', settings.titleColor) }}>售后回访</strong><span>您好，问题解决了吗？</span>
+    </div>
     <Row label={<>标题颜色<HelpPopover name="标题颜色说明"><p>单条话术自行设置的颜色优先。</p></HelpPopover></>}><span data-setting="titleColor"><CategoryColorPicker label="话术标题" fontColor value={phraseTitleColor('', settings.titleColor) || ''} defaultColor={defaultTitleColor} disabled={busy('titleColor')} onChange={color => void change({ titleColor: color || '#ff5100' })} /></span></Row>
 
     </section><section className="settings-section"><h2 className="settings-section-title">分类与列表</h2>
@@ -403,9 +448,9 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
 
   </div>;
   else if (tab === '数据管理') content = <div className="cache-settings">
-    <section className="setting-block"><div className="settings-section-heading"><h2 className="settings-heading">本地数据目录</h2><div className="setting-buttons"><Button variant="text" onClick={() => folder('data')}>打开数据文件夹</Button><Button disabled={!dataDirectory?.path || choosingDirectory || saving || pending} onClick={() => void chooseDataDirectory()}>{choosingDirectory ? '选择中…' : '更换目录'}</Button></div></div><p className="data-path" title={dataDirectory?.path}>{dataDirectory?.path || '正在读取…'}</p>{dataDirectory?.message && <p role="status">{dataDirectory.message}</p>}</section>
-    <section className="setting-block"><div className="settings-section-heading"><h2 className="settings-heading">本地缓存</h2><span className="settings-hint">{(cache / 1024 / 1024).toFixed(2)} MB</span></div><div className="setting-buttons"><Button onClick={() => void clear('thumbnails')}>清理缩略图</Button><Button onClick={() => void clear('temp')}>清理临时文件</Button><Button variant="text" onClick={() => folder('cache')}>打开缓存文件夹</Button></div></section>
-    <section className="setting-block"><h2 className="settings-heading">删除内容</h2><div className="setting-buttons"><Button danger disabled={(!!onCacheActive && !library.deletionIds) || (!(library.deletionIds ?? library.phrases).length && !phraseCategories.length)} onClick={() => deleteLocal('phrase')}>删除个人话术</Button><Button danger disabled={!library.commonPhrases.length} onClick={() => deleteLocal('common')}>删除常用短语</Button></div></section>
+    <section className="setting-block" data-setting="directory"><div className="settings-section-heading"><h2 className="settings-heading">本地数据目录</h2><div className="setting-buttons"><Button variant="text" onClick={() => folder('data')}>打开数据文件夹</Button><Button disabled={!dataDirectory?.path || choosingDirectory || saving || pending} onClick={() => void chooseDataDirectory()}>{choosingDirectory ? '选择中…' : '更换目录'}</Button></div></div><p className="data-path" title={dataDirectory?.path}>{dataDirectory?.path || '正在读取…'}</p>{dataDirectory?.message && <p role="status">{dataDirectory.message}</p>}</section>
+    <section className="setting-block" data-setting="cache"><div className="settings-section-heading"><h2 className="settings-heading">本地缓存</h2><span className="settings-hint">{(cache / 1024 / 1024).toFixed(2)} MB</span></div><div className="setting-buttons"><Button onClick={() => void clear('thumbnails')}>清理缩略图</Button><Button onClick={() => void clear('temp')}>清理临时文件</Button><Button variant="text" onClick={() => folder('cache')}>打开缓存文件夹</Button></div></section>
+    <section className="setting-block" data-setting="remove"><h2 className="settings-heading">删除内容</h2><div className="setting-buttons"><Button danger disabled={(!!onCacheActive && !library.deletionIds) || (!(library.deletionIds ?? library.phrases).length && !phraseCategories.length)} onClick={() => deleteLocal('phrase')}>删除个人话术</Button><Button danger disabled={!library.commonPhrases.length} onClick={() => deleteLocal('common')}>删除常用短语</Button></div></section>
   </div>;
   else content = <>
     <AboutBrand version={appVersion} onError={setMessage} />
@@ -413,5 +458,5 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
   </>;
   if (tab === '账号与团队') content = <TeamSettings />;
   if (tab === 'AI 连接') content = <McpSettings library={library} />;
-  return <FieldErrors.Provider value={errors}><section className="client-window settings-window"><Titlebar title="设置" minimize /><div className="settings-layout"><SettingsSidebar tab={tab} version={appVersion} onSelect={next => void navigate(next)} /><div key={`${tab}:${library.libraryId || ''}`} className="settings-content">{content}{[...new Set(Object.entries(errors).filter(([key]) => ['sequenceBindings', 'sequenceDirectSend', 'sequenceHotkeys', 'customHotkeys', 'globalPhraseHotkeys'].includes(key)).map(([, error]) => error))].map(error => <p key={error} role="alert" className="validation-error">{error}</p>)}</div></div>{dialog && <FormDialog spec={dialog} close={() => setDialog(null)} />}<Feedback message={notices.current?.message || ''} kind={notices.current?.kind} title={notices.current?.title} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} /></section></FieldErrors.Provider>;
+  return <FieldErrors.Provider value={errors}><section className="client-window settings-window"><Titlebar title="设置" minimize /><div className="settings-layout"><SettingsSidebar tab={tab} version={appVersion} onSelect={(next, target) => void navigate(next, undefined, target)} /><div ref={panel} key={`${tab}:${library.libraryId || ''}`} className="settings-content">{content}{[...new Set(Object.entries(errors).filter(([key]) => ['sequenceBindings', 'sequenceDirectSend', 'sequenceHotkeys', 'customHotkeys', 'globalPhraseHotkeys'].includes(key)).map(([, error]) => error))].map(error => <p key={error} role="alert" className="validation-error">{error}</p>)}</div></div>{dialog && <FormDialog spec={dialog} close={() => setDialog(null)} />}<Feedback message={notices.current?.message || ''} kind={notices.current?.kind} title={notices.current?.title} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} /></section></FieldErrors.Provider>;
 }

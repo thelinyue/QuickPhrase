@@ -1,4 +1,4 @@
-import { parts } from './variables';
+import { parts, variableOutput } from './variables';
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -51,15 +51,16 @@ export function usePhraseHover(phrase: Phrase | undefined, busy: boolean, source
 
 function PreviewImage({ path, name }: { path: string; name: string }) {
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   if (!path) return <span className="phrase-preview-file">{name} · 未缓存</span>;
-  return failed ? <span className="phrase-preview-file">图片无法预览：{name}</span> : <img src={convertFileSrc(path)} alt={name} onLoad={e => { const image = e.currentTarget; image.title = name + ' · ' + image.naturalWidth + ' × ' + image.naturalHeight; }} onError={() => setFailed(true)} />;
+  return failed ? <span className="phrase-preview-file">图片无法预览：{name}</span> : <img className={loaded ? undefined : 'preview-loading'} decoding="async" src={convertFileSrc(path)} alt={name} onLoad={e => { setLoaded(true); const image = e.currentTarget; image.title = name + ' · ' + image.naturalWidth + ' × ' + image.naturalHeight; }} onError={() => setFailed(true)} />;
 }
 
 /** 与编辑器使用同一份有序分段，完整呈现文字、图片与文件名，不拼接成丢失换行的摘要。 */
-export function PhrasePreviewContent({ phrase, sizes }: { phrase: Phrase; sizes?: Record<string, number> }) {
+export function PhrasePreviewContent({ phrase, sizes, values }: { values?: Record<string, string>; phrase: Phrase; sizes?: Record<string, number> }) {
   return <>{phrase.segments.map((segment, index) => <div className="phrase-preview-segment" key={index}>
     {phrase.segments.length > 1 && <small>第 {index + 1} 段</small>}
-    <div>{segment.blocks.map((block, i) => block.kind === 'text' ? <span key={i}>{parts(block.text).map((p, index) => typeof p === 'string' ? p : <span key={index} className="variable-chip">{p.name}</span>)}</span> : block.kind === 'image' ? <PreviewImage key={`${i}-${block.path}`} path={block.path} name={block.name} /> : <span className="phrase-preview-file" key={i}><Icon name="attachment" />{block.name}{!block.path ? ' · 未缓存' : sizes?.[block.path] !== undefined ? ' · ' + Math.ceil(sizes[block.path] / 1024) + ' KB' : ''}</span>)}</div>
+    <div>{segment.blocks.map((block, i) => block.kind === 'text' ? <span key={i}>{parts(block.text).map((p, index) => typeof p === 'string' ? p : values ? variableOutput(p, Object.hasOwn(values, p.name) ? values[p.name] : '') : <span key={index} className="variable-chip">{p.name}</span>)}</span> : block.kind === 'image' ? <PreviewImage key={`${i}-${block.path}`} path={block.path} name={block.name} /> : <span className="phrase-preview-file" key={i}><Icon name="attachment" />{block.name}{!block.path ? ' · 未缓存' : sizes?.[block.path] !== undefined ? ' · ' + Math.ceil(sizes[block.path] / 1024) + ' KB' : ''}</span>)}</div>
   </div>)}</>;
 }
 

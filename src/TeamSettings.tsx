@@ -18,7 +18,7 @@ export function TeamSettings() {
   const [connection, setConnection] = useState(false);
   const [syncPaused, setSyncPaused] = useState(false);
   const [server, setServer] = useState(''); const [username, setUsername] = useState('');
-  const [registration, setRegistration] = useState<{ server: string; username: string } | null>(null);
+  const [registration, setRegistration] = useState<{ server: string; username: string; mode?: string } | null>(null);
   const loginForm = useRef<HTMLFormElement>(null);
   const connectionRef = useRef({ server, account: '' });
   const defaultTeam = useDefaultTeam(status);
@@ -48,10 +48,10 @@ export function TeamSettings() {
     const target = connectionRef.current;
     const current = () => mounted.current && connectionRef.current.account === target.account && connectionRef.current.server === target.server;
     try {
-      const result = await call<{ server: string; enabled: boolean }>('team_registration', { server: target.server });
+      const result = await call<{ server: string; enabled: boolean; mode?: string }>('team_registration', { server: target.server });
       if (!current()) return;
-      if (!result.enabled) throw new Error('该闪云未开放自助注册。');
-      setOwnConnectionError(''); notices.clear(); setRegistration({ server: result.server, username });
+      if (!result.enabled && !['invite','review'].includes(result.mode || '')) throw new Error('该闪云未开放自助注册。');
+      setOwnConnectionError(''); notices.clear(); setRegistration({ server: result.server, username, mode: result.mode });
     } catch (e) { if (current()) notices.error(String(e)); }
     finally { busyRef.current = false; if (mounted.current) setBusy(false); }
   }
@@ -61,20 +61,24 @@ export function TeamSettings() {
     </>}<section className="account-section sync-sharing-settings"><h3>个人同步</h3><PrivateSyncSettings key={account} account={status} onPaused={setSyncPaused} onConnectionError={setPrivateConnectionError} /></section>{status.user && <><section className="account-section sync-sharing-settings"><h3>成员共享</h3><MemberSyncSettings key={`member:${account}`} account={status} syncPaused={syncPaused} onConnectionError={setMemberConnectionError} /></section>
       <section className="account-section shared-library-settings"><label className="default-team-setting">默认共享话术<select aria-label="默认共享话术" disabled={defaultTeam.saving} value={defaultTeam.id} onChange={e => void defaultTeam.save(e.target.value)}><option value="">未设置</option>{defaultTeam.id && !status.teams.some(t => t.teamId === defaultTeam.id) && <option value={defaultTeam.id} disabled>原默认库已不可访问</option>}{status.teams.map(t => <option key={t.teamId} value={t.teamId}>{t.name}</option>)}</select></label>{defaultTeam.error && <p role="alert">{defaultTeam.error}</p>}<div className="sync-row"><strong>共享话术</strong><div className="sync-controls"><span className="sync-summary">{status.user.admin ? '可管理' : '已加入'}：{status.teams.length}</span><div className="setting-buttons"><Button disabled={busy || !manageable} onClick={() => void run(() => openWindow('team-management'))}>管理话术</Button>{status.user.admin && <Button disabled={busy || !manageable} onClick={() => void run(() => openWindow('user-management'))}>账号管理</Button>}</div></div></div>{status.offline && <p className="account-hint">离线使用已缓存内容，重新连接后可管理。</p>}</section>
     </>}<AccountNotice message={notices.current?.message || ''} error={notices.current?.kind !== 'success'} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} />{password && status.user && !status.offline && <PasswordDialog key={account} first={status.user.mustChangePassword} close={() => setPassword(false)} changed={() => { if (accountRef.current === account) notices.success('密码已修改'); }} />}
-    {registration && !status.user && <FormDialog key={`register:${account}:${registration.server}`} close={() => { if (accountRef.current === account) setRegistration(current => current === registration ? null : current); }} spec={{ title: '注册账号', submit: '注册', className: 'account-dialog', fields: <>
+    {registration && !status.user && <FormDialog key={`register:${account}:${registration.server}`} close={() => { if (accountRef.current === account) setRegistration(current => current === registration ? null : current); }} spec={{ title: '注册账号', submit: registration.mode === 'review' ? '提交申请' : '注册', className: 'account-dialog registration-dialog', fields: <>
       <label>注册服务地址<input value={registration.server} readOnly /></label>
       <label>注册用户名<input name="username" defaultValue={registration.username} required maxLength={64} autoComplete="username" autoFocus /></label>
+      {registration.mode === 'invite' && <label>邀请码<input name="invitation" required autoComplete="off" /></label>}
       <PasswordField label="注册密码" name="password" />
       <PasswordField label="确认密码" name="confirmation" />
-      <p className="account-hint">密码至少8位，注册后使用普通账号权限。</p>
+      <p className="account-hint">{registration.mode === 'review' ? '管理员通过后即可登录。' : '密码至少8位，注册后使用普通账号权限。'}</p>
     </>, onSubmit: async form => {
       if (form.get('password') !== form.get('confirmation')) throw new Error('两次密码不一致。');
       const target = registration;
       if (accountRef.current !== account || !mounted.current) throw new Error('账号已变化，请重新注册。');
-      const result = await call<{ username: string; server: string }>('team_register', { server: target.server, username: String(form.get('username')), password: String(form.get('password')) });
+      const name = String(form.get('username'));
+      if (!name.trim() || name !== name.trim()) throw new Error('用户名首尾不能有空格。');
+      const extra = target.mode === 'invite' ? { invitation: String(form.get('invitation')).trim() } : target.mode === 'review' ? { review: true } : {};
+      const result = await call<{ username: string; server: string; pending?: boolean }>('team_register', { server: target.server, username: name, password: String(form.get('password')), ...extra });
       if (accountRef.current !== account || !mounted.current) return;
       loginForm.current?.reset(); setServer(result.server); setUsername(result.username);
-      notices.success('注册成功，请登录');
+      notices.success(result.pending ? '申请已提交，管理员通过后即可登录。' : '注册成功，请登录');
     } }} />}
     {connection && status.user && <FormDialog key={`connection:${account}`} close={() => { if (accountRef.current === account) setConnection(false); }} spec={{ title: '修改连接', submit: '连接', className: 'account-dialog', fields: <>
       <label>服务地址<input name="server" defaultValue={status.server} required autoComplete="off" autoFocus /></label>

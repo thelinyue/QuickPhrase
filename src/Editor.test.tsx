@@ -248,7 +248,7 @@ it('变量菜单保留光标，快捷项直接插入，Esc 和点击外部只关
   fireEvent.click(trigger);
   fireEvent.click(screen.getByRole('button', { name: '剪贴板' }));
   expect(input.textContent).toBe('【剪贴板】外网链接速度慢');
-  expect(input.querySelector('.variable-chip')?.getAttribute('title')).toContain('剪贴板 · 必填 · 去除首尾空格');
+  expect(input.querySelector('.variable-chip')?.getAttribute('title')).toContain('剪贴板 · 自由填写 · 去除首尾空格');
   expect(screen.queryByRole('dialog')).toBeNull();
   expect((screen.getByLabelText('预览确认') as HTMLInputElement).checked).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: '预览确认说明' }));
@@ -279,4 +279,65 @@ it('WebView2 把光标留在变量文字末尾时，下一次插入仍保存为�
   expect(input.querySelectorAll(':scope > .variable-chip')).toHaveLength(2);
   fireEvent.click(screen.getByRole('button', { name: '确定' }));
   await waitFor(() => expect(variablesOf(saved()).map(field => field.name)).toEqual(['客户', '当前时间']));
+});
+
+
+it('云文件整批核对后按选择顺序添加，任一失效时整批拒绝', async () => {
+  const previous = location.hash;
+  try {
+    location.hash = '#editor?tab=cloud:7:b,a';
+    vi.mocked(call).mockResolvedValue({ files: [{ assetId: 'a', name: 'A.pdf' }, { assetId: 'b', name: 'B.pdf' }] });
+    editor([{ kind: 'text', text: '' }], true);
+    await screen.findByRole('button', { name: '删除附件 B.pdf' });
+    expect(screen.getAllByRole('button', { name: /删除附件/ }).map(button => button.getAttribute('aria-label'))).toEqual(['删除附件 B.pdf','删除附件 A.pdf']);
+    cleanup();
+    location.hash = '#editor?tab=cloud:7:a,missing';
+    editor([{ kind: 'text', text: '' }], true);
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button', {name: /删除附件/})).toBeNull();
+    expect((screen.getByRole('button', { name: '确定' }) as HTMLButtonElement).disabled).toBe(true);
+  } finally { location.hash = previous; }
+});
+
+it('新建变量默认自由填写，高级设置按需展开，预览试填不写入正文', async () => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  const input = editor([{ kind: 'text', text: '姓名：客户' }]);
+  select(input, 3, 5);
+  fireEvent.click(screen.getByRole('button', { name: '变量' }));
+  const advanced = screen.getByText('高级设置');
+  expect(advanced.closest('details')?.open).toBe(false);
+  fireEvent.click(advanced);
+  expect(screen.getByLabelText('填写方式')).toHaveProperty('value', 'free');
+  expect(screen.getByLabelText('未填写时')).toHaveProperty('value', '');
+  fireEvent.change(screen.getByLabelText('填写方式'), { target: { value: 'required' } });
+  expect(screen.queryByLabelText('未填写时')).toBeNull();
+  fireEvent.change(screen.getByLabelText('填写方式'), { target: { value: 'free' } });
+  fireEvent.change(screen.getByLabelText('未填写时'), { target: { value: 'custom' } });
+  fireEvent.change(screen.getByLabelText('自定义提示'), { target: { value: '您的姓名' } });
+  fireEvent.click(screen.getByRole('button', { name: '插入' }));
+  await waitFor(() => expect(input.querySelector('.variable-chip')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: '效果预览' }));
+  expect(document.querySelector('.variable-preview')?.textContent).toBe('姓名：【您的姓名】');
+  fireEvent.change(screen.getByLabelText('客户'), { target: { value: '测试用户' } });
+  expect(document.querySelector('.variable-preview')?.textContent).toBe('姓名：测试用户');
+  fireEvent.click(screen.getByRole('button', { name: '关闭弹窗' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: '确定' }));
+  expect(variablesOf(saved())[0]).toMatchObject({ fill: 'free', empty: 'custom', hint: '您的姓名' });
+  expect(JSON.stringify(saved())).not.toContain('测试用户');
+});
+
+it('分段可用按钮和键盘前后移动，图片随段落保存', async () => {
+  editor([{ kind: 'text', text: '第一段' }, image]);
+  fireEvent.click(screen.getByRole('button', { name: '分段' }));
+  const second = screen.getByRole('textbox', { name: '第2段文字' });
+  second.textContent = '新段落'; fireEvent.input(second);
+  fireEvent.click(screen.getByRole('button', { name: '上移第2段' }));
+  const first = screen.getByRole('textbox', { name: '第1段文字' });
+  expect(first.textContent).toBe('新段落');
+  expect(first).toBe(second);
+  fireEvent.keyDown(first, { key: 'ArrowDown', altKey: true });
+  fireEvent.click(screen.getByRole('button', { name: '确定' }));
+  expect(saved().segments[0].blocks[1]).toEqual(image);
+  expect(saved().segments[1].blocks[0]).toEqual({ kind: 'text', text: '新段落' });
 });

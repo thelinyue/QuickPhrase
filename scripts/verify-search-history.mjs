@@ -475,9 +475,26 @@ with c:
         const sample = await page.evaluate(async query => { const start = performance.now(); const hits = await window.__TAURI_INTERNALS__.invoke('search_scoped_content', { query, scope: 'private', teamId: null }); return { ms: performance.now() - start, count: hits.length }; }, query);
         assert.equal(sample.count, count); timings.push({ records: count, query, ...sample });
       }
+      if (count === 10000) {
+        // 同时覆盖全量命中与窄查询。测量本机 IPC 往返，输入防抖及绘制另计。
+        const samples = await page.evaluate(async summaryLibraryId => {
+          const times = [];
+          for (let i = 0; i < 6; i++) {
+            for (const query of ['性能', 'XINGNENGJISHUSHOUCE', 'xn jssc', 'UPSsb2026', '手册998', 'jssc77', '性能 956', '手册' + (9800 + i)]) {
+              const start = performance.now();
+              const hits = await window.__TAURI_INTERNALS__.invoke('search_scoped_content', { query, scope: 'private', summaryLibraryId });
+              times.push({ query, count: hits.length, ms: performance.now() - start });
+            }
+          }
+          return times;
+        }, libraryId);
+        assert.ok(samples.every(sample => sample.count > 0));
+        const ordered = samples.map(sample => sample.ms).sort((a, b) => a - b);
+        timings.push({ records: count, scope: 'private-summary', p95: ordered[Math.ceil(ordered.length * .95) - 1], samples });
+      }
       const final = 'xingnengjishushouce' + (count - 1), started = Date.now();
       for (const value of ['x', 'xi', 'xing', 'xingneng', final]) { await setInput(page, value); await delay(35); }
-      await page.waitForFunction(title => { const rows = document.querySelectorAll('.search-panel .content-row'); return rows.length === 1 && rows[0].textContent.includes(title) && document.querySelector('#search-results').getAttribute('aria-busy') === 'false'; }, '性能技术手册' + (count - 1), { timeout: 30000 });
+      await page.waitForFunction(title => { const rows = document.querySelectorAll('.search-panel .content-row'); return rows.length === 1 && rows[0].textContent.includes(title) && document.querySelector('#search-results').getAttribute('aria-busy') === 'false'; }, '性能技术手册' + (count - 1), { timeout: 30000, polling: 50 });
       timings.push({ records: count, continuousInputMs: Date.now() - started, finalQuery: final, finalResults: 1 });
     }
     await fs.writeFile(path.join(evidence, 'performance.json'), JSON.stringify({ build: 'Debug custom-protocol', timings }, null, 2));
@@ -485,6 +502,13 @@ with c:
   await fs.writeFile(path.join(evidence, 'report.json'), JSON.stringify({ date: new Date().toISOString(), checks, limits: ['真实WebView2、SQLite、IPC和窗口间事件；投递仅模拟成功／失败／中断回执', '300 DIP窄视口和默认视口布局检查，不替代真实系统DPI、企业微信、吸附及安装升级验收'] }, null, 2));
   console.log(JSON.stringify({ evidence, checks: checks.length }, null, 2));
 } catch (error) {
+  if (page && !page.isClosed()) console.error(await page.evaluate(() => ({
+    results: document.querySelectorAll('#search-results .content-row').length,
+    busy: document.querySelector('#search-results')?.getAttribute('aria-busy'),
+    inputLength: document.querySelector('.search-bar input')?.value.length,
+    active: document.activeElement?.className,
+    visibility: document.visibilityState,
+  })).catch(() => null));
   if (page && !page.isClosed()) await page.screenshot({ path: path.join(evidence, 'failure.png') }).catch(() => {});
   await fs.writeFile(path.join(evidence, 'failure.json'), JSON.stringify({ checks, error: String(error), stack: error.stack }, null, 2));
   throw error;

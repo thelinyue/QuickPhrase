@@ -4,10 +4,11 @@ import { call, closeWindow, useTeams } from './api';
 import { TeamEditorLoading, useLoadingPhase } from './Loading';
 import { IconButton, Button, Icon, HelpPopover, nextPhraseBackground, PhraseBackgroundPalette, Titlebar } from './ui';
 import { ShortcutDialog } from './ShortcutDialog';
-import { useCloseGuard, useEditorEscape } from './close';
+import { useModalClose, useCloseGuard, useEditorEscape } from './close';
 import { categoryLabel, localDate, type Block, type Library, type Phrase, type TeamInfo, type TeamView } from './types';
 import { RichSegment, type SegmentHandle } from './RichSegment';
 import { VariableDialog, VariableMenu } from './VariableDialog';
+import { FieldInput } from './VariableForm';
 import { token, updateVariables, variablesOf, type Variable } from './variables';
 import { PhrasePreviewContent } from './PhrasePreview';
 import { CompanyFilePicker } from './CompanyFiles';
@@ -26,6 +27,10 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
   const editorCategories = reviewedCategories || library.categories;
   const roots = editorCategories.filter(c => c.kind === 'phrase' && !c.parentId);
   const [draft, setDraft] = useState<Phrase>(() => original ? structuredClone(original) : { id, rootId: after?.rootId || categoryId || roots[0]?.id || '', groupId: after?.groupId || groupId || null, title: '', color: '', background: '', shortcut: '', position: 0, segments: [{ blocks: [{ kind: 'text', text: '' }] }] });
+  // 让富文本节点跟随段落移动，序号只负责显示和投递顺序。
+  const segmentKeys = useRef(draft.segments.map((_, i) => i));
+  const nextKey = useRef(draft.segments.length);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [variable, setVariable] = useState<{ original?: Variable; at: Range | null; segment: number; menu: boolean }>();
   const fields = useMemo(() => variablesOf(draft), [draft]);
   const always = fields.some(f => f.always);
@@ -80,10 +85,24 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
   }, []);
   useEffect(() => {
     const tab = new URLSearchParams(location.hash.split('?')[1]).get('tab') || ''; if (id || !tab.startsWith('cloud:')) return;
-    const [, epoch, assetId] = tab.split(':'); let live = true;
+    const [, epoch, selection] = tab.split(':'); let live = true;
+    const ids = selection?.split(',') || [];
+    if (!ids.length || ids.length > 9 || ids.some(id => !id) || new Set(ids).size !== ids.length) {
+      setCloudError('请选择 1 至 9 个不同的云文件。'); return;
+    }
     void call<CompanyView>('get_company_files', { sessionEpoch: Number(epoch), recycled: false, query: '' }).then(view => {
-      const file = view.files.find(file => file.assetId === assetId); if (!file) throw new Error('云文件已回收或不存在，请重新选择。');
-      if (live) { update(p => { p.title ||= file.name; p.segments[0].blocks.push({ kind: 'file', path: '', name: file.name, companyAssetId: assetId, companySessionEpoch: Number(epoch) }); }); setCloudLoading(false); }
+      // 先复核整批，再一次性写入草稿，避免中间文件失效时生成残缺话术。
+      const files = ids.map(assetId => {
+        const file = view.files.find(item => item.assetId === assetId && !item.deletedAt);
+        if (!file) throw new Error('云文件已回收或不存在，请重新选择。');
+        return file;
+      });
+      if (!live) return;
+      update(p => {
+        p.title ||= files[0].name;
+        for (const file of files) p.segments[0].blocks.push({ kind: 'file', path: '', name: file.name, companyAssetId: file.assetId, companySessionEpoch: Number(epoch) });
+      });
+      setCloudLoading(false);
     }).catch(e => { if (live) setCloudError(String(e)); }); return () => { live = false; };
   }, [id]);
   useEffect(() => {
@@ -136,7 +155,16 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
     } catch (e) { setError(String(e)); } finally { mediaBusy.current = false; setAddingMedia(false); }
   }
   function date() { inputs.current.get(active.current)?.insert([{ kind: 'text', text: localDate() }]); }
-  function addSegment() { const index = active.current + 1; update(draft => draft.segments.splice(index, 0, { blocks: [{ kind: 'text', text: '' }] })); active.current = index; requestAnimationFrame(() => inputs.current.get(index)?.focus()); }
+  function moveSegment(index: number, offset: number) {
+    const to = index + offset;
+    if (busy || addingMedia || to < 0 || to >= draft.segments.length) return;
+    const keys = segmentKeys.current;
+    keys.splice(to, 0, ...keys.splice(index, 1));
+    update(p => p.segments.splice(to, 0, ...p.segments.splice(index, 1)));
+    active.current = to;
+    requestAnimationFrame(() => inputs.current.get(to)?.focus());
+  }
+  function addSegment() { const index = active.current + 1; segmentKeys.current.splice(index, 0, nextKey.current++); update(draft => draft.segments.splice(index, 0, { blocks: [{ kind: 'text', text: '' }] })); active.current = index; requestAnimationFrame(() => inputs.current.get(index)?.focus()); }
   async function save(e: FormEvent) { e.preventDefault(); if (busyRef.current || mediaBusy.current || cloudLoading) return; busyRef.current = true; setBusy(true);
     const companyFiles = draft.segments.flatMap((s, segment) => s.blocks.flatMap((b, block) => b.kind === 'file' && b.companyAssetId ? [{ segment, block, assetId: b.companyAssetId, sessionEpoch: b.companySessionEpoch }] : []));
     const phrase = { ...draft, title, background: id || title ? background : '' };
@@ -144,7 +172,7 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
     catch (e) { setError(String(e)); } finally { busyRef.current = false; setBusy(false); }
   }
   return <section className="client-window editor-window"><Titlebar title={id ? '编辑话术' : '新增话术'} /><form className="editor-form" onSubmit={save}>
-    {!team && original && library.libraryId === libraryId && original.contentRef?.source === 'private' && privateRevision !== original.contentRef.revision && <div className="validation-error"><p>话术已更新，草稿已保留。</p><Button variant="secondary" type="button" disabled={busy} onClick={() => { setDraft(structuredClone(original)); setPrivateRevision(original.contentRef!.revision); }}>使用新版</Button><Button variant="secondary" type="button" disabled={busy} onClick={() => setPrivateRevision(original.contentRef!.revision)}>保留草稿，再次保存</Button></div>}
+    {!team && original && library.libraryId === libraryId && original.contentRef?.source === 'private' && privateRevision !== original.contentRef.revision && <div className="validation-error"><p>话术已更新，草稿已保留。</p><Button variant="secondary" type="button" disabled={busy} onClick={() => { segmentKeys.current = original.segments.map(() => nextKey.current++); setDraft(structuredClone(original)); setPrivateRevision(original.contentRef!.revision); }}>使用新版</Button><Button variant="secondary" type="button" disabled={busy} onClick={() => setPrivateRevision(original.contentRef!.revision)}>保留草稿，再次保存</Button></div>}
     <div className="phrase-kind">话术类型：<label><input type="checkbox" checked disabled />{team ? `共享话术 · ${team.name}` : '个人话术'}</label></div><p className="field-hint">{team ? '保存后同步给本共享话术成员。' : '管理自己的常用话术，按分类快速查找。'}</p>
     <div className="editor-categories"><label>请选择一级分类<select required disabled={busy} value={draft.rootId} onChange={e => update(p => { p.rootId = e.target.value; p.groupId = null; })}><option value="">请选择一级分类</option>{roots.map(c => <option key={c.id} value={c.id}>{categoryLabel(c, editorCategories)}</option>)}</select></label><label>请选择二级分类（可不选）<select disabled={busy} value={draft.groupId || ''} onChange={e => update(p => { p.groupId = e.target.value || null; })}><option value="">不选二级分类</option>{editorCategories.filter(c => c.parentId === draft.rootId).map(c => <option key={c.id} value={c.id}>{categoryLabel(c, editorCategories)}</option>)}</select></label></div>
     <label className="title-field" htmlFor="phrase-title">话术标题（可不填）</label>
@@ -170,7 +198,7 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
         }} />预览确认</label>
         <HelpPopover name="预览确认说明">
           <p>勾选后，每次插入、发送或复制前都先核对完整内容。</p>
-          <p>未勾选时，变量填好后直接执行。缺少必填值或格式有误时会提示填写。</p>
+          <p>自由填写可以留空。自动留空直接按未填写规则输出。所有值就绪时直接执行。</p>
           <p>共享或成员话术使用剪贴板变量时，始终需要确认。</p>
         </HelpPopover>
       </div>}
@@ -203,18 +231,67 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
         {variable?.menu && <VariableMenu fields={fields} create={() => setVariable({ ...variable, menu: false })} insert={confirmVariable} />}
       </span>
     </div>
-    <div className="segment-editor">{draft.segments.map((segment, si) => <div className={`segment${draft.segments.length > 1 ? ' multiple' : ''}`} key={si}>
-      {draft.segments.length > 1 && <div className="segment-label"><span>第{si + 1}段</span><IconButton type="button" disabled={busy || addingMedia} aria-label={`删除第${si + 1}段`} onClick={() => { update(p => p.segments.splice(si, 1)); active.current = 0; }}>×</IconButton></div>}
+    <div className="segment-editor">{draft.segments.map((segment, si) => <div className={`segment${draft.segments.length > 1 ? ' multiple' : ''}`} key={segmentKeys.current[si]} onKeyDown={e => {
+      if (!e.altKey || e.nativeEvent.isComposing || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+      e.preventDefault(); moveSegment(si, e.key === 'ArrowUp' ? -1 : 1);
+    }}>
+      {draft.segments.length > 1 && <div className="segment-label"><span>第{si + 1}段</span>
+        <IconButton disabled={busy || addingMedia || !si} title="上移（Alt + ↑）" aria-label={`上移第${si + 1}段`} onClick={() => moveSegment(si, -1)}>↑</IconButton>
+        <IconButton disabled={busy || addingMedia || si === draft.segments.length - 1} title="下移（Alt + ↓）" aria-label={`下移第${si + 1}段`} onClick={() => moveSegment(si, 1)}>↓</IconButton>
+        <IconButton disabled={busy || addingMedia} aria-label={`删除第${si + 1}段`} onClick={() => { segmentKeys.current.splice(si, 1); update(p => p.segments.splice(si, 1)); active.current = 0; }}>×</IconButton>
+      </div>}
       <RichSegment onVariable={field => openVariable(field, si)} blocks={segment.blocks} label={`第${si + 1}段文字`} disabled={busy} ref={input => { if (input) inputs.current.set(si, input); else inputs.current.delete(si); }} onFocus={() => { active.current = si; }} onChange={blocks => update(p => { p.segments[si].blocks = blocks; })} onPasteImages={(files, at) => void pasteImages(files, si, at)} />
     </div>)}</div>
     {cloudLoading && !cloudError && <p role="status">正在加载云文件…</p>}
     {(error || cloudError) && <div className="validation-error" role="alert">{cloudError || error}</div>}
     {team && error && <div className="conflict-review"><Button variant="secondary" type="button" onClick={() => void call<TeamView>('get_team_view', { teamId: team.teamId }).then(setLatest).catch(e => setError(String(e)))}>查看最新版本，保留当前草稿</Button>{latest && <><div className="latest-phrase">{latest.phrases.find(p => p.contentRef?.id === draft.contentRef?.id) ? <PhrasePreviewContent phrase={latest.phrases.find(p => p.contentRef?.id === draft.contentRef?.id)!} /> : <p>当前分类：{latest.categories.map(c => c.name).join('、')}</p>}</div><Button variant="secondary" type="button" onClick={() => { const current = latest.phrases.find(p => p.contentRef?.id === draft.contentRef?.id); if (draft.contentRef && !current) { setError('原话术已删除，请另存为新话术。'); return; } setBaseVersion(latest.team.version); setBaseLifecycle(latest.team.lifecycleVersion); setReviewedCategories(latest.categories); if (!latest.categories.some(c => c.id === draft.rootId && !c.parentId)) update(p => { p.rootId = ''; p.groupId = null; }); if (current) update(p => { p.id = current.id; p.contentRef = current.contentRef; }); setLatest(null); setError('已采用最新版本号，当前草稿保留。请检查后再次保存。'); }}>已比较，保留草稿继续编辑</Button></>}</div>}
-    <footer className="editor-footer">{!team && <Button variant="text" type="button" disabled={busy || addingMedia} onClick={() => setShortcutOpen(true)}><Icon name="keyboard" />{draft.shortcut || '自定义快捷键'}</Button>}<span className="attachment-limit">图片 {count('image')}/9 · 文件 {count('file')}/9</span><Button type="button" disabled={busy || addingMedia} onClick={() => void closeWindow()}>取消</Button><Button variant="primary" type="submit" disabled={busy || addingMedia || cloudLoading || team?.editable === false}>{busy ? '保存中' : '确定'}</Button></footer>
-  </form>{variable && !variable.menu && <VariableDialog original={variable.original} selected={variable.at?.toString() || ''} fields={fields} confirm={confirmVariable} close={() => {
+    <footer className="editor-footer">
+      {!team && <Button variant="text" className="editor-shortcut" disabled={busy || addingMedia} onClick={() => setShortcutOpen(true)}
+        title={draft.shortcut || '自定义快捷键'} aria-label={draft.shortcut || '自定义快捷键'}>
+        <Icon name="keyboard" /><span>{draft.shortcut || '自定义快捷键'}</span>
+      </Button>}
+      <span className="attachment-limit">
+        {fields.length > 0 && `变量 ${fields.length} · `}{draft.segments.length > 1 && `${draft.segments.length} 段 · `}图片 {count('image')}/9 · 文件 {count('file')}/9
+      </span>
+      <Button variant="text" disabled={busy || addingMedia} onClick={() => {
+        inputs.current.get(active.current)?.capture(); setPreviewOpen(true);
+      }}>效果预览</Button>
+      <Button disabled={busy || addingMedia} onClick={() => void closeWindow()}>取消</Button>
+      <Button variant="primary" type="submit" disabled={busy || addingMedia || cloudLoading || team?.editable === false}>{busy ? '保存中' : '确定'}</Button>
+    </footer>
+  </form>{previewOpen && <EffectPreview phrase={draft} fields={fields} close={() => {
+    setPreviewOpen(false);
+    requestAnimationFrame(() => inputs.current.get(active.current)?.focus());
+  }} />}{variable && !variable.menu && <VariableDialog original={variable.original} selected={variable.at?.toString() || ''} fields={fields} confirm={confirmVariable} close={() => {
     setVariable(undefined);
     requestAnimationFrame(() => inputs.current.get(variable.segment)?.focus());
   }} />}{companyPicker && <CompanyFilePicker limit={9 - count('file')} close={() => { setCompanyPicker(false); companyPosition.current.input?.focus(); }} onConfirm={(files, epoch) => { const { input, at } = companyPosition.current; input?.insert(files.map(file => ({ kind: 'file' as const, path: '', name: file.name, companyAssetId: file.assetId, companySessionEpoch: epoch })), at); setCompanyPicker(false); }} />}{shortcutOpen && <ShortcutDialog id={draft.id} value={draft.shortcut} onConfirm={async shortcut => update(p => { p.shortcut = shortcut; })} close={() => setShortcutOpen(false)} />}</section>;
+}
+
+// 预演只使用本次输入、模板默认值和本机时间，不读取剪贴板，不调用投递接口。
+function EffectPreview({ phrase, fields, close }: { phrase: Phrase; fields: Variable[]; close: () => void }) {
+  const modal = useModalClose({ close });
+  const editable = fields.filter(f => f.fill !== 'blank');
+  const [defaults] = useState(() => {
+    const date = localDate(), time = new Date().toTimeString().slice(0, 5);
+    return Object.fromEntries(fields.map(field => {
+      const now = field.format === 'time' ? time : field.format === 'date' ? date : date + ' ' + time;
+      return [field.name, field.initial || (field.kind === 'datetime' ? now : '')];
+    }));
+  });
+  const [values, setValues] = useState<Record<string, string>>(defaults);
+  return <dialog ref={modal.ref} className="variable-dialog effect-preview" aria-label="效果预览" onCancel={modal.onCancel} onKeyDown={modal.onKeyDown}>
+    <header className="standard-titlebar">效果预览<span className="titlebar-spacer" />
+      <IconButton data-dialog-close aria-label="关闭弹窗" onClick={() => void modal.requestClose()}><Icon name="close" /></IconButton></header>
+    <div className="variable-body">
+      {!!editable.length && <div className="variable-fields">{editable.map(field => <div className="variable-line" key={field.name}>
+        <span>{field.name}{field.required && ' *'}</span>
+        <FieldInput field={field} value={Object.hasOwn(values, field.name) ? values[field.name] : ''} update={value => setValues({ ...values, [field.name]: value })} />
+      </div>)}</div>}
+      <div className="variable-preview"><PhrasePreviewContent phrase={phrase} values={values} /></div>
+      {!!editable.length && <footer><Button variant="text" onClick={() => setValues({})}>清空</Button><Button onClick={() => setValues(defaults)}>恢复默认</Button></footer>}
+    </div>
+  </dialog>;
 }
 
 /** 编辑前下载完整素材；加载完才建立草稿，后续同步不覆盖用户正在输入的内容。 */

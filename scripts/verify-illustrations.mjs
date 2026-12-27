@@ -164,7 +164,7 @@ try {
   page = context.pages().find(p => !new URL(p.url()).hash); await page.locator('.main-window').waitFor(); await hook(page); views.add(page);
   const initial = await invoke('get_library'); assert.equal(initial.dataDir, path.join(evidence, 'data'));
   for (let i = 0; ; i++) {
-    try { await patchSettings({ dock: false, dockCommon: false, dockSearch: false, pinned: false, customHotkeys: false, searchHotkey: '8', windowHotkey: '9', commonHotkey: '0' }); break; }
+    try { await patchSettings({ windowsTheme: false, dock: false, dockCommon: false, dockSearch: false, pinned: false, customHotkeys: false, searchHotkey: '8', windowHotkey: '9', commonHotkey: '0' }); break; }
     catch (error) { if (i >= 30 || !String(error).includes('服务尚未启动')) throw error; await delay(100); }
   }
   await dismiss(page);
@@ -210,6 +210,35 @@ try {
     await click(modal.getByRole('button', { name: '关闭弹窗', exact: true })); await modal.waitFor({ state: 'detached' });
     assert.ok(await trigger.evaluate(el => document.activeElement === el)); assert.equal(target.isClosed(), false);
     await screenshot(target, 'close-editor-retained');
+  });
+  await check('动态话术默认可留空，高级设置按需展开，效果预览临时试填', async () => {
+    const target = await view('editor', '.editor-window');
+    const text = target.getByRole('textbox', { name: '第1段文字' });
+    await text.fill('序列号：');
+    await text.press('End');
+    await click(target.getByRole('button', { name: '变量', exact: true }));
+    await click(target.getByRole('button', { name: '新建变量', exact: true }));
+    const dialog = target.getByRole('dialog');
+    await dialog.getByLabel('变量名称').fill('设备编号');
+    assert.equal(await dialog.locator('details').evaluate(el => el.open), false);
+    await screenshot(target, 'variable-default');
+    await click(dialog.getByText('高级设置', { exact: true }));
+    assert.equal(await dialog.getByLabel('填写方式').inputValue(), 'free');
+    assert.equal(await dialog.getByLabel('未填写时').inputValue(), '');
+    await dialog.getByLabel('未填写时').selectOption('custom');
+    await dialog.getByLabel('自定义提示', { exact: true }).fill('请查看设备底部标签');
+    await screenshot(target, 'variable-advanced');
+    await click(dialog.getByRole('button', { name: '插入', exact: true }));
+    await text.locator('.variable-chip').waitFor();
+    await click(target.getByRole('button', { name: '效果预览', exact: true }));
+    const preview = dialog.locator('.variable-preview');
+    assert.equal(await preview.textContent(), '序列号：【请查看设备底部标签】');
+    await dialog.getByLabel('设备编号').fill('X0123');
+    assert.equal(await preview.textContent(), '序列号：X0123');
+    await screenshot(target, 'variable-effect');
+    await click(dialog.getByRole('button', { name: '关闭弹窗' }));
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(await text.textContent(), '序列号：设备编号');
   });
   await check('原生关窗不能绕过编辑器提交锁，失败保留输入，确认放弃才销毁窗口', async () => {
     const target = await view('editor', '.editor-window');
@@ -270,13 +299,13 @@ try {
     await within(settings.getByRole('button', { name: '复制项目地址', exact: true }));
     await click(settings.getByRole('button', { name: '数据管理', exact: true })); await within(settings.getByRole('button', { name: '打开数据文件夹', exact: true }));
   });
-  await check('设置全部10栏目在七种主题与默认及最小尺寸可达，长路径与长账号不溢出', async () => {
-    const tabs = ['常用设置', '界面设置', '吸附设置', '账号与团队', 'AI 连接', '导入数据', '导出数据', '快捷键', '数据管理', '关于'];
+  await check('设置全部11栏目在系统及七种主题与默认及最小尺寸可达，长路径与长账号不溢出', async () => {
+    const tabs = ['常用设置', '界面设置', '吸附设置', '搜索与发送', '快捷键', '账号与团队', 'AI 连接', '导入数据', '导出数据', '数据管理', '关于'];
     await settings.evaluate(() => window.__illustrationQA.settingsFixture = true);
     for (const size of [{ width: 594, height: 620 }, { width: 480, height: 480 }]) {
       await settings.setViewportSize(size);
-      for (const theme of ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange']) {
-        await patchSettings({ theme });
+      for (const theme of ['windows', 'default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange']) {
+        await patchSettings(theme === 'windows' ? { windowsTheme: true } : { windowsTheme: false, theme });
         await settings.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
         for (const tab of tabs) {
           await click(settings.getByRole('button', { name: tab, exact: true }));
@@ -929,7 +958,7 @@ try {
   });
   }
   const settingsOnly = process.argv.includes('--settings-only');
-  const report = { date: new Date().toISOString(), scope: settingsOnly ? 'settings-and-shared-controls' : 'illustrations-and-theme', checks: results.length, results, limits: ['真实WebView2与SQLite使用隔离数据，窗口保持隐藏；较小尺寸通过CDP视口验证', settingsOnly ? '设置全部11栏目检查七主题及两种视口，账号和长路径使用显示夹具；原生快捷键另由隔离桌面专项记录，不代替实体键盘、真实应用、系统DPI、多显示器或安装验收' : '七种主题逐一检查六处界面并保存截图；预览与候选种入显示快照，未重验实体快捷键、真实发送、系统DPI、多显示器和安装流程'] };
+  const report = { date: new Date().toISOString(), scope: settingsOnly ? 'settings-and-shared-controls' : 'illustrations-and-theme', checks: results.length, results, limits: ['真实WebView2与SQLite使用隔离数据，窗口保持隐藏；较小尺寸通过CDP视口验证', settingsOnly ? '设置全部11栏目检查系统与七主题及两种视口，账号和长路径使用显示夹具；原生快捷键另由隔离桌面专项记录，不代替实体键盘、真实应用、系统DPI、多显示器或安装验收' : '七种主题逐一检查六处界面并保存截图；预览与候选种入显示快照，未重验实体快捷键、真实发送、系统DPI、多显示器和安装流程'] };
   await fs.writeFile(path.join(evidence, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify({ evidence, checks: results.length }, null, 2));
 } catch (error) {
   for (const target of views) if (!target.isClosed()) await target.screenshot({ path: path.join(evidence, 'failure-' + (target.url().split('#')[1]?.split('?')[0] || 'main') + '.png') }).catch(() => {});

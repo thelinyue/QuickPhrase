@@ -26,6 +26,7 @@ pub(crate) struct IndexedPhrase {
     pub revision: u64,
     original: OnceLock<String>,
     spelling: OnceLock<(String, String)>,
+    title_spelling: OnceLock<MappedSpelling>,
 }
 
 impl IndexedPhrase {
@@ -35,6 +36,7 @@ impl IndexedPhrase {
             revision,
             original: OnceLock::new(),
             spelling: OnceLock::new(),
+            title_spelling: OnceLock::new(),
         }
     }
 
@@ -45,6 +47,10 @@ impl IndexedPhrase {
 
     fn spelling(&self) -> &(String, String) {
         self.spelling.get_or_init(|| spell(self.original()))
+    }
+
+    pub fn presentation(&self, query: &SearchQuery) -> (u8, Option<String>, Option<String>) {
+        query.present(&self.phrase, &self.title_spelling)
     }
 
     pub fn matches(&self, query: &SearchQuery) -> bool {
@@ -202,6 +208,57 @@ impl Store {
     }
 }
 
+// 标题匹配和高亮共用一次转写。仅在需要拼音定位时构造，随话术修订一起失效。
+// 正文只在本次查询内使用映射，避免为长文常驻两份逐字偏移。
+struct MappedSpelling {
+    forms: [String; 2],
+    offsets: Vec<[usize; 2]>,
+}
+
+impl MappedSpelling {
+    fn new(text: &str) -> Self {
+        let mut full = String::with_capacity(text.len());
+        let mut initials = String::with_capacity(text.len());
+        let mut offsets = Vec::with_capacity(text.chars().count());
+        for ch in text.chars() {
+            offsets.push([full.len(), initials.len()]);
+            if let Some(py) = ch.to_pinyin() {
+                let syllable = py.plain();
+                full.push_str(syllable);
+                initials.push_str(&syllable[..1]);
+            } else {
+                full.extend(ch.to_lowercase());
+                initials.extend(ch.to_lowercase());
+            }
+        }
+        Self {
+            forms: [full, initials],
+            offsets,
+        }
+    }
+
+    fn span(&self, text: &str, terms: &[String]) -> Option<(usize, String)> {
+        // 先按转写后的字节范围定位，再按原文字符截取，保留大小写及多字节字符。
+        for (index, mapped) in self.forms.iter().enumerate() {
+            if let Some((hit, len)) = terms
+                .iter()
+                .filter_map(|term| mapped.find(term).map(|start| (start, term.len())))
+                .min()
+            {
+                let start = self
+                    .offsets
+                    .partition_point(|offset| offset[index] <= hit)
+                    .saturating_sub(1);
+                let end = self
+                    .offsets
+                    .partition_point(|offset| offset[index] < hit + len);
+                return Some((start, text.chars().skip(start).take(end - start).collect()));
+            }
+        }
+        None
+    }
+}
+
 pub struct SearchQuery {
     terms: Vec<String>,
     literal: Vec<bool>,
@@ -244,6 +301,14 @@ impl SearchQuery {
         &self,
         phrase: &crate::model::Phrase,
     ) -> (u8, Option<String>, Option<String>) {
+        self.present(phrase, &OnceLock::new())
+    }
+
+    fn present(
+        &self,
+        phrase: &Phrase,
+        spelling: &OnceLock<MappedSpelling>,
+    ) -> (u8, Option<String>, Option<String>) {
         let title = phrase.title.to_lowercase();
         let query = self.terms.join(" ");
         if title == query {
@@ -258,8 +323,19 @@ impl SearchQuery {
         if self.terms.iter().all(|term| title.contains(term)) {
             return (3, None, None);
         }
-        if self.matches(&title) {
-            let matched = self.pinyin_span(&phrase.title).map(|(_, word)| word);
+        if self.terms.iter().zip(&self.literal).all(|(term, literal)| {
+            title.contains(term)
+                || (!literal
+                    && spelling
+                        .get_or_init(|| MappedSpelling::new(&phrase.title))
+                        .forms
+                        .iter()
+                        .any(|form| form.contains(term)))
+        }) {
+            let matched = spelling
+                .get()
+                .and_then(|mapping| mapping.span(&phrase.title, &self.terms))
+                .map(|(_, word)| word);
             return (4, None, matched);
         }
         let text = phrase
@@ -271,7 +347,7 @@ impl SearchQuery {
         let position = self.terms.iter().filter_map(|term| lower.find(term)).min();
         let (rank, start, matched) = if let Some(index) = position {
             (5, lower[..index].chars().count(), None)
-        } else if let Some((index, word)) = self.pinyin_span(&text) {
+        } else if let Some((index, word)) = MappedSpelling::new(&text).span(&text, &self.terms) {
             (4, index, Some(word))
         } else {
             return (6, None, None);
@@ -281,36 +357,6 @@ impl SearchQuery {
         }
         let snippet = text.chars().skip(start - 4).take(80).collect::<String>();
         (rank, Some(format!("…{snippet}")), matched)
-    }
-
-    // 拼音及首字母的字节下标不能直接用于截取中文原文。
-    fn pinyin_span(&self, text: &str) -> Option<(usize, String)> {
-        for initials in [false, true] {
-            let mut mapped = String::new();
-            let mut offsets = Vec::new();
-            for ch in text.chars() {
-                offsets.push(mapped.len());
-                if let Some(py) = ch.to_pinyin() {
-                    let syllable = py.plain();
-                    mapped.push_str(if initials { &syllable[..1] } else { syllable });
-                } else {
-                    mapped.extend(ch.to_lowercase());
-                }
-            }
-            if let Some((hit, len)) = self
-                .terms
-                .iter()
-                .filter_map(|term| mapped.find(term).map(|start| (start, term.len())))
-                .min()
-            {
-                let start = offsets
-                    .partition_point(|offset| *offset <= hit)
-                    .saturating_sub(1);
-                let end = offsets.partition_point(|offset| *offset < hit + len);
-                return Some((start, text.chars().skip(start).take(end - start).collect()));
-            }
-        }
-        None
     }
 
     pub fn matches(&self, text: &str) -> bool {
@@ -391,6 +437,17 @@ mod tests {
             ("手册", 5),
         ] {
             assert_eq!(SearchQuery::new(term, false).presentation(&phrase).0, rank);
+        }
+        let indexed = IndexedPhrase::new(phrase.clone(), 1);
+        for (term, word) in [
+            ("bxsm", "保修说明"),
+            ("xiushuo", "修说"),
+            ("bx 说明", "保修"),
+        ] {
+            let query = SearchQuery::new(term, false);
+            let (rank, _, highlighted) = indexed.presentation(&query);
+            assert_eq!(rank, 4);
+            assert_eq!(highlighted.as_deref(), Some(word));
         }
         phrase.title.clear();
         for query in ["jssc", "jishushouce"] {

@@ -20,7 +20,9 @@ const initial = randomUUID(), password = randomUUID(), workerPassword = randomUU
 const base = `http://127.0.0.1:${await port()}`;
 const server = spawn(executable, [], { windowsHide: true, stdio: 'ignore', env: { ...process.env, QUICKPHRASE_DATA_DIR: path.join(evidence, 'server'), QUICKPHRASE_LISTEN: new URL(base).host, QUICKPHRASE_ADMIN_USERNAME: 'qa-admin', QUICKPHRASE_ADMIN_PASSWORD: initial } });
 let offline = false, holdDetail = false, releaseDetail, held = false, holdUpload = false, uploadHeld = false, releaseUpload, token, worker, app, browser, page, cloud, epoch;
+let legacyWorkspace = false;
 const proxy = http.createServer((req, res) => {
+  if (legacyWorkspace && req.url === '/api/workspace') { res.writeHead(404); res.end(); return; }
   if (offline) { res.writeHead(503); res.end(); return; }
   if (holdUpload && req.method === 'PUT' && /\/api\/company\/files\/[^/]+\/content/.test(req.url)) {
     holdUpload = false; const chunks = []; req.on('data', chunk => chunks.push(chunk));
@@ -39,8 +41,8 @@ const proxy = http.createServer((req, res) => {
 });
 await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
 const clientBase = `http://127.0.0.1:${proxy.address().port}`;
-async function api(method, route, data) {
-  const response = await fetch(`${base}/api/${route}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
+async function api(method, route, data, headers = {}) {
+  const response = await fetch(`${base}/api/${route}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...headers }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
   assert.ok(response.ok, `接口拒绝请求：${response.status}`); return response.json();
 }
 const invoke = (command, args = {}, view = page) => view.evaluate(({ command, args }) => window.__TAURI_INTERNALS__.invoke(command, args), { command, args });
@@ -87,7 +89,8 @@ try {
       };
     });
     await cloud.reload(); await cloud.getByText('闪云中心', { exact: true }).waitFor();
-    await until(() => cloud.evaluate(() => window.__cloudLoadingQA.pending.get_company_files?.length && window.__cloudLoadingQA.pending.get_cloud_commands?.length));
+    await until(() => cloud.evaluate(() => window.__cloudLoadingQA.pending.get_company_files?.length));
+    assert.equal(await cloud.evaluate(() => window.__cloudLoadingQA.pending.get_cloud_commands?.length || 0), 0);
     const files = cloud.locator('#cloud-files-panel .skeleton-files');
     const commands = cloud.locator('#cloud-commands-panel .skeleton-records');
     const animation = locator => locator.evaluate(el => getComputedStyle(el).animationName);
@@ -202,7 +205,7 @@ try {
     try {
       for (const theme of ['default','green','blue','black','pink','lavender','orange']) {
         await cloud.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-        for (const selector of ['.command-code button', '.command-list-row.selected', '.command-code pre', '.cloud-module-more summary']) {
+        for (const selector of ['.command-code button:last-child', '.command-list-row.selected', '.command-code pre', '#cloud-commands-panel .cloud-module-more summary']) {
           const normal = await read(selector), { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
           await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['focus', 'focus-visible'] });
           const focused = await read(selector);
@@ -210,7 +213,7 @@ try {
           assert.ok(focused.filter !== normal.filter || focused.background !== normal.background, theme + '焦点不可辨识：' + selector);
           await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] });
         }
-        assert.equal((await read('.command-code button')).height, 32);
+        assert.equal((await read('.command-code button:last-child')).height, 32);
         assert.ok((await cloud.locator('.cloud-center-navigation [role="tab"]').evaluateAll(tabs => tabs.map(tab => tab.getBoundingClientRect().height))).every(height => height === 28));
       }
       assert.deepEqual(await cloud.locator('button').evaluateAll(buttons => buttons.filter(b => !b.classList.contains('ui-button')).map(b => b.textContent)), []);
@@ -321,7 +324,147 @@ try {
     await until(() => held); await invoke('team_logout'); releaseDetail(); assert.ok(await pending);
     await until(async () => await cloud.locator('.command-code code').count() === 0); assert.equal(await cloud.getByRole('tab',{ name: '云命令',exact: true }).count(),0);
   });
-  await fs.writeFile(path.join(evidence,'report.json'),JSON.stringify({ checks,limitations: ['未改写系统剪贴板：成功复制仅由前端及Rust测试和源码检查覆盖，真实剪贴板仍待人工验证', '七套主题为真实WebView2 CSS外观检查；未代替Windows 10、多屏DPI、安装升级或生产部署验收'] },null,2));
+  await check('知识库按角色显示已发布内容，支持中文搜索、窄屏阅读、附件另存和撤权', async () => {
+    const teamId = await api('POST', 'teams', { name: '售后协作' });
+    const pathBase = `teams/${teamId}`;
+    const headers = { 'X-Team-Lifecycle': '1', 'X-Shanyun-Workspace': '1' };
+    const assign = async members => {
+      const current = await api('GET', pathBase + '/members', undefined, headers);
+      await api('PUT', pathBase + '/members', { expectedLifecycleVersion: current.lifecycleVersion, expectedMembershipVersion: current.membershipVersion, members }, headers);
+    };
+    await assign([{ teamId, userId: worker, role: 'member' }]);
+    const snapshot = await api('GET', pathBase + '/snapshot', undefined, headers);
+    const rootId = randomUUID(), phraseId = randomUUID();
+    await api('PUT', pathBase + '/snapshot', {
+      expectedVersion: snapshot.version, expectedLifecycleVersion: snapshot.lifecycleVersion,
+      categories: [{ id: rootId, name: '售后', parentId: null, position: 0 }],
+      phrases: [{ id: phraseId, rootId, groupId: null, revision: 0, position: 0, title: '凭证回复', color: '#6f378e', background: '',
+        segments: [{ blocks: [{ kind: 'text', text: '请发一下购买凭证。' }] }] }],
+      newAssets: [],
+    }, headers);
+    const teamCommand = await api('POST',pathBase+'/commands',{name:'售后诊断',category:'售后',description:'供本团队使用',body:'example --version',expectedRevision:null},headers);
+    const { id } = await api('POST', pathBase + '/knowledge', { title: '售后流程', body: '请核对 **购买凭证**', folder: '售后/保修', note: '仅供内部阅读', phraseIds: [phraseId], commandIds: [teamCommand.id] }, headers);
+    const file = await fetch(`${base}/api/${pathBase}/files?name=internal.txt&revision=1&article=${id}`, {method:'POST',headers:{...headers,Authorization:`Bearer ${token}`},body:'guide'});
+    assert.ok(file.ok);
+    const asset = await file.json();
+    await api('POST', pathBase+'/knowledge/'+id+'/publish', { expectedRevision: 2 }, headers);
+    const publicDoc = await api('POST', 'teams/public/knowledge', { title: '服务手册', body: '全员公开指引' }, headers);
+    await api('POST', 'teams/public/knowledge/'+publicDoc.id+'/publish', {expectedRevision:1}, headers);
+
+    await login('qa-worker', workerPassword+'-changed');
+    await resize(1000,650);
+    const catalog = await invoke('search_cloud_catalog',{sessionEpoch:epoch,kind:'all',query:'售后'},cloud);
+    assert.ok(catalog.some(hit=>hit.kind==='knowledge'&&hit.id===id&&hit.teamId===teamId));
+    assert.ok(catalog.some(hit=>hit.kind==='command'&&hit.id===teamCommand.id&&hit.teamId===teamId));
+    await cloud.getByRole('tab',{name:'云命令'}).click();
+    await cloud.getByLabel('命令来源').selectOption(teamId);
+    await cloud.locator('.command-code code').filter({hasText:'example --version'}).waitFor();
+    assert.equal(await cloud.getByRole('button',{name:'编辑',exact:true}).count(),0);
+    await assert.rejects(invoke('get_cloud_command',{sessionEpoch:epoch,id:teamCommand.id},cloud));
+    await cloud.screenshot({path:path.join(evidence,'team-command.png')});
+    await check('快捷搜索合并知识和命令，结果按标识定位到已打开的闪云窗口', async () => {
+      const quick = await until(() => browser.contexts()[0].pages().find(p => p.url().includes('#search-preload')));
+      const { libraryId } = await invoke('get_library');
+      // 只模拟搜索会话和窗口显隐，避免抢前台或接触真实聊天目标。搜索和跳转走实际 IPC。
+      await quick.evaluate(() => {
+        const original = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = new URL(typeof input === 'string' ? input : input.url);
+          const command = decodeURIComponent(url.pathname.slice(1));
+          if (url.hostname === 'ipc.localhost' && ['resize_quick_search','close_quick_search','plugin:window|show','plugin:window|set_focus'].includes(command)) {
+            return new Response('null', { headers: { 'Tauri-Response': 'ok', 'Content-Type': 'application/json' } });
+          }
+          return original(input, init);
+        };
+      });
+      const session = payload => invoke('plugin:event|emit_to', {target:{kind:'WebviewWindow',label:'quick-search'}, event:'quick-search-session', payload});
+      await session({sessionId:randomUUID(), libraryId,epoch,punctuation:false});
+      await quick.getByLabel('搜索范围').selectOption('all');
+      await quick.getByLabel('搜索全部').fill('售后');
+      const commands = quick.getByRole('option',{name:/售后诊断/});
+      const articles = quick.getByRole('option',{name:/售后流程/});
+      await articles.waitFor(); await commands.waitFor();
+      assert.ok(await quick.locator('.quick-search-bar').evaluate(el=>el.scrollWidth<=el.clientWidth));
+      await commands.evaluate(el=>el.click());
+      await cloud.getByRole('button',{name:'全部命令',exact:true}).waitFor();
+      await cloud.locator('.command-code code').filter({hasText:'example --version'}).waitFor();
+      await until(()=>articles.isEnabled());
+      await articles.evaluate(el=>el.click());
+      await cloud.locator('.knowledge-body strong').getByText('购买凭证').waitFor();
+      await session(null);
+    });
+    await cloud.getByRole('tab', {name:'知识库'}).click();
+    await cloud.getByLabel('搜索知识').fill('购买凭证');
+    await cloud.locator('.knowledge-body strong').getByText('购买凭证').waitFor();
+    await cloud.getByRole('button', { name: '复制话术' }).waitFor();
+    await cloud.locator('.knowledge-detail section').getByText('请发一下购买凭证。', { exact: true }).waitFor();
+    const related = (await invoke('get_team_view', { teamId }, cloud)).phrases[0];
+    assert.equal(related.color, '#6f378e');
+    await check('知识关联插入使用当前共享修订和插入模式，模拟投递回执', async () => {
+      await cloud.evaluate(() => {
+        const original = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = new URL(typeof input === 'string' ? input : input.url);
+          if (url.hostname === 'ipc.localhost' && decodeURIComponent(url.pathname.slice(1)) === 'deliver_content') {
+            window.__knowledgeInsert = JSON.parse(init.body);
+            return new Response(JSON.stringify({ status: 'submitted', mode: 'insert' }), {
+              headers: { 'Tauri-Response': 'ok', 'Content-Type': 'application/json' },
+            });
+          }
+          return original(input, init);
+        };
+      });
+      await cloud.getByRole('button', { name: '插入输入框', exact: true }).click();
+      await cloud.getByText('已提交插入', { exact: true }).waitFor();
+      assert.deepEqual(await cloud.evaluate(() => window.__knowledgeInsert), { id: related.id, kind: 'phrase', mode: 'insert' });
+    });
+    await cloud.screenshot({path:path.join(evidence,'knowledge.png')});
+    await cloud.locator('.knowledge-detail').getByRole('button', {name:'售后诊断',exact:true}).click();
+    await cloud.locator('.command-code code').filter({hasText:'example --version'}).waitFor();
+    await cloud.getByRole('tab',{name:'知识库'}).click();
+    const target=path.join(evidence,'saved.txt');
+    await invoke('knowledge_file',{ sessionEpoch:epoch, teamId,id:asset.id,size:5,path:target },cloud);
+    assert.equal(await fs.readFile(target,'utf8'),'guide');
+    await assert.rejects(invoke('knowledge_file',{sessionEpoch:epoch,teamId,id:asset.id,size:5,path:target},cloud),/文件已存在/);
+    await resize(760,480);
+    await cloud.locator('#knowledge-list button').first().click();
+    await cloud.getByText('仅供内部阅读',{exact:true}).waitFor();
+    for (const theme of ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange', 'windows']) {
+      for (const appearance of ['light', 'dark']) {
+        const fits = await cloud.evaluate(({ theme, appearance }) => {
+          Object.assign(document.documentElement.dataset, { theme, appearance });
+          const detail = document.querySelector('.knowledge-detail');
+          const toolbar = document.querySelector('#knowledge-panel .company-toolbar');
+          return detail.scrollWidth <= detail.clientWidth && toolbar.scrollWidth <= toolbar.clientWidth;
+        }, { theme, appearance });
+        assert.ok(fits, theme + ' ' + appearance + ' 知识正文或工具栏越界');
+      }
+    }
+    await cloud.evaluate(() => Object.assign(document.documentElement.dataset, { theme: 'default', appearance: 'light' }));
+    await cloud.screenshot({path:path.join(evidence,'knowledge-minimum.png')});
+    await cloud.getByRole('button',{name:'返回列表'}).click();
+    await assign([]);
+    await cloud.locator('#knowledge-list button').filter({hasText:'服务手册'}).click();
+    await cloud.locator('.knowledge-body').filter({hasText:'全员公开指引'}).waitFor();
+    assert.equal(await cloud.getByLabel('知识库团队').inputValue(),'public');
+    assert.equal(await cloud.getByLabel('知识库团队').locator('option').count(),1);
+    assert.equal(await cloud.getByText('购买凭证',{exact:true}).count(),0);
+    assert.equal(await cloud.locator('.command-code code').filter({hasText:'example --version'}).count(),0);
+    assert.deepEqual(await invoke('search_cloud_catalog',{sessionEpoch:epoch,kind:'all',query:'售后'},cloud),[]);
+    await assert.rejects(invoke('get_cloud_command',{sessionEpoch:epoch,teamId,id:teamCommand.id},cloud));
+    await assert.rejects(invoke('get_team_knowledge',{sessionEpoch:epoch,teamId,article:id},cloud));
+  });
+  await check('模拟旧闪云缺少工作区接口时隐藏网页入口，原云文件仍可用', async () => {
+    await invoke('team_logout');
+    legacyWorkspace = true;
+    await login('qa-admin', password);
+    assert.equal(await invoke('cloud_workspace', { sessionEpoch: epoch }, cloud), null);
+    await cloud.getByRole('button', { name: '权限管理', exact: true }).waitFor();
+    await cloud.getByRole('button', { name: '上传新文件', exact: true }).waitFor();
+    assert.equal(await cloud.getByRole('tab', { name: '知识库' }).count(), 0);
+    assert.equal(await cloud.getByRole('button', { name: '管理后台' }).count(), 0);
+  });
+  await fs.writeFile(path.join(evidence,'report.json'),JSON.stringify({ checks,limitations: ['快捷搜索通过合成会话接入预加载 WebView，窗口显隐和尺寸请求由测试拦截。', '未改写系统剪贴板：成功复制仅由前端及Rust测试和源码检查覆盖，真实剪贴板仍待人工验证', '七套主题为真实WebView2 CSS外观检查；未代替Windows 10、多屏DPI、安装升级或生产部署验收'] },null,2));
   console.log('报告：' + evidence);
 } finally {
   offline = false; releaseDetail?.(); releaseUpload?.(); if (page) { await invoke('team_logout').catch(() => {}); await invoke('window_action',{ action: 'exit' }).catch(() => {}); }

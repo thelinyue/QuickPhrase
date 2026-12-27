@@ -25,6 +25,8 @@ const LIMIT: u64 = 128 * 1024 * 1024;
 mod cloud_commands;
 #[path = "company_client.rs"]
 mod company;
+#[path = "knowledge_client.rs"]
+pub mod knowledge;
 #[path = "mcp_team.rs"]
 mod mcp;
 pub use mcp::McpWrite;
@@ -186,11 +188,42 @@ pub fn normalize_server(value: &str) -> Result<String> {
 fn io_error(_: impl std::fmt::Display) -> String {
     "共享话术缓存读写失败，请检查数据目录权限和可用空间。".into()
 }
+fn write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(&mut temp, value)?;
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
 fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    fs::create_dir_all(path.parent().ok_or("缓存目录无效。")?).map_err(io_error)?;
-    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(io_error)?;
-    serde_json::to_writer(&mut temp, value).map_err(io_error)?;
-    temp.persist(path).map_err(io_error)?;
+    write_json(path, value).map_err(io_error)
+}
+
+// Windows 短暂占用旧连接文件会阻止原子替换。只重试本地写入，避免重复注册或创建新会话。
+async fn save_connection(path: &Path, connection: &Connection) -> Result<()> {
+    use windows::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+    };
+    let mut delays = [30, 80, 160, 320].into_iter();
+    while let Err(error) = write_json(path, connection) {
+        let code = error.raw_os_error().unwrap_or_default();
+        if [
+            ERROR_ACCESS_DENIED,
+            ERROR_LOCK_VIOLATION,
+            ERROR_SHARING_VIOLATION,
+        ]
+        .iter()
+        .any(|e| e.0 == code as u32)
+        {
+            if let Some(delay) = delays.next() {
+                log::warn!("本地连接文件暂时无法替换，稍后重试（系统错误 {code}）。");
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                continue;
+            }
+        }
+        return Err(format!("无法保存闪云连接（系统错误 {code}），请检查数据目录权限、可用空间和文件占用后重新登录。"));
+    }
     Ok(())
 }
 fn load_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
@@ -660,6 +693,27 @@ impl TeamClient {
         let status = self.status();
         let _ = app.emit("teams-changed", status);
     }
+    /// 只报告同步阶段和结果，不发送错误原文、内容或本机路径。旧服务端可以忽略此接口。
+    fn report_sync(&self, active: &Active, state: &'static str) {
+        let request = self
+            .client
+            .post(format!("{}/api/me/sync-result", active.connection.server))
+            .header("x-shanyu-version", env!("CARGO_PKG_VERSION"))
+            .bearer_auth(&active.token)
+            .timeout(Duration::from_secs(4))
+            .json(state);
+        let cancel = active.cancel.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::select! { _=cancel.cancelled()=>{}, _=request.send()=>{} }
+        });
+    }
+    pub fn report_private_sync(&self, ctx: &AccountContext, state: &'static str) {
+        if let Ok(active) = self.active() {
+            if active.epoch == ctx.epoch && active.authorization.user.id == ctx.user_id {
+                self.report_sync(&active, state);
+            }
+        }
+    }
     async fn response(
         &self,
         active: &Active,
@@ -671,6 +725,7 @@ impl TeamClient {
             .client
             .request(method, format!("{}/api/{path}", active.connection.server))
             .bearer_auth(&active.token)
+            .header("x-shanyu-version", env!("CARGO_PKG_VERSION"))
             .timeout(Duration::from_secs(30));
         if let Some(team) = path
             .strip_prefix("teams/")
@@ -721,7 +776,7 @@ impl TeamClient {
     pub async fn registration_request(
         &self,
         server: &str,
-        credentials: Option<wire::Login>,
+        credentials: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
         let server = normalize_server(server)?;
         let registering = credentials.is_some();
@@ -798,7 +853,11 @@ impl TeamClient {
             partition: local::id(),
         };
         team_credentials::write(&connection.partition, &session.token)?;
-        save_json(&self.dir.join("connection.json"), &connection)?;
+        if let Err(error) = save_connection(&self.dir.join("connection.json"), &connection).await {
+            // 连接未生效，新分区不会再被引用，及时撤销本次写入的本机凭据。
+            team_credentials::delete(&connection.partition)?;
+            return Err(error);
+        }
         {
             let mut inner = self.inner.lock().unwrap();
             crate::native::delivery_click::invalidate();
@@ -1132,6 +1191,7 @@ impl TeamClient {
                 match result {
                     Ok(snapshot) if snapshot.team_id == ctx.team => {
                         if this.accept_snapshot(&ctx, snapshot).is_err() {
+                            this.report_sync(&ctx.active, "save");
                             let mut inner = this.inner.lock().unwrap();
                             if Self::valid(&inner, &ctx) {
                                 inner.slots.get_mut(&ctx.team).unwrap().refreshing = false;
@@ -1139,12 +1199,18 @@ impl TeamClient {
                             return;
                         }
                         if !this.finish_refresh(&ctx) {
+                            if this.status().team_sync_times.contains_key(&ctx.team)
+                                && this.session_epoch() == ctx.active.epoch
+                            {
+                                this.report_sync(&ctx.active, "team");
+                            }
                             crate::material_cache::wake(&app);
                             this.emit(&app);
                             return;
                         }
                     }
                     _ => {
+                        this.report_sync(&ctx.active, "pull");
                         let mut inner = this.inner.lock().unwrap();
                         if Self::valid(&inner, &ctx) {
                             inner.slots.get_mut(&ctx.team).unwrap().refreshing = false;
@@ -1294,6 +1360,11 @@ impl TeamClient {
                                         let event: String = buffer.drain(..end + 2).collect();
                                         if event.lines().any(|l| l == "event: authorization") {
                                             let _ = this.refresh_authorization(&app).await;
+                                        } else if event
+                                            .lines()
+                                            .any(|l| l == "event: knowledge-changed")
+                                        {
+                                            let _ = app.emit("knowledge-changed", active.epoch);
                                         } else if event
                                             .lines()
                                             .any(|l| l == "event: member-phrases")
@@ -2758,6 +2829,33 @@ impl TeamClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn connection_replacement_recovers_after_short_windows_file_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connection.json");
+        let mut connection = Connection {
+            server: "http://localhost".into(),
+            username: "first".into(),
+            partition: local::id(),
+        };
+        save_json(&path, &connection).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        connection.username = "second".into();
+        assert!(write_json(&path, &connection).is_err());
+        let mut pending = Box::pin(save_connection(&path, &connection));
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        assert_eq!(load_json::<Connection>(&path).unwrap().username, "first");
+        drop(lock);
+        pending.await.unwrap();
+        assert_eq!(load_json::<Connection>(&path).unwrap().username, "second");
+    }
+
     #[tokio::test]
     async fn background_assets_leave_a_slot_for_delivery() {
         let (_dir, client, _ctx) = setup();
