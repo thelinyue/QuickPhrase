@@ -623,6 +623,7 @@ async fn prompt<'a>(
         form,
         answer: tx,
     });
+    let frame = crate::startup::first_frame(app, &label);
     let window = tauri::WebviewWindowBuilder::new(
         app,
         label,
@@ -656,6 +657,8 @@ async fn prompt<'a>(
     let window = &panel.window;
     let handle = window.hwnd().map_err(|_| "无法定位填写窗口。")?.0 as i64;
     panel.handle = handle;
+    // 隐藏加载期间用户可能切换会话，等首帧后再做原有焦点和取消检查。
+    let _ = frame.await;
     if (restore_focus && unsafe { GetForegroundWindow() }.0 as i64 != source)
         || state.delivery.cancelled.load(Ordering::Acquire)
     {

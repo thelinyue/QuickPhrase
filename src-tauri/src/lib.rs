@@ -2343,7 +2343,20 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .on_page_load(|_webview, _payload| {
             #[cfg(windows)]
-            native::apply_window_corners(&_webview.window());
+            {
+                native::apply_window_corners(&_webview.window());
+                if matches!(_payload.event(), tauri::webview::PageLoadEvent::Started)
+                    && _webview.label() != "main"
+                {
+                    if let (Some(state), Some(window)) = (
+                        _webview.try_state::<AppState>(),
+                        _webview.get_webview_window(_webview.label()),
+                    ) {
+                        let settings = state.native.settings.read().unwrap().clone();
+                        windows_theme::prepare(&window, &settings);
+                    }
+                }
+            }
         })
         .setup(move |app| {
             let frame = startup::first_frame(app.handle(), "main");
@@ -2654,6 +2667,7 @@ pub fn run() {
                 search_history::clear_search_history,
                 startup::get_usage_guide_state,
                 startup::mark_usage_guide_shown,
+                search_match::search_guide,
                 cloud_commands::get_cloud_commands,
                 cloud_commands::get_cloud_command,
                 cloud_commands::save_cloud_command,
@@ -2695,6 +2709,8 @@ pub fn run() {
                 team_preferences::set_default_team,
                 team_commands::get_team_view,
                 team_commands::team_login,
+                team_commands::test_team_addresses,
+                team_commands::set_team_backup,
                 team_commands::team_registration,
                 team_commands::team_register,
                 team_commands::team_logout,
@@ -2823,6 +2839,7 @@ pub fn run() {
                 mcp::get_mcp_connection,
                 window_action,
                 windows_theme::apply_windows_theme,
+                windows_theme::finish_window_frame,
                 windows_theme::open_transparency_settings,
                 report_error
             ];

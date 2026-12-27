@@ -85,9 +85,11 @@ pub async fn cloud_workspace(state: State<'_, AppState>, session_epoch: u64) -> 
 }
 
 #[tauri::command]
-pub fn open_cloud_workspace(state: State<AppState>, session_epoch: u64) -> Result<()> {
+pub async fn open_cloud_workspace(state: State<'_, AppState>, session_epoch: u64) -> Result<()> {
     let active = state.teams.workspace_session(session_epoch)?;
-    crate::open_web_page(&normalize_server(&active.connection.server)?)
+    let url = active.endpoint(&state.teams.client).await?;
+    state.teams.workspace_session(session_epoch)?;
+    crate::open_web_page(&url)
 }
 
 #[tauri::command]

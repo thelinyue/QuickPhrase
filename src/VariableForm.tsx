@@ -1,9 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { emit } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { closeWindow } from './api';
 import { WindowCloseScope, useCloseGuard, useEditorEscape } from './close';
 import { Button, Titlebar } from './ui';
-import { useStandaloneAppearance } from './windowsTheme';
+import { prepareFirstFrame, useStandaloneAppearance } from './windowsTheme';
 import { parts, variableOutput, type Variable } from './variables';
 
 type Values = Record<string, string>;
@@ -57,6 +59,10 @@ export function VariableWindow() {
   useEffect(() => {
     void invoke<FormData>('variable_form').then(setData).catch(e => setError(String(e)));
   }, []);
+  useEffect(() => {
+    if (!data && !error) return;
+    void prepareFirstFrame().then(() => emit('frame-ready-' + getCurrentWindow().label));
+  }, [data, error]);
   useEditorEscape(closeWindow);
   return <WindowCloseScope><section className="client-window variable-window"><Titlebar title="填写话术" />
     {error && <p className="validation-error" role="alert">{error}</p>}

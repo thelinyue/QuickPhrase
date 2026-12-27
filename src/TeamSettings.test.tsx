@@ -306,3 +306,19 @@ it('连接失败集中显示一次并提供重连，权限和保存错误留在�
   fireEvent.click(screen.getByRole('button', { name: '重连' }));
   await waitFor(() => expect(call).toHaveBeenCalledWith('team_refresh'));
 });
+
+it('修改外网入口先测试地址，保留登录会话，切换入口后显示当前地址', async () => {
+  status = { ...status, sessionEpoch: 9, backupServer: 'https://old.example', connectedServer: 'https://old.example' };
+  const base = vi.mocked(call).getMockImplementation()!;
+  vi.mocked(call).mockImplementation((cmd,args) => cmd === 'test_team_addresses' ? Promise.resolve({ primary: '可连接 2 ms', backup: '可连接 10 ms' }) : base(cmd,args));
+  render(<TeamSettings />);
+  expect(screen.getByText('外网')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '修改连接' }));
+  fireEvent.change(screen.getByLabelText('外网地址（选填）'), { target: { value: 'https://cloud.example' } });
+  fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
+  await screen.findByText('可连接 10 ms');
+  expect(call).toHaveBeenCalledWith('test_team_addresses', { server: status.server, backupServer: 'https://cloud.example' });
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith('set_team_backup', { sessionEpoch: 9, backupServer: 'https://cloud.example' }));
+  expect(call).not.toHaveBeenCalledWith('team_login', expect.anything());
+});

@@ -41,7 +41,7 @@ const entries: [Tab, string, string, string?][] = [
   ['搜索与发送', '匹配方式', 'searchMode', '模糊 精确'], ['搜索与发送', '使用结果后', 'exitSearch', '退出 保留搜索'],
   ['快捷键', '主窗口搜索', 'searchHotkey', 'Alt Q'], ['快捷键', '快捷搜索', 'quickSearchHotkey', '斜杠 /'],
   ['快捷键', '序号快捷键', 'sequenceHotkeys'], ['快捷键', '自定义快捷键', 'customHotkeys'],
-  ['账号与团队', '账号与团队', '', '登录 注册 闪云 共享 同步 订阅 密码'], ['AI 连接', 'AI 连接', '', 'MCP'],
+  ['账号与团队', '账号与团队', '', '登录 注册 闪云 共享 同步 订阅 密码 外网 局域网 连接'], ['AI 连接', 'AI 连接', '', 'MCP'],
   ['导入数据', '导入数据', '', '备份 恢复'], ['导出数据', '导出数据', '', '备份'],
   ['数据管理', '本地数据目录', 'directory', '存储 迁移'], ['数据管理', '本地缓存', 'cache', '清理 缩略图'],
   ['数据管理', '删除内容', 'remove', '清空'], ['关于', '关于闪语', '', '版本 更新'],
@@ -51,7 +51,6 @@ export function SettingsSidebar({ tab, version, onSelect }: { tab: string; versi
   const [query, setQuery] = useState('');
   const term = query.trim().toLowerCase();
   const matches = entries.filter(([page, title, , aliases]) => [page, title, aliases].join(' ').toLowerCase().includes(term));
-  const recycle = <Button variant="ghost" onClick={() => onSelect('回收站')}><Icon name="recycle" />回收站</Button>;
   return <aside className="settings-sidebar">
     <input className="settings-search" type="search" placeholder="搜索设置" aria-label="搜索设置" value={query}
       onChange={event => setQuery(event.target.value)} onKeyDown={event => {
@@ -60,18 +59,16 @@ export function SettingsSidebar({ tab, version, onSelect }: { tab: string; versi
         if (event.key === 'Enter' && term) {
           event.preventDefault();
           if (matches.length) onSelect(matches[0][0], matches[0][2]);
-          else if ('回收站'.includes(term)) onSelect('回收站');
         }
       }} />
     <nav aria-label="设置导航">{term ? <>
       {matches.map(([page, title, target]) => <Button variant="ghost" key={page + target} className="settings-match"
         title={page + ' · ' + title} onClick={() => onSelect(page, target)}><span>{title}</span>{title !== page && <small>{page}</small>}</Button>)}
-      {'回收站'.includes(term) ? recycle : !matches.length && <small role="status">没有匹配的设置</small>}
+      {!matches.length && <small role="status">没有匹配的设置</small>}
     </> : groups.map(([group, pages]) => <div key={group} className="settings-group">
       {group && <small>{group}</small>}
       {pages.map(page => <Button variant="ghost" key={page} className={tab === page ? 'active' : ''} aria-current={tab === page ? 'page' : undefined}
         onClick={() => { if (tab !== page) onSelect(page); }}><Icon name={tabIcons[page]} />{page}</Button>)}
-      {group === '本地数据' && recycle}
     </div>)}</nav>
     <div className="settings-brand"><span>闪语</span>{version && <small>{version}</small>}</div>
   </aside>;

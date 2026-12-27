@@ -2,7 +2,7 @@ import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState
 import { emit, listen } from '@tauri-apps/api/event';
 import { getVersion } from '@tauri-apps/api/app';
 import { open } from '@tauri-apps/plugin-dialog';
-import { call, openWindow } from './api';
+import { call } from './api';
 import { accountTab, hasTab, initialSettingsTab, SettingsSidebar } from './SettingsSidebar';
 import { Button, ColorPicker, Feedback, FormDialog, HelpPopover, Icon, IconButton, phraseTitleColor, Titlebar, type DialogSpec } from './ui';
 import { colorModes, defaultCategoryBackground } from './categoryColors';
@@ -214,7 +214,6 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     navigating.current = true;
     try {
       if (!await prepare()) return;
-      if (next === '回收站') { await openWindow('recycle-bin'); return; }
       scrollPositions.current.set(tab, panel.current?.scrollTop || 0);
       setLocation({ target });
       setTab(next);

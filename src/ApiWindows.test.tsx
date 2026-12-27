@@ -50,6 +50,14 @@ it('设置已打开时恢复最小化并按入口定位，不另建会话', asyn
   expect(windows.created).not.toHaveBeenCalled();
 });
 
+it('首次打开指引时重复点击由页面完成首次显示', async () => {
+  const guide = { isVisible: async () => false, unminimize: vi.fn(), show: vi.fn(), setFocus: vi.fn() };
+  windows.getByLabel.mockResolvedValueOnce(guide);
+  await openWindow('usage-guide');
+  expect(guide.show).not.toHaveBeenCalled();
+  expect(guide.setFocus).not.toHaveBeenCalled();
+});
+
 it('普通窗口先隐藏创建，由页面在主题就绪后显示', async () => {
   windows.getByLabel.mockResolvedValueOnce(null);
   await openWindow('usage-guide');

@@ -21,13 +21,13 @@ updateLoadingVisibility();
 document.addEventListener('visibilitychange', updateLoadingVisibility);
 startWindowsTheme();
 
-// 设置页和窗口宿主并行解析。先用本机外观准备材质，正式快照到达后不再接受预读结果。
+// 与窗口模块并行预读本机外观，避免慢速取库或动态导入先画出默认浅色背景。
 if (location.hash.startsWith('#settings?') || location.hash === '#standby?route=settings') {
   void import('./Settings').catch(() => {});
-  void invoke<WindowLayout>('get_window_layout').then(layout => {
-    if (!document.documentElement.dataset.theme) applyWindowAppearance(layout);
-  }).catch(() => {});
 }
+void invoke<WindowLayout>('get_window_layout').then(layout => {
+  if (!document.documentElement.dataset.theme) applyWindowAppearance(layout);
+}).catch(() => {});
 
 // 小条使用独立入口，避免静态导入 App 将话术、账号与编辑器一起加载到这个 WebView。
 const root = createRoot(document.getElementById('root')!);

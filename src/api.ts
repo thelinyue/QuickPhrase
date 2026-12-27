@@ -212,7 +212,7 @@ async function showWindow(route: WindowRoute, query: URLSearchParams, standby = 
     // 双击可能赶在设置页首帧之前；隐藏的活动页由自身完成显示，避免提前弹出空窗。
     if (route === 'settings' && !tab && !await existing.isVisible()) return;
     if (reusable && await existing.isMinimized?.()) await existing.unminimize();
-    if (route === 'usage-guide') await existing.unminimize();
+    if (route === 'usage-guide' && await existing.isMinimized?.()) await existing.unminimize();
     if (route === 'editor' && (tab.startsWith('cloud:') || tab === 'local-file')) { await existing.show(); await existing.setFocus(); throw new Error('请先完成或关闭当前话术编辑窗口，再生成新话术。'); }
     // 设置页复用现有窗口时也更新入口上下文，尤其是同名分类必须按所点击的ID预选。
     if (route === 'company-files' && id) await emitTo(route, 'cloud-navigation', query.toString());
@@ -220,6 +220,8 @@ async function showWindow(route: WindowRoute, query: URLSearchParams, standby = 
     if (route === 'team-management') await emitTo(route, 'team-management-navigation', { tab, teamId });
     if (route === 'recycle-bin') await emitTo(route, 'recycle-navigation', { teamId });
     if (route === 'delete-confirm') await emitTo(route, 'deletion-navigation', { id, kind: tab });
+    // 快速连点时窗口可能仍在绘制首帧。导航事件已送达，由创建方统一负责首次显示。
+    if (existing.isVisible && !await existing.isVisible()) return;
     await existing.show(); await existing.setFocus(); return;
   }
   if (route === 'settings') throw new Error('设置窗口已关闭，请重新打开。');
@@ -240,7 +242,7 @@ async function showWindow(route: WindowRoute, query: URLSearchParams, standby = 
     browserAcceleratorKeys: false,
     ...(route === 'file-editor' ? { width: Math.min(900, available.width), height: Math.min(600, available.height), minWidth: Math.min(760, available.width), minHeight: Math.min(480, available.height) } : {}),
     ...(route === 'company-files' ? { title: '闪云中心 · 闪语', width: 1000, height: 650, minWidth: 760, minHeight: 480 } : {}),
-    ...(route === 'usage-guide' ? { title: '使用指引 · 闪语', width: 760, height: 620, minWidth: 620, minHeight: 440 } : {}),
+    ...(route === 'usage-guide' ? { title: '使用指引 · 闪语', width: 860, height: 640, minWidth: 620, minHeight: 440 } : {}),
   });
   await new Promise<void>((resolve, reject) => {
     void window.once('tauri://created', () => resolve());

@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { call, withWindowLock } from './api';
+import { prepareFirstFrame } from './windowsTheme';
 import { WindowCloseScope } from './close';
 
 /** 只保留宿主。关闭后卸载整棵业务组件树，避免隐藏状态继续读库、监听传输或保留草稿。 */
@@ -26,7 +27,7 @@ export function ReusableWindow({ children }: { children: () => ReactNode }) {
     const failed = (reason: unknown) => {
       if (disposed) return;
       setError(`窗口加载失败，请关闭后重试。${String(reason)}`);
-      void getCurrentWindow().show();
+      void prepareFirstFrame().then(() => getCurrentWindow().show());
     };
     void listen('window-session', () => { void refresh().catch(failed); }).then(unlisten => {
       if (disposed) { unlisten(); return; }

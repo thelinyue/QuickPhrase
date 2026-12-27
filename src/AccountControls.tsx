@@ -7,7 +7,7 @@ import { useModalClose } from './close';
 export const isConnectionFailure = (message: string) => /^(?:Error: )?无法连接闪云/.test(message);
 
 /** 密码只存在表单内；生成使用系统安全随机数，关闭弹窗即销毁输入。 */
-export function PasswordField({ label, name, current = false, autoFocus = false, generate = false }: { label: string; name: string; current?: boolean; autoFocus?: boolean; generate?: boolean }) {
+export function PasswordField({ label, name, optional = false, current = false, autoFocus = false, generate = false }: { label: string; name: string; optional?: boolean; current?: boolean; autoFocus?: boolean; generate?: boolean }) {
   const [shown, setShown] = useState(false); const id = useId(); const input = useRef<HTMLInputElement>(null);
   function generatePassword() {
     // 64个字符对应随机字节的低6位，不使用Math.random，也不把密码写入状态、日志或剪贴板。
@@ -15,7 +15,7 @@ export function PasswordField({ label, name, current = false, autoFocus = false,
     if (input.current) input.current.value = Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => alphabet[byte & 63]).join('');
     setShown(true); input.current?.focus();
   }
-  return <div className="password-field"><div className="password-label"><label htmlFor={id}>{label}</label>{generate && <Button variant="text" type="button" onClick={generatePassword}>生成密码</Button>}</div><span className="password-control"><input ref={input} id={id} name={name} type={shown ? 'text' : 'password'} required minLength={current ? undefined : 8} autoComplete={current ? 'current-password' : 'new-password'} autoFocus={autoFocus} /><Button variant="ghost" type="button" aria-label={`${shown ? '隐藏' : '显示'}${label}`} aria-pressed={shown} onClick={() => setShown(value => !value)}>{shown ? '隐藏' : '显示'}</Button></span></div>;
+  return <div className="password-field"><div className="password-label"><label htmlFor={id}>{label}</label>{generate && <Button variant="text" type="button" onClick={generatePassword}>生成密码</Button>}</div><span className="password-control"><input ref={input} id={id} name={name} type={shown ? 'text' : 'password'} required={!optional} minLength={current ? undefined : 8} autoComplete={current ? 'current-password' : 'new-password'} autoFocus={autoFocus} /><Button variant="ghost" type="button" aria-label={`${shown ? '隐藏' : '显示'}${label}`} aria-pressed={shown} onClick={() => setShown(value => !value)}>{shown ? '隐藏' : '显示'}</Button></span></div>;
 }
 
 export function PasswordDialog({ first = false, close, changed, windowClose }: { first?: boolean; close: () => void; changed: () => void; windowClose?: boolean }) {

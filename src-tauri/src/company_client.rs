@@ -674,7 +674,7 @@ impl TeamClient {
             .timeout(Duration::from_secs(30));
         let response = tokio::select! {
             _ = ctx.cancel.cancelled() => return Err("账号已变化，目录查询已取消。".into()),
-            response = request.send() => match response {
+            response = active.send(&self.client, request) => match response {
                 Ok(response) => response,
                 Err(_) if !recycled => return self.offline_company_view(epoch, &query),
                 Err(_) => return Err("云文件目录加载失败，请检查网络。".into()),
@@ -1123,7 +1123,7 @@ impl TeamClient {
         let response = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err("上传已停止，请查询原任务。".into()),
-            response = query.send() => response.map_err(|_| "上传结果查询失败，不会重新上传。")?,
+            response = active.send(&self.client, query) => response.map_err(|_| "上传结果查询失败，不会重新上传。")?,
         };
         let file = if response.status() != reqwest::StatusCode::NOT_FOUND {
             let file = self
@@ -1174,7 +1174,7 @@ impl TeamClient {
             let response = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err("上传已停止，结果需查询原任务；不会自动重试。".into()),
-                response = request.send() => response.map_err(|_| "上传中断或回执丢失，请查询原任务结果。")?,
+                response = active.send(&self.client, request) => response.map_err(|_| "上传中断或回执丢失，请查询原任务结果。")?,
             };
             let file: CompanyMetadata = self
                 .check(response)

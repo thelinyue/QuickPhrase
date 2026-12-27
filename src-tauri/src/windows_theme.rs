@@ -47,6 +47,15 @@ pub(crate) fn open_transparency_settings() -> Result<(), String> {
     Err("仅 Windows 支持此设置。".into())
 }
 
+/// 在工作线程等待桌面合成，避免 UI 线程阻塞其他窗口的绘制和输入。
+#[tauri::command(async)]
+pub(crate) fn finish_window_frame() {
+    #[cfg(windows)]
+    unsafe {
+        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn apply_windows_theme(
     window: tauri::WebviewWindow,
@@ -99,7 +108,8 @@ mod native {
         Win32::{
             Foundation::{HWND, LPARAM, LRESULT, WPARAM},
             Graphics::Dwm::{
-                DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+                DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE,
             },
             System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
             UI::{
@@ -116,6 +126,20 @@ mod native {
         },
         UI::ViewManagement::{UIColorType, UISettings},
     };
+
+    // 首次显示时 DWM 的淡入会把后方浅色窗口混进已经完成的深色首帧。
+    // 只在隐藏准备到首次显示期间禁用该 HWND 的过渡，显示后恢复系统行为。
+    unsafe fn suppress_transition(hwnd: HWND, disabled: bool) {
+        let value = i32::from(disabled);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                std::ptr::from_ref(&value).cast(),
+                std::mem::size_of_val(&value) as u32,
+            );
+        }
+    }
 
     const SUBCLASS: usize = 0x51505448;
     // 多个窗口共用 UI 线程。仅给开启磨砂的 HWND 保持非客户区绘制，实际输入焦点由系统管理。
@@ -139,6 +163,7 @@ mod native {
                     .contains(SWP_SHOWWINDOW)
             {
                 let result = DefSubclassProc(hwnd, message, wparam, lparam);
+                suppress_transition(hwnd, false);
                 if GetForegroundWindow() != hwnd {
                     SendMessageW(hwnd, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(0)));
                 }
@@ -277,6 +302,9 @@ mod native {
         match unsafe { set_acrylic(hwnd, transparent, dark) } {
             Ok(active) => result.acrylic = active,
             Err(issue) => result.issue = Some(issue),
+        }
+        if matches!(window.is_visible(), Ok(false)) {
+            unsafe { suppress_transition(hwnd, result.acrylic) };
         }
         result
     }

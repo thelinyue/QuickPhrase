@@ -1,20 +1,52 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { call, closeWindow, openWindow } from './api';
-import { Button, Feedback, Titlebar } from './ui';
-import { searchShortcutLabel } from './SearchShortcutInput';
-import type { Settings } from './types';
+import { Button, Feedback, Highlight, Titlebar } from './ui';
+import { FirstSteps, ShortcutTable, VariablePractice, WindowMap } from './GuidePractice';
+import { groups, lessons, type Destination, type Topic } from './guideTopics';
+import type { Settings, TeamStatus } from './types';
 
-const topics = ['快速开始', '搜索与快捷键', '窗口吸附', '本地文件与云文件', '账号与共享话术', '数据管理'] as const;
-type Topic = typeof topics[number];
+const topics: Topic[] = groups.flatMap(([, pages]) => [...pages]);
+const entries = topics.flatMap(topic => lessons[topic].map((lesson, index) => ({
+  ...lesson, topic, index, text: [topic, lesson.title, lesson.body, lesson.aliases].join(' ').toLowerCase(),
+})));
+const texts = entries.map(entry => entry.text);
+const steps: Destination[] = ['主窗口', '主窗口', '快捷键'];
 
-/** 本地帮助只解释实际操作，不创建示例内容或试发消息；保持打开时可以切回目标应用练习。 */
+function useGuideSearch(term: string) {
+  const [matches, setMatches] = useState<{ term: string; indices: number[] }>();
+  useEffect(() => {
+    if (!/[a-z]/i.test(term)) return;
+    let cancelled = false;
+    void call<number[]>('search_guide', { query: term, entries: texts }).then(indices => {
+      if (!cancelled && indices) setMatches({ term, indices });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [term]);
+  if (!term) return [];
+  const words = term.split(/s+/);
+  const results = matches?.term === term ? matches.indices.map(i => entries[i]) : entries.filter(entry => words.every(word => entry.text.includes(word)));
+  return results.sort((a, b) => Number(b.title.toLowerCase().includes(term)) - Number(a.title.toLowerCase().includes(term)));
+}
+
 export function UsageGuideWindow({ settings }: { settings?: Settings }) {
-  const [topic, setTopic] = useState<Topic>('快速开始'), [message, setMessage] = useState('');
-  const hotkey = (key: 'searchHotkey' | 'quickSearchHotkey' | 'windowHotkey' | 'commonHotkey', fallback: string) => searchShortcutLabel(settings?.[key] ?? fallback) || '未设置';
+  const [topic, setTopic] = useState<Topic>('快速上手');
+  const [section, setSection] = useState(0);
+  const [message, setMessage] = useState('');
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState(0);
+  const [highlight, setHighlight] = useState('');
+  const main = useRef<HTMLElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const term = query.trim().toLowerCase();
+  const results = useGuideSearch(term);
+  const first = topic === '快速上手';
+  const folding = topic === '常见问题' || topic === '效率技巧';
+  const page = topics.indexOf(topic);
+
   useEffect(() => {
     let disposed = false;
-    // 实际可见并完成首帧后才记为已展示，窗口创建失败不会吞掉下次入门提示。
+    // 指引真正可见后才记录首次展示，避免窗口创建失败吞掉下次入门提示。
     let frame = 0;
     const markVisible = () => {
       cancelAnimationFrame(frame);
@@ -25,41 +57,100 @@ export function UsageGuideWindow({ settings }: { settings?: Settings }) {
         }
       }).catch(e => { if (!disposed) setMessage(String(e)); }); });
     };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+      event.preventDefault();
+      if (search.current?.value) { setQuery(''); setSelected(0); search.current.focus(); }
+      else void closeWindow();
+    };
     document.addEventListener('visibilitychange', markVisible);
-    markVisible();
-    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); void closeWindow(); } };
     document.addEventListener('keydown', escape);
+    markVisible();
     return () => { disposed = true; document.removeEventListener('visibilitychange', markVisible); cancelAnimationFrame(frame); document.removeEventListener('keydown', escape); };
   }, []);
-  async function begin() { try { await call('window_action', { action: 'start-using' }); } catch (e) { setMessage(String(e)); } }
-  const content = topic === '快速开始' ? <>
-    <h2>从第一条话术开始</h2><p className="guide-intro">先准备常用内容，再把它添加到目标输入区。</p>
-    <ol className="guide-steps"><li><h3>创建分类</h3><p>在“个人话术”点击“新增一级分类”。已有分类时，从右上角一级分类菜单选择“新增同级分类”。</p></li><li><h3>添加话术</h3><p>在列表空白处右键，选择“新增话术”，填写标题和正文后保存。工具栏可添加图片、文件和分段。点“变量”插入字段，默认可以留空。在“高级设置”里选择未填写时显示的提示。用“效果预览”试填，勾选“预览确认”可在使用前核对内容。</p></li><li><h3>聚焦目标，再插入</h3><p>先点击聊天或其他软件的输入区，再返回闪语。选中话术后按 Enter 添加到输入区，检查内容后自行发送。</p></li></ol>
-    <div className="guide-note"><strong>插入与发送</strong><p>话术列表单击添加到输入区，双击或点击折翼图标直接发送。主窗口搜索结果的双击行为可在“搜索与发送”调整。</p><p>没有可用目标或操作被中断时会停止，不自动重复发送。系统操作完成不代表目标应用最终发送成功。</p></div>
-  </> : topic === '搜索与快捷键' ? <>
-    <h2>更快找到常用内容</h2><p>按 <kbd>{hotkey('searchHotkey', 'Q')}</kbd> 打开并聚焦搜索，输入标题或正文关键词；上下键选择结果，Enter 添加到输入区，Esc 退出搜索。</p>
-    <p><kbd>{hotkey('windowHotkey', 'W')}</kbd> 显示／隐藏侧栏，<kbd>{hotkey('commonHotkey', 'E')}</kbd> 定位到常用短语。快捷键可在“快捷键”设置页修改，保存后立即生效；设置保持打开时，切到目标窗口即可使用。</p>
-    <p>在支持的输入区按 <kbd>{hotkey('quickSearchHotkey', 'Slash')}</kbd> 打开快捷搜索，默认查本机话术。可切换到文件、知识、命令或全部。上下选择后按 Enter，话术提交发送，文件定位到所在文件夹，知识和命令打开详情。Esc 取消。标点先进入草稿，发送时只移除本次触发字符；发送会包含原有草稿。</p>
-    <h3>常用短语</h3><p>点击“＋”添加不超过16字的单行短语，右键修改、删除或排序。单击添加到输入区，快速双击或按 Enter 直接发送。</p>
-    <h3>话术快捷键</h3><p>可在话术右键菜单设置专用快捷键，也可在设置中开启序号快捷键。同键候选用上下键选择，空格插入，Enter 直接发送，Esc 取消。目标变化时取消候选。</p>
-    <Button onClick={() => void openWindow('settings', '', '', '快捷键').catch(e => setMessage(String(e)))}>打开快捷键设置</Button>
-  </> : topic === '窗口吸附' ? <>
-    <h2>显示、隐藏与跟随</h2><p>从桌面或开始菜单手动打开闪语会显示窗口；重复打开会唤起已有窗口。开机自启驻留后台，不主动抢焦点。</p>
-    <p>右上角磁铁开关控制企业微信和钉钉吸附，图钉控制置顶。在“吸附设置”中勾选软件并选择方向。切换到其他程序或最小化聊天窗口时面板会隐藏，返回后恢复。全部取消勾选时暂停吸附。所有软件共用“搜索与发送”中的发送按键。企业微信和钉钉直接发送，输入框已有内容会一起发出。</p>
-    <p>没有聊天目标时可独立使用。手动隐藏后，通过托盘、显示快捷键或重新打开闪语恢复。最小化到托盘的行为可在设置中调整。</p>
-    <p>点底部眼睛按钮，在“显示选项”里分别勾选常用短语和搜索框；底部吸附常用短语可以在“界面设置”中开关。</p>
-  </> : topic === '本地文件与云文件' ? <>
-    <h2>管理和使用文件</h2><h3>统一文件列表</h3><p>切到“文件”，先创建分类，再新增关联文件，选择“关联本地文件”或“关联云文件”。Ctrl 单击多选，Shift 选择连续项，Ctrl+A 选择当前分类。</p><p>移除关联、移动分类和改显示名都保留磁盘源文件；失效文件可右键重新关联。</p>
-    <h3>云文件</h3><p>从主菜单打开“闪云中心”，按类型、上传者和缓存状态筛选。勾选 2 至 9 个文件，点“批量操作 → 生成一条话术”，选择目标库后在编辑器里确认并保存。</p>
-    <p>有上传权限时可多选或拖入文件。单文件需为1字节至128MB，文件夹不上传。在“传输中心”查看进度、停止任务、核对中断结果或重试下载。关闭窗口后任务继续，退出客户端会停止。</p>
-    <p>“缓存到本机”供闪语使用，“另存为”保存到指定位置。服务管理员分别授予上传、删除、恢复权限。删除的云文件进入回收站。</p>
-  </> : topic === '账号与共享话术' ? <>
-    <h2>个人内容与团队共享</h2><p>在“设置 → 账号与团队”填写闪云服务地址并登录。管理员创建的账号首次登录需改密。服务开放注册后，点“注册账号”，按提示填写邀请码或提交申请。</p>
-    <p>“个人话术”保存个人内容，私人同步需要主动开启。从“账号与团队 → 成员话术”订阅多位成员的只读分类，按需隐藏或取消。“共享话术 ▾”切换已授权的共享话术。查看者阅读和使用，编辑者维护内容，库管理员管理成员。</p>
-    <p>在“闪云中心 → 知识库”切换全员知识和所属团队，阅读已发布的文章、另存附件或复制关联话术。文章在网页端编写和发布。云命令按权限切换公共命令与团队命令。</p>
-    <Button onClick={() => void openWindow('settings', '', '', '账号').catch(e => setMessage(String(e)))}>打开账号设置</Button>
-  </> : <>
-    <h2>导入、导出与回收</h2><p>在设置中打开“导入数据”或“导出数据”，选择个人库、共享话术或本机文件与设置。导入先预览，确认后保存；完整图文和附件请使用 ZIP 备份，Excel 只保存文字。</p><p>删除话术和分类默认移入回收站，可从主菜单查看并还原。永久删除无法撤回；文件关联和常用短语不进入回收站。</p><p>安装、升级和卸载保留用户数据。同步不能代替独立备份，重要内容可定期导出。</p>
-  </>;
-  return <section className="client-window usage-guide-window"><Titlebar title="使用指引" minimize /><div className="settings-layout"><aside className="settings-sidebar guide-sidebar"><nav aria-label="指引主题">{topics.map(value => <Button variant="ghost" key={value} aria-current={topic === value ? 'page' : undefined} className={topic === value ? 'active' : ''} onClick={() => setTopic(value)}>{value}</Button>)}</nav><div className="settings-brand"><span>闪语</span><small>随时查看，边看边练</small></div></aside><main className="guide-content" key={topic}>{content}</main></div><footer className="guide-footer"><span>以后可从主菜单打开“使用指引”</span><Button variant="primary" onClick={() => void begin()}>开始使用</Button></footer><Feedback message={message} clear={() => setMessage('')} /></section>;
+  useEffect(() => {
+    const panel = main.current;
+    if (!panel) return;
+    panel.scrollTop = 0;
+    if (highlight) {
+      const item = panel.querySelector<HTMLElement>('[data-match]');
+      if (item instanceof HTMLDetailsElement) item.open = true;
+      item?.scrollIntoView?.({ block: 'nearest' });
+    }
+    document.querySelector('.guide-sidebar [aria-current]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [topic, section, highlight]);
+  useEffect(() => {
+    document.getElementById('guide-result-' + selected)?.scrollIntoView?.({ block: 'nearest' });
+  }, [selected]);
+
+  function go(next: Topic, index = 0, match = '') {
+    setTopic(next); setSection(index); setHighlight(match); setSelected(0); setQuery('');
+  }
+  async function open(target: Destination | '开始使用') {
+    try {
+      if (target === '主窗口' || target === '开始使用') await call('window_action', { action: target === '主窗口' ? 'show' : 'start-using' });
+      else if (target === '回收站') await openWindow('recycle-bin');
+      else if (target === '闪云中心') {
+        const account = await call<TeamStatus>('get_team_status');
+        if (account.user && !account.user.mustChangePassword && (account.companyFiles || account.cloudCommands)) await openWindow('company-files');
+        else await openWindow('settings', '', '', '账号与团队');
+      } else await openWindow('settings', '', '', target);
+    } catch (error) { setMessage(String(error)); }
+  }
+  function action(target: Destination) {
+    return <Button variant="text" onClick={() => void open(target)}>{target === '主窗口' ? '前往' : '打开'}{target}</Button>;
+  }
+  const route = (delta: number) => {
+    if (first && section + delta >= 0 && section + delta <= 2) go(topic, section + delta);
+    else go(topics[page + delta], page === 1 && delta < 0 ? 2 : 0);
+  };
+  return <section className="client-window usage-guide-window"><Titlebar title="使用指引" minimize />
+    <div className="settings-layout">
+      <aside className="settings-sidebar guide-sidebar">
+        <input ref={search} type="search" className="settings-search" placeholder="搜索使用方法" aria-label="搜索使用方法" value={query}
+          aria-controls="guide-nav" aria-activedescendant={results[selected] ? 'guide-result-' + selected : undefined}
+          onChange={event => { setQuery(event.target.value); setSelected(0); }} onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229 || !results.length) return;
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault(); setSelected((selected + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length);
+            } else if (event.key === 'Enter' && results[selected]) {
+              event.preventDefault(); go(results[selected].topic, results[selected].index, term);
+            }
+          }} />
+        <nav id="guide-nav" aria-label="指引主题">{term ? <>
+          {results.map((item, i) => <Button key={item.title} id={'guide-result-' + i} variant="ghost" className={'guide-hit' + (i === selected ? ' active' : '')}
+            onClick={() => go(item.topic, item.index, term)}><Highlight text={item.title} query={term} /><small>{item.topic}</small></Button>)}
+          {!results.length && <small role="status">没有匹配的使用方法</small>}
+        </> : groups.map(([group, pages]) => <div className="settings-group" key={group}><small>{group}</small>
+          {pages.map(name => <Button key={name} variant="ghost" aria-current={topic === name ? 'page' : undefined} className={topic === name ? 'active' : ''} onClick={() => go(name)}>{name}</Button>)}
+        </div>)}</nav>
+      </aside>
+      <div className="guide-page">
+        <main ref={main} className="guide-content" key={topic + section + highlight}>
+          <h2>{first ? lessons.快速上手[section].title : topic}{first && <small>{section + 1} / 3</small>}</h2>
+          {first ? <><FirstSteps step={section} settings={settings} />{action(steps[section])}</> : topic === '认识闪语' ? <WindowMap selected={section} open={open} /> : <>
+            {topic === '动态话术' && <VariablePractice />}
+            {(topic === '快捷操作' || topic === '搜索与发送') && <ShortcutTable settings={settings} brief={topic === '搜索与发送'} />}
+            {topic === '搜索与发送' && <p className="guide-note">当前搜索结果双击{settings?.phraseDoubleClick === 'send' ? '直接发送' : '插入到输入区'}，发送按键为 {settings?.enter === 'ctrl-enter' ? 'Ctrl+Enter' : 'Enter'}。</p>}
+            {lessons[topic].map((lesson, i) => {
+              const match = !!highlight && section === i;
+              const title = <Highlight text={lesson.title} query={highlight} />;
+              const body = <><p><Highlight text={lesson.body} query={highlight} /></p>{lesson.target && action(lesson.target)}</>;
+              return folding ? <Fragment key={lesson.title}>
+                {lesson.group && <h3 className="guide-group">{lesson.group}</h3>}
+                <details data-match={match || undefined}><summary className="ui-disclosure">{title}</summary>{body}</details>
+              </Fragment>
+                : <section key={lesson.title} data-match={match || undefined}><h3>{title}</h3>{body}</section>;
+            })}
+          </>}
+        </main>
+        <footer className="guide-footer">
+          <Button variant="ghost" onClick={() => void open('开始使用')}>开始使用</Button>
+          {(page > 0 || section > 0) && <Button onClick={() => route(-1)}>上一步</Button>}
+          {first && section === 2 ? <Button variant="primary" onClick={() => go('效率技巧')}>查看更多技巧</Button>
+            : page < topics.length - 1 && <Button variant="primary" onClick={() => route(1)}>下一步</Button>}
+        </footer>
+      </div>
+    </div><Feedback message={message} clear={() => setMessage('')} />
+  </section>;
 }

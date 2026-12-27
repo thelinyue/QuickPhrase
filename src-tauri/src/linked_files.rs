@@ -301,6 +301,8 @@ mod tests {
         }))
         .unwrap();
         let status = crate::team::Status {
+            backup_server: None,
+            connected_server: None,
             team_content_versions: Default::default(),
             session_epoch: 1,
             server: "server".into(),

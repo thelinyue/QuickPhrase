@@ -41,6 +41,12 @@
 
 “删除整组共享话术”将整组移入“已删除共享话术”，确认展示库名、成员数和话术数（含回收记录）。内容、素材、成员角色和原话术回收记录均保留。仅服务管理员可“恢复整组共享话术”，或输入完整名称永久删除整组；恢复前校验素材完整性，已停用用户名不会恢复访问。永久删除事务登记素材清理任务，清理失败保留任务，服务端每30秒重试，界面显示待清理。
 
+## 局域网与外网自动切换
+
+在「设置 → 账号与团队」中填写常用的服务地址。可选的外网地址必须使用 HTTPS，例如 `https://cloud.example.com`。已登录时点「修改连接」，仅修改外网地址可以留空密码。点击「测试连接」查看每个入口的可达性和耗时。首次配对需同时访问两个入口，要求闪云支持实例验证，旧版可继续使用单地址。反向代理需要转发 `/api/identity` 和查询参数，保留已有 API 及事件流配置。
+
+双地址配置保存在本机。客户端通过随机挑战校验闪云实例公钥，在首选地址不可达时使用已验证的外网入口。网络变化或点击「重连」会重新检查。外网连接期间约每分钟核对首选地址，连续两次恢复后切回。证书错误需要修复证书，登录失败和权限错误需核对账号。两个地址都不可达时沿用离线模式。服务器地址仍用于区分个人库、同步队列、快捷键和文件缓存。写入中断后先核对结果，避免重复操作。
+
 ## Compose 图形界面部署
 
 服务端项目：[QuickPhrase-Hub](https://github.com/thelinyue/QuickPhrase-Hub)（源码私有）。镜像公开，部署者无需访问源码或登录 GHCR。公开镜像支持 Linux x64（`linux/amd64`），客户端支持 Windows x64。
@@ -50,7 +56,7 @@
 ```yaml
 services:
   quickphrase-hub:
-    image: ghcr.io/thelinyue/quickphrase-hub:0.3.0
+    image: ghcr.io/thelinyue/quickphrase-hub:0.3.2
     user: "0:0"
     restart: unless-stopped
     ports:
@@ -77,7 +83,7 @@ services:
 ```yaml
 services:
   prepare-restore:
-    image: ghcr.io/thelinyue/quickphrase-hub:0.3.0
+    image: ghcr.io/thelinyue/quickphrase-hub:0.3.2
     user: "0:0"
     restart: "no"
     command: ["--prepare-restore"]

@@ -23,6 +23,15 @@ const library: Library = { categories: [], phrases: ['P1', 'P2'].map(id => ({ id
 const deletions = () => vi.mocked(call).mock.calls.filter(([command]) => command === 'delete_local_content');
 const submit = () => fireEvent.submit(screen.getByRole('dialog').querySelector('form')!);
 
+it('设置只在页内导航，回收站不再出现在侧栏和设置搜索中', () => {
+  render(<SettingsWindow library={library} initialTab="常用设置" />);
+  expect(screen.queryByRole('button', { name: '回收站' })).toBeNull();
+  const input = screen.getByLabelText('搜索设置');
+  fireEvent.change(input, { target: { value: '回收站' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(screen.getByText('没有匹配的设置')).toBeTruthy();
+});
+
 it('四种自动配色按同级用量轮换，手选中性色不参与自动分配', () => {
   for (const mode of Object.keys(colorModes) as NonNullable<Settings['groupColorMode']>[]) {
     const siblings: Category[] = [];

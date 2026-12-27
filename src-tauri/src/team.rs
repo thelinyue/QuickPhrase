@@ -20,6 +20,10 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[path = "team_routes.rs"]
+mod routes;
+use routes::{Binding, Routes};
+
 const LIMIT: u64 = 128 * 1024 * 1024;
 #[path = "cloud_commands_client.rs"]
 mod cloud_commands;
@@ -37,12 +41,15 @@ pub use company::{CompanyEntry, CompanySelection, CompanyTransfer, CompanyUpload
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Connection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup: Option<Binding>,
     server: String,
     username: String,
     partition: String,
 }
 #[derive(Clone)]
 struct Active {
+    routes: Arc<Routes>,
     connection: Connection,
     token: String,
     epoch: u64,
@@ -94,6 +101,8 @@ struct Inner {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
+    pub backup_server: Option<String>,
+    pub connected_server: Option<String>,
     pub session_epoch: u64,
     pub server: String,
     pub username: String,
@@ -254,7 +263,7 @@ impl TeamClient {
             .timeout(Duration::from_secs(30));
         let response = tokio::select! {
             _ = ctx.cancel.cancelled() => return Err("旧同步已取消。".into()),
-            r = request.send() => r.map_err(|_| "同步请求超时，稍后查询结果。".to_owned())?,
+            r = active.send(&self.client, request) => r.map_err(|_| "同步请求超时，稍后查询结果。".to_owned())?,
         };
         let status = response.status();
         if status.is_client_error() && status != reqwest::StatusCode::REQUEST_TIMEOUT {
@@ -379,7 +388,7 @@ impl TeamClient {
                 tokio_util::io::ReaderStream::new(file),
             ))
             .timeout(Duration::from_secs(120));
-        let response = tokio::select! {_=ctx.cancel.cancelled()=>return Err("旧上传已取消。".into()),r=request.send()=>r.map_err(|_|"素材上传失败或超时，稍后继续。".to_owned())?};
+        let response = tokio::select! {_=ctx.cancel.cancelled()=>return Err("旧上传已取消。".into()),r=active.send(&self.client,request)=>r.map_err(|_|"素材上传失败或超时，稍后继续。".to_owned())?};
         let asset = self
             .check(response)
             .await?
@@ -530,6 +539,7 @@ impl TeamClient {
                         let mut inner = this.inner.lock().unwrap();
                         inner.epoch += 1;
                         let active = Active {
+                            routes: Routes::new(connection.backup.clone()),
                             connection,
                             token,
                             epoch: inner.epoch,
@@ -635,6 +645,8 @@ impl TeamClient {
             Status {
                 session_epoch: inner.epoch,
                 server: active.connection.server.clone(),
+                backup_server: active.connection.backup.as_ref().map(|b| b.address.clone()),
+                connected_server: active.routes.current(),
                 username: active.connection.username.clone(),
                 user: Some(active.authorization.user.clone()),
                 teams: active.authorization.teams.clone(),
@@ -675,6 +687,10 @@ impl TeamClient {
             Status {
                 session_epoch: inner.epoch,
                 server: c.as_ref().map(|v| v.server.clone()).unwrap_or_default(),
+                backup_server: c
+                    .as_ref()
+                    .and_then(|v| v.backup.as_ref().map(|b| b.address.clone())),
+                connected_server: None,
                 username: c.map(|v| v.username).unwrap_or_default(),
                 user: None,
                 teams: vec![],
@@ -702,9 +718,10 @@ impl TeamClient {
             .bearer_auth(&active.token)
             .timeout(Duration::from_secs(4))
             .json(state);
-        let cancel = active.cancel.clone();
+        let active = active.clone();
+        let client = self.client.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::select! { _=cancel.cancelled()=>{}, _=request.send()=>{} }
+            let _ = active.send(&client, request).await;
         });
     }
     pub fn report_private_sync(&self, ctx: &AccountContext, state: &'static str) {
@@ -743,7 +760,7 @@ impl TeamClient {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = tokio::select! { _=active.cancel.cancelled()=>return Err("账号已退出，旧请求已取消。".into()),response=request.send()=>response.map_err(|_| { "无法连接闪云，请检查地址或网络。写入不会自动重试，请刷新确认结果。".to_owned() })? };
+        let response = tokio::select! { _=active.cancel.cancelled()=>return Err("账号已退出，旧请求已取消。".into()),response=active.send(&self.client,request)=>response? };
         let response = self.check(response).await?;
         Ok(response)
     }
@@ -776,16 +793,19 @@ impl TeamClient {
     pub async fn registration_request(
         &self,
         server: &str,
+        backup: Option<String>,
         credentials: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
         let server = normalize_server(server)?;
+        let (_, routes) = self.login_routes(&server, backup).await?;
+        let address = routes.select(&self.client, &server, false).await?;
         let registering = credentials.is_some();
         let request = if let Some(credentials) = credentials {
             self.client
-                .post(format!("{server}/api/register"))
+                .post(format!("{address}/api/register"))
                 .json(&credentials)
         } else {
-            self.client.get(format!("{server}/api/registration"))
+            self.client.get(format!("{address}/api/registration"))
         };
         let response = request
             .timeout(Duration::from_secs(30))
@@ -821,14 +841,17 @@ impl TeamClient {
         self: &Arc<Self>,
         app: &tauri::AppHandle,
         server: String,
+        backup: Option<String>,
         username: String,
         password: String,
     ) -> Result<Status> {
         let _lock = self.login_lock.lock().await;
         let server = normalize_server(&server)?;
+        let (backup, routes) = self.login_routes(&server, backup).await?;
+        let address = routes.select(&self.client, &server, false).await?;
         let response = self
             .client
-            .post(format!("{server}/api/login"))
+            .post(format!("{address}/api/login"))
             .timeout(Duration::from_secs(30))
             .json(&wire::Login {
                 username: username.clone(),
@@ -848,6 +871,7 @@ impl TeamClient {
             .map_err(|_| "登录响应无法读取。".to_owned())?;
         self.clear_session(app)?;
         let connection = Connection {
+            backup,
             server,
             username,
             partition: local::id(),
@@ -863,6 +887,7 @@ impl TeamClient {
             crate::native::delivery_click::invalidate();
             inner.epoch += 1;
             inner.active = Some(Active {
+                routes,
                 connection,
                 token: session.token,
                 epoch: inner.epoch,
@@ -1330,27 +1355,49 @@ impl TeamClient {
                 .allow_directory(self.team_dir(&active, &team.team_id).join("images"), true);
         }
         tauri::async_runtime::spawn(async move {
-            let mut last_check = tokio::time::Instant::now() - Duration::from_secs(60);
+            // SSE 可能一直没有业务事件，也可能被代理提前关闭。定时核对独立于消息到达。
+            let mut last_check = tokio::time::Instant::now();
+            let mut backoff = 3;
             loop {
                 if active.cancel.is_cancelled() {
                     return;
                 }
+                if last_check.elapsed() >= Duration::from_secs(60) && active.routes.dual() {
+                    let _ = active
+                        .routes
+                        .select(&this.client, &active.connection.server, true)
+                        .await;
+                    last_check = tokio::time::Instant::now();
+                }
                 if this.refresh_authorization(&app).await.is_err() {
-                    tokio::select! {_=active.cancel.cancelled()=>return,_=tokio::time::sleep(Duration::from_secs(3))=>{}};
+                    tokio::select! {
+                        _ = active.cancel.cancelled() => return,
+                        _ = active.routes.changed.notified() => backoff = 3,
+                        _ = tokio::time::sleep(Duration::from_secs(backoff)) => backoff = (backoff * 2).min(60),
+                    }
                     continue;
                 }
+                backoff = 3;
                 let request = this
                     .client
                     .get(format!("{}/api/events", active.connection.server))
                     .bearer_auth(&active.token);
-                let response =
-                    tokio::select! {_=active.cancel.cancelled()=>return,r=request.send()=>r};
-                if let Ok(response) = response {
+                let response = tokio::select! {
+                    _ = active.cancel.cancelled() => return,
+                    _ = active.routes.changed.notified() => continue,
+                    result = tokio::time::timeout(Duration::from_secs(30), active.send(&this.client, request)) => result,
+                };
+                if let Ok(Ok(response)) = response {
                     if response.status().is_success() {
                         let mut stream = response.bytes_stream();
                         let mut buffer = String::new();
                         loop {
-                            let next = tokio::select! {_=active.cancel.cancelled()=>return,_=tokio::time::sleep(Duration::from_secs(60))=>None,r=stream.next()=>r};
+                            let next = tokio::select! {
+                                _ = active.cancel.cancelled() => return,
+                                _ = active.routes.changed.notified() => break,
+                                _ = tokio::time::sleep(Duration::from_secs(60)) => None,
+                                r = stream.next() => r,
+                            };
                             match next {
                                 Some(Ok(bytes)) => {
                                     buffer.push_str(
@@ -1419,13 +1466,23 @@ impl TeamClient {
                                 _ => break,
                             }
                             if last_check.elapsed() >= Duration::from_secs(60) {
+                                if active.routes.dual() {
+                                    let _ = active
+                                        .routes
+                                        .select(&this.client, &active.connection.server, true)
+                                        .await;
+                                }
                                 let _ = this.refresh_authorization(&app).await;
                                 last_check = tokio::time::Instant::now();
                             }
                         }
                     }
                 }
-                tokio::select! {_=active.cancel.cancelled()=>return,_=tokio::time::sleep(Duration::from_secs(2))=>{}}
+                tokio::select! {
+                    _ = active.cancel.cancelled() => return,
+                    _ = active.routes.changed.notified() => {},
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+                }
             }
         });
     }
@@ -2137,7 +2194,7 @@ impl TeamClient {
         if size > LIMIT || size == 0 {
             return Err("单个素材需为1字节至128MB。".into());
         }
-        let response = self
+        let request = self
             .client
             .post(format!(
                 "{}/api/teams/{}/assets",
@@ -2149,8 +2206,10 @@ impl TeamClient {
             .timeout(Duration::from_secs(120))
             .body(reqwest::Body::wrap_stream(
                 tokio_util::io::ReaderStream::new(file),
-            ))
-            .send()
+            ));
+        let response = ctx
+            .active
+            .send(&self.client, request)
             .await
             .map_err(|_| "素材上传中断或超时，请刷新确认结果；不会自动重试。")?;
         let asset = self
@@ -2836,6 +2895,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("connection.json");
         let mut connection = Connection {
+            backup: None,
             server: "http://localhost".into(),
             username: "first".into(),
             partition: local::id(),
@@ -2876,7 +2936,9 @@ mod tests {
         let client = TeamClient::new(dir.path()).unwrap();
         let team = local::id();
         let active = Active {
+            routes: Routes::new(None),
             connection: Connection {
+                backup: None,
                 server: "http://127.0.0.1:8080".into(),
                 username: "001".into(),
                 partition: local::id(),

@@ -379,6 +379,17 @@ impl SearchQuery {
     }
 }
 
+/// 指引条目随客户端打包，沿用话术的全拼、首字母及多词匹配，不读取用户库。
+#[tauri::command(async)]
+pub fn search_guide(query: String, entries: Vec<String>) -> Vec<usize> {
+    let query = SearchQuery::new(&query, false);
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, text)| query.matches(text).then_some(index))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

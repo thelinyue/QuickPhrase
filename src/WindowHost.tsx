@@ -132,8 +132,13 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
     // 取数过慢时允许用户看到加载状态并关闭窗口。原生管理的窗口由 Rust 兜底。
     if (!ready) {
       if (native) return;
-      const timeout = setTimeout(() => { void getCurrentWindow().show().catch(e => setLoadError(String(e))); }, 2000);
-      return () => clearTimeout(timeout);
+      let cancelled = false;
+      const timeout = setTimeout(() => {
+        void prepareFirstFrame().then(() => {
+          if (!cancelled) return getCurrentWindow().show();
+        }).catch(e => setLoadError(String(e)));
+      }, 2000);
+      return () => { cancelled = true; clearTimeout(timeout); };
     }
     let disposed = false;
     void prepareFirstFrame().then(async () => {

@@ -24,16 +24,41 @@ pub fn get_team_view(
     Ok(view)
 }
 #[tauri::command]
+pub async fn test_team_addresses(
+    state: State<'_, AppState>,
+    server: String,
+    backup_server: String,
+) -> Result<serde_json::Value> {
+    state.teams.test_addresses(server, backup_server).await
+}
+#[tauri::command]
+pub async fn set_team_backup(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_epoch: u64,
+    backup_server: String,
+) -> Result<()> {
+    state
+        .teams
+        .set_backup(&app, session_epoch, backup_server)
+        .await
+}
+#[tauri::command]
 pub async fn team_registration(
     state: State<'_, AppState>,
     server: String,
+    backup_server: Option<String>,
 ) -> Result<serde_json::Value> {
-    state.teams.registration_request(&server, None).await
+    state
+        .teams
+        .registration_request(&server, backup_server, None)
+        .await
 }
 #[tauri::command]
 pub async fn team_register(
     state: State<'_, AppState>,
     server: String,
+    backup_server: Option<String>,
     username: String,
     password: String,
     invitation: Option<String>,
@@ -49,7 +74,7 @@ pub async fn team_register(
     }
     state
         .teams
-        .registration_request(&server, Some(request))
+        .registration_request(&server, backup_server, Some(request))
         .await
 }
 #[tauri::command]
@@ -57,10 +82,14 @@ pub async fn team_login(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     server: String,
+    backup_server: Option<String>,
     username: String,
     password: String,
 ) -> Result<team::Status> {
-    let result = state.teams.login(&app, server, username, password).await?;
+    let result = state
+        .teams
+        .login(&app, server, backup_server, username, password)
+        .await?;
     state.private_sync.account_changed(&app)?;
     Ok(result)
 }
@@ -70,6 +99,7 @@ pub async fn team_logout(app: tauri::AppHandle, state: State<'_, AppState>) -> R
 }
 #[tauri::command]
 pub async fn team_refresh(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<()> {
+    state.teams.network_changed();
     state.teams.refresh_authorization(&app).await
 }
 #[tauri::command]
@@ -528,5 +558,21 @@ pub fn search_scoped_content(
 }
 
 pub fn start(app: &tauri::AppHandle) {
-    app.state::<AppState>().teams.start(app.clone());
+    let teams = &app.state::<AppState>().teams;
+    #[cfg(windows)]
+    {
+        use windows::Networking::Connectivity::{
+            NetworkInformation, NetworkStatusChangedEventHandler,
+        };
+        let weak = std::sync::Arc::downgrade(teams);
+        let _ = NetworkInformation::NetworkStatusChanged(&NetworkStatusChangedEventHandler::new(
+            move |_| {
+                if let Some(client) = weak.upgrade() {
+                    client.network_changed();
+                }
+                Ok(())
+            },
+        ));
+    }
+    teams.start(app.clone());
 }

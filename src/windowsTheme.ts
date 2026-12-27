@@ -88,13 +88,23 @@ export function useStandaloneAppearance() {
 
 let refreshTheme: (force?: boolean) => Promise<void> = async () => {};
 
-/** 隐藏的 WebView2 可能暂停动画帧。优先等一次绘制机会，超时仍允许原生窗口显示。 */
+/** rAF 发生在绘制前。首次磨砂等到下一帧再交给 DWM，隐藏时 WebView2 可能暂停 rAF。 */
+let composed = false;
 export async function prepareFirstFrame() {
   await refreshTheme();
+  const acrylic = !composed && document.documentElement.hasAttribute('data-native-acrylic');
   await new Promise<void>(resolve => {
-    const frame = requestAnimationFrame(() => { clearTimeout(fallback); resolve(); });
-    const fallback = setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, 34);
+    const finish = () => { clearTimeout(fallback); resolve(); };
+    let frame = requestAnimationFrame(() => {
+      if (acrylic) frame = requestAnimationFrame(finish);
+      else finish();
+    });
+    const fallback = setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, acrylic ? 64 : 34);
   });
+  if (acrylic) {
+    await invoke('finish_window_frame').catch(() => {});
+    composed = true;
+  }
 }
 
 /** 同一窗口的复用、聚焦和重复属性写入共享已有材质。系统配置变更才强制刷新。 */
