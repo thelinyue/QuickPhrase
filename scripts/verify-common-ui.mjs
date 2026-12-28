@@ -189,13 +189,13 @@ try {
         return fetch(input, init);
       };
     });
-    await clickNative(dialog, 'confirm', dialog.getByRole('button', { name: '确定', exact: true }), 'double-click');
+    await clickNative(dialog, 'confirm', dialog.getByRole('button', { name: '清空历史', exact: true }), 'double-click');
     await dialog.getByRole('alert').waitFor();
     assert.equal(await dialog.evaluate(() => window.__clearQA.count), 1);
     assert.equal((await invoke('get_search_history', { libraryId })).length, 10);
     await invoke('record_search_history', { libraryId, query: '确认打开后新增' });
     await dialog.evaluate(() => { window.__clearQA.fail = false; });
-    await clickNative(dialog, 'confirm', dialog.getByRole('button', { name: '确定', exact: true }));
+    await clickNative(dialog, 'confirm', dialog.getByRole('button', { name: '清空历史', exact: true }));
     await poll(() => dialog.isClosed(), '清空成功关闭');
     assert.deepEqual(await invoke('get_search_history', { libraryId }), []);
     await page.locator('.main-search-history').waitFor(); await delay(200); assert.equal(await page.getByRole('button', { name: '清空搜索记录' }).isDisabled(), true);

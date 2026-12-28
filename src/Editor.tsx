@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { call, closeWindow, useTeams } from './api';
 import { TeamEditorLoading, useLoadingPhase } from './Loading';
@@ -146,6 +146,31 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
     } catch (e) { setError(String(e)); } finally { mediaBusy.current = false; setAddingMedia(false); }
   }
   function date() { inputs.current.get(active.current)?.insert([{ kind: 'text', text: localDate() }]); }
+  // 只记录被移除的整段；恢复时插回原位置，保留其余分段后续的编辑和原生撤销历史。
+  const [removed, setRemoved] = useState<{ index: number; key: number; segment: Phrase['segments'][number] }[]>([]);
+  const focusAfterChange = useRef<number | null>(null);
+  const undoDeletion = useRef(false);
+  useLayoutEffect(() => {
+    const index = focusAfterChange.current;
+    if (index === null) return;
+    focusAfterChange.current = null;
+    inputs.current.get(index)?.focus();
+  }, [draft.segments]);
+  function removeSegment(index: number) {
+    const [key] = segmentKeys.current.splice(index, 1);
+    setRemoved([...removed, { index, key, segment: draft.segments[index] }]);
+    undoDeletion.current = true;
+    focusAfterChange.current = Math.min(index, draft.segments.length - 2);
+    update(p => p.segments.splice(index, 1));
+  }
+  function restoreSegment() {
+    const last = removed.at(-1);
+    if (!last || busy || addingMedia) return;
+    setRemoved(removed.slice(0, -1));
+    segmentKeys.current.splice(last.index, 0, last.key);
+    focusAfterChange.current = last.index;
+    update(p => p.segments.splice(last.index, 0, last.segment));
+  }
   function moveSegment(index: number, offset: number) {
     const to = index + offset;
     if (busy || addingMedia || to < 0 || to >= draft.segments.length) return;
@@ -163,12 +188,14 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
     catch (e) { setError(String(e)); } finally { busyRef.current = false; setBusy(false); }
   }
   return <section className="client-window editor-window"><Titlebar title={id ? '编辑话术' : '新增话术'} /><form className="editor-form" onSubmit={save}>
-    {!team && original && library.libraryId === libraryId && original.contentRef?.source === 'private' && privateRevision !== original.contentRef.revision && <div className="validation-error"><p>话术已更新，草稿已保留。</p><Button variant="secondary" type="button" disabled={busy} onClick={() => { segmentKeys.current = original.segments.map(() => nextKey.current++); setDraft(structuredClone(original)); setPrivateRevision(original.contentRef!.revision); }}>使用新版</Button><Button variant="secondary" type="button" disabled={busy} onClick={() => setPrivateRevision(original.contentRef!.revision)}>保留草稿，再次保存</Button></div>}
-    <div className="phrase-kind">话术类型：<label><input type="checkbox" checked disabled />{team ? `共享话术 · ${team.name}` : '个人话术'}</label></div><p className="field-hint">{team ? '保存后同步给本共享话术成员。' : '管理自己的常用话术，按分类快速查找。'}</p>
-    <div className="editor-categories"><label>请选择一级分类<select required disabled={busy} value={draft.rootId} onChange={e => update(p => { p.rootId = e.target.value; p.groupId = null; })}><option value="">请选择一级分类</option>{roots.map(c => <option key={c.id} value={c.id}>{categoryLabel(c, editorCategories)}</option>)}</select></label><label>请选择二级分类（可不选）<select disabled={busy} value={draft.groupId || ''} onChange={e => update(p => { p.groupId = e.target.value || null; })}><option value="">不选二级分类</option>{editorCategories.filter(c => c.parentId === draft.rootId).map(c => <option key={c.id} value={c.id}>{categoryLabel(c, editorCategories)}</option>)}</select></label></div>
+    {!team && original && library.libraryId === libraryId && original.contentRef?.source === 'private' && privateRevision !== original.contentRef.revision && <div className="validation-error"><p>话术已更新，草稿已保留。</p><Button variant="secondary" type="button" disabled={busy} onClick={() => { segmentKeys.current = original.segments.map(() => nextKey.current++); setRemoved([]); setDraft(structuredClone(original)); setPrivateRevision(original.contentRef!.revision); }}>使用新版</Button><Button variant="secondary" type="button" disabled={busy} onClick={() => setPrivateRevision(original.contentRef!.revision)}>保留草稿，再次保存</Button></div>}
+    <div className="phrase-kind">
+      <strong title={team?.name}>{team ? `共享话术 · ${team.name}` : '个人话术'}</strong>
+    </div>
+    <div className="editor-categories"><label>一级分类<select required disabled={busy} value={draft.rootId} onChange={e => update(p => { p.rootId = e.target.value; p.groupId = null; })}><option value="">请选择一级分类</option>{roots.map(c => <option key={c.id} value={c.id}>{categoryLabel(c, editorCategories)}</option>)}</select></label><label>二级分类（可选）<select disabled={busy} value={draft.groupId || ''} onChange={e => update(p => { p.groupId = e.target.value || null; })}><option value="">不选二级分类</option>{editorCategories.filter(c => c.parentId === draft.rootId).map(c => <option key={c.id} value={c.id}>{categoryLabel(c, editorCategories)}</option>)}</select></label></div>
     <label className="title-field" htmlFor="phrase-title">话术标题（可不填）</label>
     <div className="title-and-colors">
-      <input id="phrase-title" style={titleStyle} disabled={busy} placeholder="请输入话术标题，不超过200个字" value={draft.title} onChange={e => update(p => { p.title = e.target.value; })} />
+      <input id="phrase-title" style={titleStyle} disabled={busy} placeholder="最多 200 个字" value={draft.title} onChange={e => update(p => { p.title = e.target.value; })} />
       <ColorPicker kind="ink" label="标题色" value={phraseTitleColor(draft.color) || ''}
         defaultColor={titleStyle.color || 'var(--phrase-title-color)'} background={background}
         disabled={busy || team?.editable === false} onChange={color => update(p => { p.color = color; })} />
@@ -217,16 +244,27 @@ export function Editor({ library, id, afterId, categoryId, groupId, team }: { li
         {variable?.menu && <VariableMenu fields={fields} create={() => setVariable({ ...variable, menu: false })} insert={confirmVariable} />}
       </span>
     </div>
-    <div className="segment-editor">{draft.segments.map((segment, si) => <div className={`segment${draft.segments.length > 1 ? ' multiple' : ''}`} key={segmentKeys.current[si]} onKeyDown={e => {
+    {removed.length > 0 && <div className="segment-undo" role="status">
+      已删除第{removed[removed.length - 1].index + 1}段
+      <Button variant="text" size="compact" disabled={busy || addingMedia} onClick={restoreSegment}>撤销删除</Button>
+    </div>}
+    <div className="segment-editor" onKeyDown={e => {
+      if (!removed.length || !undoDeletion.current || !e.ctrlKey || e.shiftKey || e.altKey || e.nativeEvent.isComposing || e.key.toLowerCase() !== 'z') return;
+      e.preventDefault();
+      if (!e.repeat) restoreSegment();
+    }}>{draft.segments.map((segment, si) => <div className={`segment${draft.segments.length > 1 ? ' multiple' : ''}`} key={segmentKeys.current[si]} onKeyDown={e => {
       if (!e.altKey || e.nativeEvent.isComposing || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
       e.preventDefault(); moveSegment(si, e.key === 'ArrowUp' ? -1 : 1);
     }}>
       {draft.segments.length > 1 && <div className="segment-label"><span>第{si + 1}段</span>
-        <IconButton disabled={busy || addingMedia || !si} title="上移（Alt + ↑）" aria-label={`上移第${si + 1}段`} onClick={() => moveSegment(si, -1)}>↑</IconButton>
-        <IconButton disabled={busy || addingMedia || si === draft.segments.length - 1} title="下移（Alt + ↓）" aria-label={`下移第${si + 1}段`} onClick={() => moveSegment(si, 1)}>↓</IconButton>
-        <IconButton disabled={busy || addingMedia} aria-label={`删除第${si + 1}段`} onClick={() => { segmentKeys.current.splice(si, 1); update(p => p.segments.splice(si, 1)); active.current = 0; }}>×</IconButton>
+        <IconButton size="compact" disabled={busy || addingMedia || !si} title="上移（Alt + ↑）" aria-label={`上移第${si + 1}段`} onClick={() => moveSegment(si, -1)}><Icon name="up" /></IconButton>
+        <IconButton size="compact" disabled={busy || addingMedia || si === draft.segments.length - 1} title="下移（Alt + ↓）" aria-label={`下移第${si + 1}段`} onClick={() => moveSegment(si, 1)}><Icon name="down" /></IconButton>
+        <IconButton size="compact" danger title="删除分段" disabled={busy || addingMedia} aria-label={`删除第${si + 1}段`} onClick={() => removeSegment(si)}><Icon name="trash" /></IconButton>
       </div>}
-      <RichSegment onVariable={field => openVariable(field, si)} blocks={segment.blocks} label={`第${si + 1}段文字`} disabled={busy} ref={input => { if (input) inputs.current.set(si, input); else inputs.current.delete(si); }} onFocus={() => { active.current = si; }} onChange={blocks => update(p => { p.segments[si].blocks = blocks; })} onPasteImages={(files, at) => void pasteImages(files, si, at)} />
+      <RichSegment onVariable={field => openVariable(field, si)} blocks={segment.blocks} label={`第${si + 1}段文字`} disabled={busy} ref={input => { if (input) inputs.current.set(si, input); else inputs.current.delete(si); }} onFocus={() => { active.current = si; }} onChange={blocks => {
+        undoDeletion.current = false;
+        update(p => { p.segments[si].blocks = blocks; });
+      }} onPasteImages={(files, at) => void pasteImages(files, si, at)} />
     </div>)}</div>
     {cloudLoading && !cloudError && <p role="status">正在加载云文件…</p>}
     {(error || cloudError) && <div className="validation-error" role="alert">{cloudError || error}</div>}

@@ -26,11 +26,11 @@ export function PasswordDialog({ first = false, close, changed, windowClose }: {
 }
 
 /** 同步预览、冲突及设置共享滚动正文和固定操作区，不挤占账号页。 */
-export function AccountModal({ title, children, footer, busy, dirty = false, close }: { title: string; children: ReactNode; footer: (requestClose: () => void) => ReactNode; busy: boolean; dirty?: boolean; close: () => void }) {
+export function AccountModal({ title, children, footer, busy, dirty = false, close }: { title: string; children: ReactNode; footer?: (requestClose: () => void) => ReactNode; busy: boolean; dirty?: boolean; close: () => void }) {
   const modal = useModalClose({ close, busy: () => busy, dirty: () => dirty }); const id = useId();
   // 预览到达时仍在读取状态，控件可能暂时禁用；就绪后将焦点交给首个可操作字段或按钮。
   useEffect(() => { if (!busy && document.activeElement === modal.ref.current) modal.ref.current?.querySelector<HTMLElement>('.account-panel-body input:not(:disabled),.account-panel-body select:not(:disabled),.dialog-actions button:not(:disabled)')?.focus(); }, [busy]);
-  return <dialog ref={modal.ref} className="small-dialog account-dialog account-panel" aria-labelledby={id} onCancel={modal.onCancel} onKeyDown={modal.onKeyDown}>{modal.windowClose && <DialogWindowClose busy={!!busy} />}<DialogHeader title={title} id={id} busy={busy} close={() => void modal.requestClose()} /><div className="account-panel-body"><fieldset className="dialog-fields" disabled={busy}>{children}{modal.error && <p className="validation-error" role="alert">{modal.error}</p>}</fieldset></div><div className="dialog-actions">{footer(() => void modal.requestClose())}</div></dialog>;
+  return <dialog ref={modal.ref} className="small-dialog account-dialog account-panel" aria-labelledby={id} onCancel={modal.onCancel} onKeyDown={modal.onKeyDown}>{modal.windowClose && <DialogWindowClose busy={!!busy} />}<DialogHeader title={title} id={id} busy={busy} close={() => void modal.requestClose()} /><div className="account-panel-body"><fieldset className="dialog-fields" disabled={busy}>{children}{modal.error && <p className="validation-error" role="alert">{modal.error}</p>}</fieldset></div>{footer && <div className="dialog-actions">{footer(() => void modal.requestClose())}</div>}</dialog>;
 }
 
 /** 成功提示短暂显示；失败保留供核对，不能把成功文案渲染成红色错误。 */

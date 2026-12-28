@@ -334,6 +334,8 @@ try {
               return { widths: fields.map(r => r.width), heights: fields.map(r => r.height), sameRow: [...row.querySelectorAll('label')].every(label => { const box = label.getBoundingClientRect(); return Math.abs(box.top + box.height/2 - title.top - title.height/2) < 2; }) };
             });
             assert.equal(geometry.widths[0], geometry.widths[1]); assert.ok(geometry.widths.every(width => width <= 220)); assert.deepEqual(geometry.heights, [32, 32]); assert.equal(geometry.sameRow, true, '两个序号开关与标题同排');
+            const bindings = settings.locator('[aria-controls="sequence-bindings"][aria-expanded="false"]');
+            if (await bindings.count()) await bindings.click();
             const clear = await settings.locator('.search-shortcut-control .ui-icon-button, .sequence-binding .ui-icon-button').evaluateAll(buttons => buttons.map(el => ({ width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height, icon: !!el.querySelector('svg'), title: el.title, text: el.textContent })));
             assert.equal(clear.length, 12); assert.ok(clear.every(button => button.width === 28 && button.height === 28 && button.icon && button.title === '清除快捷键' && !button.text), '12个快捷键清除入口使用同尺寸图标与提示');
           }

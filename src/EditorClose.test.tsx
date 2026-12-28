@@ -9,7 +9,7 @@ import { CommonPhraseEditor, CommonPhraseSort } from './CommonPhrases';
 import { CompanyPickerWindow } from './CompanyPicker';
 import { DeletionWindow } from './RecycleBin';
 import { call } from './api';
-import type { CompanyFile, Library } from './types';
+import type { Library } from './types';
 
 const native = vi.hoisted(() => ({ handler: null as null | ((e: { preventDefault: () => void }) => Promise<void>), close: vi.fn(async () => {}), destroyed: vi.fn() }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ close: native.close, onCloseRequested: async (handler: typeof native.handler) => { native.handler = handler; return () => { native.handler = null; }; } }) }));
@@ -17,7 +17,6 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {}, emitTo: 
 vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ confirm: vi.fn(async () => false), open: vi.fn(async () => ['C:/资料.pdf']) }));
 vi.mock('./api', () => ({ call: vi.fn(async () => null), closeWindow: () => native.close(), useTeams: () => ({ status: { sessionEpoch: 1, companyFiles: true, user: { id: 'u' }, teams: [] }, loaded: true }) }));
-vi.mock('./CompanyFiles', () => ({ CompanyFilePicker: () => null, CloudFileTable: ({ selected, onChange }: { selected: CompanyFile[]; onChange: (files: CompanyFile[]) => void }) => <label><input type="checkbox" checked={!!selected.length} onChange={e => onChange(e.target.checked ? [{ assetId: 'asset', name: '云资料.pdf' } as CompanyFile] : [])} />选择云资料.pdf</label> }));
 const library = { libraryId: 'local', dataDir: '', settings: {} as Library['settings'], categories: [{ id: 'root', name: '话术分类', kind: 'phrase', parentId: null, position: 0, background: '' }, { id: 'files', name: '文件分类', kind: 'file', parentId: null, position: 0, background: '' }], phrases: [{ id: 'p', rootId: 'root', groupId: null, title: '原标题', color: '', background: '', shortcut: '', position: 0, segments: [{ blocks: [{ kind: 'text', text: '原正文' }] }] }], files: [], commonPhrases: [{ id: 'a', text: '甲', position: 0 }, { id: 'b', text: '乙', position: 1 }] } as Library;
 const render = (element: import('react').ReactNode) => testingRender(element, { wrapper: WindowCloseScope });
 beforeEach(() => {
@@ -94,14 +93,27 @@ it('从本机文件新建时直接选择附件并填入编辑草稿', async () =
 
 it('删除提交不能用原生关闭绕过，失败保留确认对象与回收选项', async () => {
   let fail!: (e: Error) => void; vi.mocked(call).mockImplementation(async command => command === 'delete_item' ? new Promise((_, reject) => { fail = reject; }) : null);
-  render(<DeletionWindow library={library} id="p" kind="phrase" />); fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(screen.getByRole('button', { name: '确定' })); await act(() => native.close());
+  render(<DeletionWindow library={library} id="p" kind="phrase" />); fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(screen.getByRole('button', { name: '永久删除' })); await act(() => native.close());
   expect(native.destroyed).not.toHaveBeenCalled(); await act(async () => fail(new Error('删除失败'))); expect(screen.getByRole('checkbox')).toHaveProperty('checked', false); expect(confirm).not.toHaveBeenCalled();
 });
 
 it('云文件回传期间不重复提交、不关闭，账号复核失败保留选择，重试成功再退出', async () => {
   location.hash = '#company-picker?epoch=1&limit=1&parent=editor&requestId=request'; let fail!: (e: Error) => void;
-  vi.mocked(call).mockImplementation(async command => command === 'get_team_status' ? new Promise((_, reject) => { fail = reject; }) : null);
-  render(<CompanyPickerWindow />); fireEvent.click(screen.getByRole('checkbox')); fireEvent.click(screen.getByRole('button', { name: '添加文件' })); fireEvent.click(screen.getByRole('button', { name: '添加文件' })); await act(() => native.close()); expect(native.destroyed).not.toHaveBeenCalled();
-  await act(async () => fail(new Error('账号复核失败'))); expect(screen.getByRole('checkbox')).toHaveProperty('checked', true); expect(emitTo).not.toHaveBeenCalled();
+  vi.mocked(call).mockImplementation(async command => {
+    if (command === 'get_company_files') return { files: [{ assetId: 'asset', name: '云资料.pdf', size: 3, createdAt: 0 }], version: 1, uploads: [] };
+    if (command === 'get_team_status') return new Promise((_, reject) => { fail = reject; });
+    return null;
+  });
+  render(<CompanyPickerWindow />);
+  const choice = await screen.findByRole('radio', { name: '选择 云资料.pdf' });
+  fireEvent.click(choice);
+  const add = screen.getByRole('button', { name: '添加文件' });
+  fireEvent.click(add);
+  fireEvent.click(add);
+  await act(() => native.close());
+  expect(native.destroyed).not.toHaveBeenCalled();
+  await act(async () => fail(new Error('账号复核失败')));
+  expect(choice).toHaveProperty('checked', true);
+  expect(emitTo).not.toHaveBeenCalled();
   vi.mocked(call).mockResolvedValue({ sessionEpoch: 1 }); fireEvent.click(screen.getByRole('button', { name: '添加文件' })); await waitFor(() => expect(native.destroyed).toHaveBeenCalledOnce()); expect(emitTo).toHaveBeenCalledOnce(); expect(confirm).not.toHaveBeenCalled();
 });

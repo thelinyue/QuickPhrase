@@ -262,7 +262,7 @@ try {
     let deleting = await deletion(imageId); assert.equal(await deleting.getByRole('checkbox').isChecked(), true); await deleting.screenshot({ path: path.join(evidence, 'delete-phrase.png') });
     await click(deleting.getByRole('button', { name: '取消', exact: true })); assert.ok((await invoke('get_library')).phrases.some(p => p.id === imageId)); assert.equal((await invoke('get_recycle_bin')).length, 0);
     originalImage = (await invoke('get_library')).phrases.find(p => p.id === imageId);
-    deleting = await deletion(imageId); await deleting.getByRole('button', { name: '确定', exact: true }).evaluate(el => { el.click(); el.click(); });
+    deleting = await deletion(imageId); await deleting.getByRole('button', { name: '移入回收站', exact: true }).evaluate(el => { el.click(); el.click(); });
     await page.waitForFunction(id => !document.querySelector('[data-row="' + id + '"]'), imageId);
     const records = await invoke('get_recycle_bin'); assert.equal(records.length, 1); assert.equal(records[0].kind, 'phrase');
   });
@@ -283,7 +283,7 @@ try {
     assert.deepEqual((await invoke('get_library')).phrases.find(p => p.id === imageId), originalImage);
   });
   await check('分类删除包含全部二级分类与话术，还原保留层级、排序和配色', async () => {
-    const before = await invoke('get_library'); const deleting = await deletion('客服', true); await deleting.screenshot({ path: path.join(evidence, 'delete-category.png') }); await click(deleting.getByRole('button', { name: '确定', exact: true }));
+    const before = await invoke('get_library'); const deleting = await deletion('客服', true); await deleting.screenshot({ path: path.join(evidence, 'delete-category.png') }); await click(deleting.getByRole('button', { name: '移入回收站', exact: true }));
     await recycle.getByRole('textbox', { name: '一级分类名称' }).waitFor(); assert.equal(await recycle.getByRole('textbox', { name: '一级分类名称' }).inputValue(), '客服');
     await recycle.screenshot({ path: path.join(evidence, 'recycle-category-detail.png') }); await click(recycle.getByRole('button', { name: '还原', exact: true })); await form(recycle);
     await page.getByRole('button', { name: '客服', exact: true }).waitFor(); const after = await invoke('get_library');
@@ -292,7 +292,7 @@ try {
   });
   await check('明确取消回收后永久删除话术，不增加回收记录', async () => {
     const deleting = await deletion(textId); await click(deleting.getByRole('checkbox')); assert.ok((await deleting.locator('form').textContent()).includes('删除后无法恢复'));
-    await click(deleting.getByRole('button', { name: '确定', exact: true })); await page.waitForFunction(id => !document.querySelector('[data-row="' + id + '"]'), textId); assert.equal((await invoke('get_recycle_bin')).length, 0);
+    await click(deleting.getByRole('button', { name: '永久删除', exact: true })); await page.waitForFunction(id => !document.querySelector('[data-row="' + id + '"]'), textId); assert.equal((await invoke('get_recycle_bin')).length, 0);
   });
   await check('删除后移动二级分类，逐条还原重建并复用原位置，活动内容保持已移动状态', async () => {
     const origin = await category('恢复来源'), target = await category('恢复目标'), oldGroup = await category('待恢复分组', 'phrase', origin);

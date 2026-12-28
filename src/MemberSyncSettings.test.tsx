@@ -42,11 +42,35 @@ it('本人同步未开启也可直接使用开放话术，并按当前版本停�
   await waitFor(()=>expect((screen.getByRole('button',{name:'选择成员'}) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button',{name:'选择成员'}));
   fireEvent.change(screen.getByRole('combobox',{name:'成员'}),{target:{value:'grant'}});
-  fireEvent.click(screen.getByRole('button',{name:'使用话术'}));
+  expect(screen.queryByRole('button',{name:'使用话术'})).toBeNull();
   await waitFor(()=>expect(call).toHaveBeenCalledWith('set_member_subscription',{sessionEpoch:7,request:{grantId:'grant',expectedVersion:3}}));
   rendered.unmount();overview.subscription={grantId:'grant',version:4};render(<MemberSyncSettings account={account}/>);
   fireEvent.click(await screen.findByRole('button',{name:'停止使用'}));
   await waitFor(()=>expect(call).toHaveBeenCalledWith('set_member_subscription',{sessionEpoch:7,request:{grantId:null,expectedVersion:4}}));
+});
+it('订阅改动逐次提交完整来源，失败后显示服务端状态', async () => {
+  overview.sources = { grantIds: [], hiddenIds: [], expectedVersion: 3 };
+  const initial = vi.mocked(call).getMockImplementation()!;
+  vi.mocked(call).mockImplementation(async (cmd, args) => {
+    if (cmd !== 'set_member_sources') return initial(cmd, args);
+    if (args?.expectedVersion !== 3) throw new Error('订阅发生冲突');
+    overview.sources = { grantIds: ['grant'], hiddenIds: [], expectedVersion: 4 };
+    overview.subscription = { grantId: 'grant', version: 4 };
+    return null;
+  });
+  render(<MemberSyncSettings account={account} />);
+  const open = screen.getByRole('button', { name: '选择成员' });
+  await waitFor(() => expect(open).toHaveProperty('disabled', false));
+  fireEvent.click(open);
+  const select = screen.getByRole('combobox', { name: '成员（002） 订阅状态' });
+  fireEvent.change(select, { target: { value: 'active' } });
+  await waitFor(() => expect(call).toHaveBeenCalledWith('set_member_sources', { sessionEpoch: 7, grantIds: ['grant'], hiddenIds: [], expectedVersion: 3 }));
+  await waitFor(() => expect(select).toHaveProperty('disabled', false));
+  fireEvent.change(select, { target: { value: 'hidden' } });
+  await screen.findByText(/订阅发生冲突/);
+  expect(call).toHaveBeenCalledWith('set_member_sources', { sessionEpoch: 7, grantIds: ['grant'], hiddenIds: ['grant'], expectedVersion: 4 });
+  expect(select).toHaveProperty('value', 'active');
+  expect(screen.queryByRole('button', { name: '保存订阅' })).toBeNull();
 });
 it('范围与人数在同一行，打开名单同步刷新人数并排序，关闭恢复焦点',async()=>{
   overview.sharing=grant;overview.users=[identity];

@@ -173,6 +173,30 @@ pub fn refresh(app: &tauri::AppHandle) {
 fn color(rgb: u32) -> COLORREF {
     COLORREF(rgb.swap_bytes() >> 8)
 }
+
+// 与前端的标题显示色同步。保留原色调，给深浅底和悬停态留出对比度余量。
+fn candidate_ink(rgb: u32, dark: bool) -> u32 {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    let linear = |value: u8| {
+        let channel = f64::from(value) / 255.0;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let target = if dark { 255 } else { 0 };
+    for step in 0..=10 {
+        let [r, g, b] = [r, g, b]
+            .map(|value| ((u32::from(value) * (10 - step) + target * step + 5) / 10) as u8);
+        let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+        if (dark && luminance >= 0.4) || (!dark && luminance <= 0.13) {
+            return u32::from_be_bytes([0, r, g, b]);
+        }
+    }
+    rgb
+}
+
 // 自绘快捷键候选没有 WebView，跟随系统时读取 Windows 的应用模式。
 fn dark_mode(appearance: crate::model::Appearance) -> bool {
     use crate::model::Appearance;
@@ -407,6 +431,7 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
                         u32::from_str_radix(title_color.trim_start_matches('#'), 16)
                             .ok()
                             .filter(|&c| c != 0xff5100)
+                            .map(|c| candidate_ink(c, dark))
                             .unwrap_or(foreground)
                     };
                     let body_color = if active && buffer == 0 {

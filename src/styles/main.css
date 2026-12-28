@@ -113,8 +113,8 @@
 .content-list, #search-results, .quick-search-results { --list-row-height: max(26px, calc(var(--phrase-size) + 12px)); }
 /* 虚拟列表按分组行高计算占位。缺标题或正文时居中显示已有内容，仍保留相同的点击高度。 */
 .content-list[data-double-line], .search-result-group[data-double-line] {
-  --title-height: calc(var(--phrase-size) + 7px);
-  --preview-height: calc(var(--phrase-size) + 5px);
+  --title-height: calc(var(--phrase-size) + 5px);
+  --preview-height: calc(var(--phrase-size) + 3px);
   --list-row-height: calc(var(--title-height) + var(--preview-height) + 8px);
 }
 .content-row { display: flex; height: var(--list-row-height); align-items: center; margin-inline: 5px; padding-right: 6px; border-radius: var(--theme-radius); white-space: nowrap; position: relative; cursor: default; }
@@ -307,7 +307,11 @@
 .category-tabs.auto-wrapping button[data-category-id], .category-tabs.auto-wrapping .category-rename-tab { flex-grow: 1; max-width: min(100%, 156px); }
 /* 只在末行吸收余宽，抵消自身前面的列间距，避免刚好排满时多出一行。 */
 .category-tabs.auto-wrapping::after { content: ''; flex-grow: 1000; margin-inline-start: -5px; }
-.category-tabs.auto-wrapping { height: auto; max-height: 200px; }
+/* 新增入口固定在右端，避免它单独撑出一行，顶部分类过多时在栏内滚动。 */
+[data-category-layout="auto"] .category-tabs { max-height: var(--category-limit, 200px); }
+.category-tabs.auto-wrapping { height: auto; }
+.main-search-content:not([data-category-layout="left"]) .category-tabs { padding-right: 36px; }
+.main-search-content:not([data-category-layout="left"]) .category-tabs .add-category { position: absolute; right: 5px; top: 2px; width: 26px; }
 .category-tabs.wrapping button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 /* 标签 26px、行间距 2px、上下内边距及边框共 5px。限行只设上限，分类少时让出空行。 */
 [data-category-layout="oneRow"] .category-tabs { max-height: 31px; }
@@ -395,8 +399,11 @@ button[role="option"]:focus-visible:not([aria-selected="true"]) { background: va
 
 /* 主窗工具浮在列表上方，短语在搜索框上方；实际高度同时用于滚动留白和搜索面板定位。 */
 .main-search-content { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.main-search-content .floating-tools-enabled > .content-list { padding-bottom: calc(var(--floating-tools-height, 0px) + 24px); scroll-padding-bottom: calc(var(--floating-tools-height, 0px) + 24px); }
-.main-floating-tools { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 4; display: flex; flex-direction: column; gap: 6px; max-height: calc(100% - 96px); }
+.main-search-content .floating-tools-enabled > .content-list {
+  height: calc(100% - var(--floating-tools-height, 0px) - 14px);
+  padding-bottom: 10px; scroll-padding-bottom: 4px;
+}
+.main-floating-tools { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 4; display: flex; flex-direction: column; gap: 6px; max-height: calc(100% - 90px); }
 .main-search-content .list-area:has(> .search-panel) > .main-floating-tools { max-height: calc(100% - 160px); }
 .main-floating-tools .common-phrases,
 .main-floating-tools > .search-bar,

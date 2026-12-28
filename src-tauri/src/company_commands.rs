@@ -91,10 +91,11 @@ pub fn clear_company_transfers(
     state: State<AppState>,
     session_epoch: u64,
     direction: String,
+    revisions: Option<HashMap<String, u64>>,
 ) -> Result<Vec<CompanyTransfer>> {
     state
         .teams
-        .clear_company_transfers(session_epoch, &direction)
+        .clear_company_transfers(session_epoch, &direction, revisions.as_ref())
 }
 #[tauri::command]
 pub async fn download_company_file(

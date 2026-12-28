@@ -20,6 +20,12 @@ export function DeletionWindow({ library, id, kind }: { library: Library; id: st
   const category = context.kind === 'category' ? library.categories.find(c => c.id === context.id && c.kind === 'phrase') : undefined;
   const phrase = context.kind === 'phrase' ? library.phrases.find(p => p.id === context.id) : undefined;
   const item = category || phrase;
+  const cancel = useRef<HTMLButtonElement>(null);
+  const groupCount = category && !category.parentId ? library.categories.filter(c => c.parentId === category.id).length : 0;
+  const phraseCount = category ? library.phrases.filter(p => (category.parentId ? p.groupId : p.rootId) === category.id).length : 0;
+  const scope = category?.parentId ? phraseCount + ' 条话术' : groupCount + ' 个二级分类、' + phraseCount + ' 条话术';
+  useEffect(() => { cancel.current?.focus(); }, [context, recycle]);
+  const summary = phrase && (phrase.title.trim() || textOf(phrase).trim().replace(/\s+/g, ' ').slice(0, 80) || '图片或附件话术');
   const title = category ? `删除${category.parentId ? '二级' : '一级'}分类` : '删除话术';
   useCloseGuard({ busy: () => busyRef.current });
   useEditorEscape(closeWindow);
@@ -36,11 +42,16 @@ export function DeletionWindow({ library, id, kind }: { library: Library; id: st
       busyRef.current = false; await closeWindow();
     } catch (e) { setError(String(e)); } finally { busyRef.current = false; setBusy(false); }
   }
-  return <section className="client-window deletion-window"><Titlebar title={title} minimize /><form onSubmit={e => { e.preventDefault(); void submit(); }}>
-    <h2>删除提示</h2><p>{!item ? '该内容已不存在，请关闭窗口后刷新。' : category ? `确定要删除「${category.name}」及其包含的${category.parentId ? '所有话术' : '二级分类和所有话术'}吗？` : '确定要删除该话术吗？'}{item && (recycle ? '移除到回收站后可以还原。' : '删除后无法恢复。')}</p>
+  return <section className="client-window deletion-window"><Titlebar title={title} minimize />
+    {/* 复选框上的回车不能触发表单隐式提交，永久删除必须显式激活按钮。 */}
+    <div className="deletion-body">
+    <div className="deletion-summary">
+      {item && <strong title={category?.name || summary || undefined}>{category?.name || summary}</strong>}
+      {category && <p>包含 {scope}</p>}
+      <p>{!item ? '该内容已不存在，请关闭窗口后刷新。' : recycle ? '移入回收站后可以还原。' : '永久删除后无法恢复。'}</p>
     {error && <p className="validation-error" role="alert">{error}</p>}
-    <footer><label><input type="checkbox" checked={recycle} disabled={busy} onChange={e => setRecycle(e.target.checked)} />移除到回收站</label><span /><Button variant="secondary" type="button" disabled={busy} onClick={() => void closeWindow()}>取消</Button><Button variant="primary" type="submit" danger={!recycle} busy={busy} disabled={!item}>确定</Button></footer>
-  </form></section>;
+    </div><footer><label><input type="checkbox" checked={recycle} disabled={busy} onChange={e => setRecycle(e.target.checked)} />移入回收站</label><span /><Button ref={cancel} variant="secondary" type="button" disabled={busy} onClick={() => void closeWindow()}>取消</Button><Button variant="primary" onClick={() => void submit()} danger={!recycle} busy={busy} disabled={!item}>{recycle ? '移入回收站' : '永久删除'}</Button></footer>
+  </div></section>;
 }
 
 /** 一个回收站窗口按来源切换。来源、账号和生命周期共同决定内容实例，
@@ -120,7 +131,7 @@ function RecycleContent({ library, team, status, version, onBusy }: { library: L
     setActionItem(item || null); setWithoutShortcuts(false); setError('');
     if (value !== 'empty') { setAction(value); return; }
     busyRef.current = true; setBusy(true); onBusy(true);
-    try { const rows = await read(''); if (alive.current) { setClearIds(rows.map(r => r.id)); setAction('empty'); } }
+    try { const rows = await read(''); if (alive.current && !rows.length) { notices.success('回收站已为空'); setRevision(v => v + 1); return; } if (alive.current) { setClearIds(rows.map(r => r.id)); setAction('empty'); } }
     catch (e) { if (alive.current) setMessage(String(e)); }
     finally { if (alive.current) { busyRef.current = false; setBusy(false); onBusy(false); } }
   }
@@ -150,7 +161,7 @@ function RecycleContent({ library, team, status, version, onBusy }: { library: L
   const available = !!item && !busy && !loading && !readError && !blocked;
   return <><div className="recycle-layout"><aside className="recycle-sidebar"><form className="recycle-search" onSubmit={e => { e.preventDefault(); if (busyRef.current) return; setQuery(input.trim()); setPage(0); selectRecord(''); setItems([]); setRecord(null); setLoading(true); setRevision(v => v + 1); }}><Icon name="search" /><input aria-label="搜索回收站" placeholder="输入拼音或关键词，按回车搜索" disabled={busy || blocked} value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if ((e.nativeEvent.isComposing || e.keyCode === 229) && e.key === 'Enter') e.preventDefault(); }} /><IconButton type="button" aria-label="刷新回收站" disabled={busy || blocked} onClick={() => { setDetailError(''); setRevision(v => v + 1); }}><Icon name="refresh" /></IconButton></form>
       <div className="recycle-list" role="listbox" aria-label="回收站记录">{visible.map(row => <Button variant="ghost" key={row.id} role="option" aria-selected={selected === row.id} disabled={busy} title={row.label} onClick={() => selectRecord(row.id)}><strong>{row.label || '图片或附件话术'}</strong><time dateTime={new Date(row.deletedAt).toISOString()}>{timestamp(row.deletedAt)}</time>{(row.phraseCount !== 1 || (!row.teamRecord && row.kind !== 'phrase')) && <small>{row.teamRecord ? '' : recycleLabel(row.kind) + ' · '}{row.phraseCount} 条话术</small>}</Button>)}{blocked ? <p className="recycle-empty">{status.offline ? '共享话术的回收记录需要联网查看，可以切换到个人话术。' : '请先修改初始密码。'}</p> : loading && !items.length ? <DataSkeleton key={query} kind="records" label="正在读取回收站…" /> : readError ? <LoadingError message={readError} retry={() => setRevision(v => v + 1)} /> : !items.length && (query ? <p className="recycle-empty">没有匹配的回收记录</p> : <div className="recycle-empty recycle-empty-illustrated"><img className="empty-illustration" src="/illustrations/recycle-empty.png" width="120" height="120" alt="" draggable={false} /><span>回收站为空</span></div>)}</div>
-      <footer className="recycle-pagination"><Button variant="text" danger className="recycle-clear" disabled={busy || loading || !!readError || blocked} onClick={() => void begin('empty')}>清空当前回收站</Button><span /><Button disabled={current === 0 || busy} onClick={() => { setPage(current - 1); selectRecord(items[(current - 1) * pageSize]?.id || ''); }}>上一页</Button><span className="recycle-page-number">{current + 1}／{pages}</span><Button disabled={current + 1 >= pages || busy} onClick={() => { setPage(current + 1); selectRecord(items[(current + 1) * pageSize]?.id || ''); }}>下一页</Button></footer>
+      <footer className="recycle-pagination"><Button variant="text" danger className="recycle-clear" disabled={busy || loading || !!readError || blocked || (!query && !items.length)} onClick={() => void begin('empty')}>清空当前回收站</Button><span /><Button disabled={current === 0 || busy} onClick={() => { setPage(current - 1); selectRecord(items[(current - 1) * pageSize]?.id || ''); }}>上一页</Button><span className="recycle-page-number">{current + 1}／{pages}</span><Button disabled={current + 1 >= pages || busy} onClick={() => { setPage(current + 1); selectRecord(items[(current + 1) * pageSize]?.id || ''); }}>下一页</Button></footer>
     </aside><main className="recycle-detail"><header><span>详情</span><Button variant="primary" disabled={!available} onClick={() => void begin('restore')}>还原</Button></header>
       <div className="recycle-body" key={item?.id}>
       {detailId && !detail && (detailError ? <LoadingError message={detailError} retry={() => setDetailError('')} /> : <DataSkeleton key={detailId} kind="detail" label="正在读取回收记录…" />)}

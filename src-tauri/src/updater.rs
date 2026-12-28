@@ -672,6 +672,20 @@ pub async fn open_update_window(app: tauri::AppHandle, source: tauri::Window) ->
         )
     });
     let (width, height) = available.unwrap_or((520.0, 440.0));
+    // 短说明压缩初始高度，长说明和下载进度仍由窗口内的滚动区承载。
+    let compact = app
+        .state::<AppState>()
+        .updater
+        .0
+        .lock()
+        .unwrap()
+        .status
+        .release
+        .as_ref()
+        .is_some_and(|release| {
+            release.notes.lines().count() <= 4 && release.notes.chars().count() <= 100
+        });
+    let initial_height = if compact { 320.0 } else { 440.0 };
     let frame = crate::startup::first_frame(&app, LABEL);
     let window = tauri::WebviewWindowBuilder::new(
         &app,
@@ -682,7 +696,7 @@ pub async fn open_update_window(app: tauri::AppHandle, source: tauri::Window) ->
     .transparent(true)
     .no_redirection_bitmap(true)
     .background_color(tauri::window::Color(0, 0, 0, 0))
-    .inner_size(width.min(520.0), height.min(440.0))
+    .inner_size(width.min(520.0), height.min(initial_height))
     .min_inner_size(width.min(360.0), height.min(320.0))
     .decorations(false)
     .maximizable(false)

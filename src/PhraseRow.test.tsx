@@ -58,7 +58,7 @@ describe('话术行发送规则', () => {
     const props = { index: 0, selected: false, busy: false, settings: { ...settings, theme: 'default' as const, titleColor: '#0000ff' }, onSelect: vi.fn(), onContext: vi.fn(), onDeliver: vi.fn() };
     const view = render(<PhraseRow {...props} phrase={item} query="正文" />);
     const title = () => screen.getByText('B', { selector: '.row-title' }) as HTMLElement;
-    expect(title().style.color).toBe('rgb(202, 150, 99)');
+    expect(title().style.color).toBe('rgb(121, 90, 59)');
     expect(title().style.background).toBe('rgb(255, 242, 188)');
     view.rerender(<PhraseRow {...props} phrase={{ ...item, color: '#ff5100' }} />);
     expect(title().style.color).toBe('rgb(0, 0, 255)');

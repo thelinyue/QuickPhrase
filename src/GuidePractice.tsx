@@ -56,7 +56,7 @@ export function WindowMap({ selected, open }: { selected: number; open: (target:
         <Icon name={icons[i]} />{label}{i === 0 && <><Icon name="pin" /><Icon name="menu" /></>}
       </Button>)}
     </div>
-    <section aria-live="polite"><h3>{lesson.title}</h3><p>{lesson.body}</p>
+    <section aria-live="polite"><h3 tabIndex={-1}>{lesson.title}</h3><p>{lesson.body}</p>
       {target && <Button onClick={() => open(target)}>打开{target}</Button>}</section>
   </div>;
 }

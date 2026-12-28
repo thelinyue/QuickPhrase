@@ -195,8 +195,13 @@ async function verify() {
     const root = await category('常用'); ownId = await invoke('save_phrase', { phrase: { id: '', rootId: root, groupId: null, title: '本人保留', color: '', background: '', shortcut: '', position: 0, segments: [{ blocks: [{ kind: 'text', text: '本人内容' }] }] } });
     assert.equal((await invoke('get_private_status')).enabled, false);
     const view = await settings('共享话术'); await until(() => view.getByRole('button', { name: '选择成员', exact: true }).isEnabled());
-    await click(view.getByRole('button', { name: '选择成员', exact: true })); await view.locator('dialog').getByRole('combobox', { name: /001.*订阅状态/ }).selectOption('active'); await click(view.getByRole('button', { name: '保存订阅', exact: true })); await view.locator('dialog').waitFor({ state: 'hidden' });
-    const member = await memberView(v => v.phrases.length === 1); oldKey = member.phrases[0].id;
+    await click(view.getByRole('button', { name: '选择成员', exact: true }));
+    const dialog = view.getByRole('dialog', { name: '管理订阅' });
+    await dialog.getByRole('combobox', { name: /001.*订阅状态/ }).selectOption('active');
+    const member = await memberView(v => v.phrases.length === 1);
+    await dialog.getByRole('button', { name: '关闭弹窗', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    oldKey = member.phrases[0].id;
     assert.equal(member.categories.length, 2); assert.ok(member.categories.every(c => c.readOnly)); assert.ok(!member.phrases[0].shortcut);
     const categories = page.locator('.category-tabs button:not(.add-category)'); await until(() => categories.count(), n => n === 2); assert.equal(await categories.nth(0).innerText(), '常用'); assert.match(await categories.nth(1).innerText(), /001.*只读/);
     await click(categories.nth(1)); await page.getByRole('button', { name: '二级分类', exact: true }).waitFor(); assert.equal(await page.locator('.group-edit').count(), 0);
@@ -208,7 +213,7 @@ async function verify() {
     assert.equal(member.categories.find(c => c.parentId).background, '#549eff');
     await assert.rejects(invoke('save_category', { category: { ...member.categories[0], name: '禁止修改' } }));
     await assert.rejects(invoke('save_phrase', { phrase: { ...member.phrases[0], title: '禁止修改' } }));
-    const syncLabel = await view.locator('.private-sync-settings .sync-row > strong').evaluate(el => { const range = document.createRange(); range.selectNodeContents(el); return { wrap: getComputedStyle(el).whiteSpace, lines: range.getClientRects().length }; });
+    const syncLabel = await view.locator('.private-sync-settings .sync-row > strong').evaluate(el => { const range = document.createRange(); range.selectNodeContents(el.firstChild); return { wrap: getComputedStyle(el).whiteSpace, lines: range.getClientRects().length }; });
     assert.equal(syncLabel.wrap, 'nowrap'); assert.equal(syncLabel.lines, 1);
     await view.screenshot({ path: path.join(evidence, 'account-sharing.png') }); await closeView(view);
   });
@@ -228,7 +233,9 @@ async function verify() {
       const change = async (mode) => {
         await click(view.getByRole('button',{name:'管理订阅',exact:true}));
         const dialog=view.getByRole('dialog',{name:'管理订阅'});
-        await dialog.getByRole('combobox',{name:/qa-admin.*订阅状态/}).selectOption(mode);
+        const state = dialog.getByRole('combobox',{name:/qa-admin.*订阅状态/});
+        await state.selectOption(mode);
+        await until(async () => await state.isEnabled() && await state.inputValue() === mode);
         if (mode === 'active') {
           for (const theme of ['default','green','blue','black','pink','lavender','orange','windows']) {
             const fits = await dialog.evaluate((el, theme) => {
@@ -241,7 +248,7 @@ async function verify() {
           await view.evaluate(() => document.documentElement.dataset.theme = 'default');
           await view.screenshot({path:path.join(evidence,'subscriptions.png')});
         }
-        await click(dialog.getByRole('button',{name:'保存订阅',exact:true}));
+        await dialog.getByRole('button',{name:'关闭弹窗',exact:true}).click();
         await dialog.waitFor({state:'hidden'});
         // 订阅保存后会再核对目录。等提交保护解除后再进行下一项操作或请求关窗。
         await until(() => view.getByRole('button',{name:'管理订阅',exact:true}).isEnabled());

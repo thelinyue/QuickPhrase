@@ -72,7 +72,7 @@ describe('标题背景色', () => {
     submit(); await waitFor(() => expect(saved()?.background).toBe('#ce3540'));
   });
 
-  it('两个色板选后收起，预设背景控制字色，清除后恢复原色', () => {
+  it('两个色板选后收起，预设背景控制字色，清除后恢复深浅外观字色', () => {
     render(<Editor library={paletteLibrary()} id="" afterId="" categoryId="root" groupId="" />);
     const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
     click('标题色'); click('蓝色');
@@ -81,7 +81,7 @@ describe('标题背景色', () => {
     expect(titleInput().style.color).toBe('rgb(255, 255, 255)');
     expect(screen.getByRole('button', { name: '标题色' }).getAttribute('aria-disabled')).toBe('true');
     click('背景色'); click('无背景');
-    expect(titleInput().style.color).toBe('rgb(22, 133, 255)');
+    expect(titleInput().style.color).toBe('light-dark(rgb(15, 93, 179), rgb(115, 182, 255))');
     click('标题色'); fireEvent.keyDown(document, { key: 'Escape' });
     expect(document.activeElement).toBe(screen.getByRole('button', { name: '标题色' }));
   });
@@ -91,7 +91,7 @@ describe('标题背景色', () => {
     expect(swatch()).toBe('');
     fireEvent.change(titleInput(), { target: { value: '新话术' } });
     expect(swatch()).toBe('rgb(247, 200, 67)');
-    const group = screen.getByLabelText('请选择二级分类（可不选）');
+    const group = screen.getByLabelText('二级分类（可选）');
     fireEvent.change(group, { target: { value: '' } });
     expect(swatch()).toBe('rgb(241, 129, 56)');
     fireEvent.click(screen.getByRole('button', { name: '背景色' }));
@@ -115,11 +115,11 @@ it.each(['个人', '共享'])('%s新增话术预选并保存传入的二级分�
     { id: 'other', name: '其他', kind: 'phrase', parentId: null },
   ], settings: { titleColor: '' }, phrases: [] } as unknown as Library;
   render(<Editor library={library} id="" afterId="" categoryId="root" groupId="child" team={scope === '共享' ? { teamId: 'team', name: '小组', version: 1, lifecycleVersion: 1, editable: true } as import('./types').TeamInfo : undefined} />);
-  expect((screen.getByLabelText('请选择二级分类（可不选）') as HTMLSelectElement).value).toBe('child');
+  expect((screen.getByLabelText('二级分类（可选）') as HTMLSelectElement).value).toBe('child');
   fireEvent.click(screen.getByRole('button', { name: '确定' }));
   await waitFor(() => expect(call).toHaveBeenCalledWith(scope === '共享' ? 'save_team_phrase' : 'save_phrase', expect.objectContaining(scope === '共享' ? { draft: expect.objectContaining({ phrase: expect.objectContaining({ rootId: 'root', groupId: 'child' }) }) } : { phrase: expect.objectContaining({ rootId: 'root', groupId: 'child' }) })));
-  fireEvent.change(screen.getByLabelText('请选择一级分类'), { target: { value: 'other' } });
-  expect((screen.getByLabelText('请选择二级分类（可不选）') as HTMLSelectElement).value).toBe('');
+  fireEvent.change(screen.getByLabelText('一级分类'), { target: { value: 'other' } });
+  expect((screen.getByLabelText('二级分类（可选）') as HTMLSelectElement).value).toBe('');
 });
 
 describe('行内图片编辑', () => {
@@ -355,6 +355,25 @@ it('新建变量默认自由填写，高级设置按需展开，预览试填不�
   fireEvent.click(screen.getByRole('button', { name: '确定' }));
   expect(variablesOf(saved())[0]).toMatchObject({ fill: 'free', empty: 'custom', hint: '您的姓名' });
   expect(JSON.stringify(saved())).not.toContain('测试用户');
+});
+
+it('撤销删除恢复原位置和完整内容，后续正文编辑优先使用文本撤销', () => {
+  const content: Block[] = [{ kind: 'text', text: token({ name: '客户', kind: 'text' }) }, image, { kind: 'file', path: 'C:/资料.pdf', name: '资料.pdf' }];
+  editor(content);
+  fireEvent.click(screen.getByRole('button', { name: '分段' }));
+  const second = screen.getByLabelText('第2段文字');
+  fireEvent.click(screen.getByLabelText('删除第1段'));
+  expect(document.activeElement).toBe(second);
+  expect(fireEvent.keyDown(second, { key: 'z', ctrlKey: true })).toBe(false);
+  expect(document.activeElement).toBe(screen.getByLabelText('第1段文字'));
+  fireEvent.click(screen.getByLabelText('删除第1段'));
+  second.textContent = '保留新增正文';
+  fireEvent.input(second);
+  expect(fireEvent.keyDown(second, { key: 'z', ctrlKey: true })).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: '撤销删除' }));
+  fireEvent.click(screen.getByRole('button', { name: '确定' }));
+  expect(saved().segments[0].blocks).toEqual(content);
+  expect(saved().segments[1].blocks[0]).toEqual({ kind: 'text', text: '保留新增正文' });
 });
 
 it('分段可用按钮和键盘前后移动，图片随段落保存', async () => {

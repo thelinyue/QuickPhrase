@@ -582,6 +582,7 @@ impl TeamClient {
         &self,
         epoch: u64,
         direction: &str,
+        revisions: Option<&HashMap<String, u64>>,
     ) -> Result<Vec<CompanyTransfer>> {
         if direction != "upload" && direction != "download" {
             return Err("传输类型无效。".into());
@@ -602,6 +603,8 @@ impl TeamClient {
             self.company_history.lock().unwrap().retain(|_, r| {
                 r.session_epoch != epoch
                     || r.direction != direction
+                    // 旧调用按方向清理；筛选视图只清点击时看到的版本，保留随后重试的任务。
+                    || revisions.is_some_and(|targets| targets.get(&r.asset_id) != Some(&r.revision))
                     || r.status == "传输中"
                     || (direction == "upload"
                         && !matches!(r.status.as_str(), "已完成" | "准备失败" | "已停止"))
@@ -2080,11 +2083,22 @@ mod tests {
                 .company_file_permissions
                 .can_upload = false;
         }
-        let records = client.clear_company_transfers(1, "download").unwrap();
+        let targets = HashMap::from([("download".to_string(), 0), ("running".to_string(), 1)]);
+        let records = client
+            .clear_company_transfers(1, "download", Some(&targets))
+            .unwrap();
+        assert_eq!(records.len(), 3);
+        let targets = HashMap::from([("download".to_string(), 1)]);
+        let records = client
+            .clear_company_transfers(1, "download", Some(&targets))
+            .unwrap();
         assert_eq!(records.len(), 2);
         assert!(!records.iter().any(|r| r.asset_id == "download"));
         assert_eq!(
-            client.clear_company_transfers(1, "upload").unwrap().len(),
+            client
+                .clear_company_transfers(1, "upload", None)
+                .unwrap()
+                .len(),
             2
         );
         assert!(client
@@ -2092,7 +2106,7 @@ mod tests {
             .unwrap()
             .join("content")
             .is_file());
-        assert!(client.clear_company_transfers(0, "download").is_err());
+        assert!(client.clear_company_transfers(0, "download", None).is_err());
         assert!(client.company_transfer_view(0).is_err());
         assert!(source.is_file());
     }

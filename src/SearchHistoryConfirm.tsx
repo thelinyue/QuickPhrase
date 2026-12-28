@@ -27,8 +27,8 @@ export function SearchHistoryConfirm() {
     finally { pending.current = false; setBusy(false); }
   };
   return <section className="search-history-confirm" aria-label="清空历史搜索确认" aria-busy={busy}>
-    <header><span data-tauri-drag-region>提示</span><IconButton aria-label="关闭" disabled={busy} onClick={() => void close()}><Icon name="close" /></IconButton></header>
-    <main><h2>清空提示</h2><p>是否清空历史搜索？</p>{error && <p role="alert">{error}</p>}</main>
-    <footer><Button ref={cancelRef} disabled={busy} onClick={() => void close()}>取消</Button><Button variant="primary" danger busy={busy} onClick={() => void submit()}>确定</Button></footer>
+    <header><span data-tauri-drag-region>历史搜索</span><IconButton aria-label="关闭" disabled={busy} onClick={() => void close()}><Icon name="close" /></IconButton></header>
+    <main><h2>清空全部搜索记录？</h2>{error && <p role="alert">{error}</p>}</main>
+    <footer><Button ref={cancelRef} disabled={busy} onClick={() => void close()}>取消</Button><Button variant="primary" danger busy={busy} onClick={() => void submit()}>清空历史</Button></footer>
   </section>;
 }

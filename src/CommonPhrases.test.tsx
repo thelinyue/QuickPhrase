@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { CommonDockWindow, CommonPhraseBar, commonNavigationIndex } from './CommonPhrases';
+import { CommonDockWindow, CommonPhraseBar, CommonPhraseEditor, CommonPhraseSort, commonNavigationIndex } from './CommonPhrases';
 import { call, useTeams } from './api';
 import type { Library, Settings } from './types';
 
@@ -19,6 +19,37 @@ function bar(mode: Settings['commonSingleClick'] = 'select', compact = false, bu
   render(<CommonPhraseBar library={library} compact={compact} busy={busy} onDeliver={onDeliver} onError={vi.fn()} />);
   return onDeliver;
 }
+it('短语组字期间保留原文，超长时禁止回车提交并按 Unicode 字符计数', () => {
+  render(<CommonPhraseEditor library={{ commonPhrases: [] } as unknown as Library} id="" />);
+  const input = screen.getByLabelText('短语内容') as HTMLInputElement;
+  const text = '你'.repeat(15) + '😀';
+  fireEvent.compositionStart(input);
+  fireEvent.change(input, { target: { value: text + '尾' } });
+  expect(screen.queryByRole('alert')).toBeNull();
+  fireEvent.compositionEnd(input);
+  expect(input.value).toBe(text + '尾');
+  expect(screen.getByRole('alert').textContent).toContain('超出 1 个字');
+  fireEvent.submit(input.form!);
+  expect(call).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: text } });
+  expect((screen.getByRole('button', { name: '确定' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('键盘排序跟随焦点，多选整体移动后显示数量', () => {
+  const commonPhrases = ['甲', '乙', '丙'].map((text, position) => ({ id: text, text, position }));
+  render(<CommonPhraseSort library={{ commonPhrases } as Library} />);
+  const [first, second] = screen.getAllByRole('option');
+  fireEvent.keyDown(first, { key: ' ' });
+  second.focus();
+  fireEvent.keyDown(second, { key: 'ArrowDown', altKey: true });
+  expect(screen.getAllByRole('option').map(el => el.textContent)).toEqual(['甲', '丙', '乙']);
+  expect(document.activeElement).toBe(second);
+  fireEvent.keyDown(first, { key: ' ', ctrlKey: true });
+  fireEvent.keyDown(first, { key: 'ArrowDown', altKey: true });
+  expect(screen.getByRole('status').textContent).toContain('已选 2 项');
+  expect(screen.getAllByRole('option').map(el => el.textContent)).toEqual(['丙', '甲', '乙']);
+});
+
 describe('常用短语单击插入和双击发送', () => {
   it.each([false, true])('左右邻项和上下最近项导航，Enter发送防长按，横条=%s', compact => {
     const onDeliver=vi.fn(); const library={commonPhrases:[{id:'A',text:'第一项',position:0},{id:'B',text:'第二项',position:1},{id:'C',text:'下一行',position:2}],settings:{commonSingleClick:'select',commonHeight:144,dockCommonRows:0}} as Library;

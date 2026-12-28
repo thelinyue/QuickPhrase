@@ -11,24 +11,39 @@ import { useNotices } from './notices';
 import { useCloseGuard } from './close';
 import { syncTime, teamRoleLabel, type DeletedTeam, type TeamAssetCleanup, type TeamInfo, type TeamMember, type TeamMemberIdentity, type TeamMembers, type TeamRole, type TeamUser } from './types';
 
+function positionTeamActions(details: HTMLDetailsElement | null) {
+  if (!details?.open) return;
+  const menu = details.querySelector<HTMLElement>('.context-menu');
+  if (!menu) return;
+  const rect = details.getBoundingClientRect();
+  const viewport = details.closest('.management-content')?.getBoundingClientRect();
+  if (viewport && (rect.bottom <= viewport.top || rect.top >= viewport.bottom)) {
+    details.open = false;
+    return;
+  }
+  menu.style.left = Math.max(4, rect.right - menu.offsetWidth) + 'px';
+  menu.style.top = (rect.bottom + menu.offsetHeight + 4 <= innerHeight ? rect.bottom + 2 : rect.top - menu.offsetHeight - 2) + 'px';
+}
+
 type Page = 'list' | 'members' | 'deleted';
 
 /** 管理窗口只维护表单草稿，服务端负责授权和事务；账号切换后旧人员响应与表单全部失效。 */
 export function TeamManagementWindow({ mode, tab = '', teamId: initialTeam = '' }: { mode?: 'users' | 'teams'; tab?: string; teamId?: string }) {
   const { status, version, loaded: statusReady } = useTeams(); const user = status.user;
   const available = !!user && !user.mustChangePassword && !status.offline;
+  useEffect(() => {
+    const reposition = () => positionTeamActions(document.querySelector('.team-more[open]'));
+    window.addEventListener('resize', reposition);
+    return () => window.removeEventListener('resize', reposition);
+  }, []);
   const usersPage = mode === 'users' || (!mode && tab === 'users');
   const [page, setPage] = useState<Page>(tab === 'deleted' ? 'deleted' : initialTeam ? 'members' : 'list');
   const [teamId, setTeamId] = useState(initialTeam); const team = status.teams.find(t => t.teamId === teamId);
   const manageable = !!team && (user?.admin || team.role === 'manager');
   const [users, setUsers] = useState<TeamUser[]>([]); const [deleted, setDeleted] = useState<DeletedTeam[] | null>(null); const [cleanup, setCleanup] = useState<TeamAssetCleanup[]>([]);
-  const [base, setBase] = useState<TeamMembers | null>(null); const [draft, setDraft] = useState<TeamMember[]>([]); const [latest, setLatest] = useState<TeamMembers | null>(null);
-  const [dirty, setDirty] = useState(false); const dirtyRef = useRef(false); dirtyRef.current = dirty;
-  useEffect(() => {
-    if (!dirtyRef.current || !base) return;
-    const changed = draft.length !== base.members.length || draft.some(row => !base.members.some(member => member.userId === row.userId && member.role === row.role));
-    dirtyRef.current = changed; setDirty(changed);
-  }, [draft, base]);
+  const [base, setBase] = useState<TeamMembers | null>(null);
+  const [pendingMembers, setPendingMembers] = useState<TeamMember[]>();
+  const memberRead = useRef(0);
   const [busy, setBusy] = useState(false); const busyRef = useRef(false); const [password, setPassword] = useState(false);
   const notices = useNotices();
   const setMessage = (text: string, error = false) => { if (!text) notices.clear(); else notices.show(text, error ? 'error' : 'success'); }; const [dialog, setDialog] = useState<DialogSpec | null>(null);
@@ -45,7 +60,6 @@ export function TeamManagementWindow({ mode, tab = '', teamId: initialTeam = '' 
   const dialogAllowed = useRef<() => boolean>(() => true); const moreRef = useRef<HTMLDivElement>(null);
   const lastAccount = useRef('');
   const pendingCreate = useRef(tab === 'create' && !usersPage);
-  const baseRef = useRef(base); baseRef.current = base;
   const online = () => !!statusRef.current.user && !statusRef.current.user.mustChangePassword && !statusRef.current.offline;
   const mayManage = (selected: TeamInfo) => statusRef.current.teams.some(t => t.teamId === selected.teamId && t.lifecycleVersion === selected.lifecycleVersion && (statusRef.current.user?.admin || t.role === 'manager'));
   function finishEdit(focus = true) {
@@ -66,8 +80,8 @@ export function TeamManagementWindow({ mode, tab = '', teamId: initialTeam = '' 
     if (accountRef.current !== scope || !online() || !statusRef.current.user?.admin) return;
     finishEdit(false); setMembershipUser(''); setMore(false); action();
   }
-  useCloseGuard({ busy: () => busyRef.current || discarding.current, dirty: () => dirtyRef.current || !!(editRef.current && editRef.current.value !== editRef.current.original), beforeClose: async () => {
-    finishEdit(false); dirtyRef.current = false; setDirty(false); return true;
+  useCloseGuard({ busy: () => busyRef.current || discarding.current, dirty: () => !!(editRef.current && editRef.current.value !== editRef.current.original), beforeClose: async () => {
+    finishEdit(false); return true;
   } });
   async function saveInline() {
     const current = editRef.current;
@@ -85,17 +99,13 @@ export function TeamManagementWindow({ mode, tab = '', teamId: initialTeam = '' 
       finishEdit(); setMessage('账号资料已更新');
     });
   }
-  async function discardAllowed() { return !dirtyRef.current || await confirm('放弃未保存的成员调整？', { title: '未保存的成员调整', kind: 'warning' }); }
-  async function navigate(next: Page, id = teamId) {
-    if (next === page && id === teamId) return;
-    const scope = account;
-    if (busyRef.current || !await discardAllowed()) return;
-    if (accountRef.current !== scope) return;
-    dirtyRef.current = false; setDirty(false); setBase(null); setDraft([]); setLatest(null); setDialog(null); setPage(next); setTeamId(id); setQuery(''); setOffset(0);
+  function navigate(next: Page, id = teamId) {
+    if (busyRef.current || (next === page && id === teamId)) return;
+    setBase(null); setDialog(null); setPage(next); setTeamId(id); setQuery(''); setOffset(0);
   }
   navigationRef.current = async (tab, id) => {
-    await navigate(tab === 'deleted' ? 'deleted' : id ? 'members' : 'list', id);
-    if (tab === 'create' && !busyRef.current && !dirtyRef.current && online() && (statusRef.current.user?.admin || statusRef.current.user?.canCreateTeams)) createOrRename();
+    navigate(tab === 'deleted' ? 'deleted' : id ? 'members' : 'list', id);
+    if (tab === 'create' && !busyRef.current && online() && (statusRef.current.user?.admin || statusRef.current.user?.canCreateTeams)) createOrRename();
   };
   useEffect(() => {
     let disposed = false; const stops: (() => void)[] = [];
@@ -105,15 +115,15 @@ export function TeamManagementWindow({ mode, tab = '', teamId: initialTeam = '' 
   useEffect(() => {
     // 首次授权到达后才使用入口共享话术；切号或退出后不能恢复上个账号的入口上下文。
     const first = !lastAccount.current && !!user;
-    setUsers([]); setDeleted(null); setCleanup([]); setBase(null); setDraft([]); setLatest(null); setDialog(null); setDirty(false); dirtyRef.current = false; setPage(first && initialTeam ? 'members' : first && tab === 'deleted' ? 'deleted' : 'list'); setTeamId(first ? initialTeam : ''); if (user) lastAccount.current = account; setUsersReady(false); setPassword(false); setMore(false); setMessage(''); setQuery(''); setOffset(0);
+    setUsers([]); setDeleted(null); setCleanup([]); setBase(null); setPendingMembers(undefined); setDialog(null); setPage(first && initialTeam ? 'members' : first && tab === 'deleted' ? 'deleted' : 'list'); setTeamId(first ? initialTeam : ''); if (user) lastAccount.current = account; setUsersReady(false); setPassword(false); setMore(false); setMessage(''); setQuery(''); setOffset(0);
   }, [account]);
   useEffect(() => { finishEdit(false); setMembershipUser(''); setMore(false); }, [account, available, user?.admin]);
   useEffect(() => { if (!user?.admin && page === 'deleted') setPage('list'); }, [user?.admin, page]);
   useEffect(() => {
-    if (user && page === 'members' && (!team || !manageable)) { setTeamId(''); setPage('list'); setDialog(null); setBase(null); setDraft([]); setLatest(null); setDirty(false); dirtyRef.current = false; }
+    if (user && page === 'members' && (!team || !manageable)) { setTeamId(''); setPage('list'); setDialog(null); setBase(null); setPendingMembers(undefined); }
   }, [status.teams, teamId, page, manageable, team, user]);
   useEffect(() => {
-    setBase(null); setDraft([]); setLatest(null); setDirty(false); dirtyRef.current = false; setDialog(null);
+    setBase(null); setPendingMembers(undefined); setDialog(null);
   }, [teamId, team?.lifecycleVersion]);
   useEffect(() => { if (dialog && (!online() || !dialogAllowed.current())) setDialog(null); }, [status, dialog]);
   useEffect(() => {
@@ -147,16 +157,22 @@ export function TeamManagementWindow({ mode, tab = '', teamId: initialTeam = '' 
     }
     return () => { active = false; };
   }, [account, user?.admin, available, page, usersPage, revision, version]);
-  useEffect(() => {
-    let active = true;
+  async function readMembers() {
+    const request = ++memberRead.current;
     setMembersError('');
-    if (usersPage || page !== 'members' || !available || !manageable || !team) { setBase(null); setDraft([]); setDirty(false); dirtyRef.current = false; return; }
-    void call<TeamMembers>('team_admin', { action: 'members', teamId }).then(value => {
-      if (!active) return;
-      if (dirtyRef.current) { if (baseRef.current?.membershipVersion !== value.membershipVersion) setLatest(value); }
-      else { setBase(value); setDraft(value.members); setLatest(null); }
-    }).catch(e => { if (active) setMembersError(String(e)); });
-    return () => { active = false; };
+    try {
+      const value = await call<TeamMembers>('team_admin', { action: 'members', teamId, sessionEpoch: status.sessionEpoch });
+      if (request === memberRead.current) setBase(value);
+    } catch (e) {
+      if (request === memberRead.current) { setBase(null); setMembersError(String(e)); }
+    }
+  }
+  useEffect(() => {
+    if (usersPage || page !== 'members' || !available || !manageable || !team) {
+      setBase(null); setPendingMembers(undefined); return;
+    }
+    void readMembers();
+    return () => { ++memberRead.current; };
   }, [account, available, page, usersPage, teamId, manageable, team?.membershipVersion, team?.lifecycleVersion, revision]);
   async function submit<T>(action: string, request?: unknown, targetTeam = teamId, id?: string): Promise<T> {
     const scope = account;
@@ -179,17 +195,17 @@ export function TeamManagementWindow({ mode, tab = '', teamId: initialTeam = '' 
     </>, onSubmit: async f => {
       const request = { username: String(f.get('username')), displayName: String(f.get('displayName')), contact: String(f.get('contact')), ...(!person ? { password: String(f.get('password')) } : {}) };
       await submit(person ? 'update-user' : 'create-user', request, '', person?.id);
-      setMessage(person ? '账号资料已更新' : '账号已创建，需要共享时可加入共享话术');
+      setMessage(person ? '账号资料已更新' : '账号已创建');
     } }, () => !!statusRef.current.user?.admin);
   }
   function resetPassword(person: TeamUser) {
     showDialog({ title: `重置密码 · ${person.username}`, submit: '重置', className: 'account-dialog', fields: <><p>重置后需重新登录并改密。</p><PasswordField label="新初始密码" name="password" autoFocus generate /></>, onSubmit: async f => { await submit('update-user', { password: String(f.get('password')) }, '', person.id); setMessage('初始密码已重置'); } }, () => !!statusRef.current.user?.admin);
   }
   function createOrRename(rename = false, selected = team) {
-    showDialog({ title: rename ? '重命名共享话术' : '新建共享话术', submit: rename ? '保存' : '创建', className: 'account-dialog', fields: <><label>共享话术名称<input name="name" maxLength={40} required defaultValue={rename ? selected?.name : ''} autoFocus /></label>{!rename && !user?.admin && <p>创建后你是管理员，可添加已有用户名。</p>}</>, onSubmit: async f => {
+    showDialog({ title: rename ? '重命名共享话术' : '新建共享话术', submit: rename ? '保存' : '创建', className: 'account-dialog', fields: <><label>共享话术名称<input name="name" maxLength={40} required defaultValue={rename ? selected?.name : ''} autoFocus /></label>{!rename && !user?.admin && <p>创建后你是管理员。</p>}</>, onSubmit: async f => {
       const id = await submit<string>(rename ? 'update-team' : 'create-team', { name: String(f.get('name')), ...(rename ? { expectedLifecycleVersion: selected?.lifecycleVersion } : {}) }, rename ? selected?.teamId : '');
       if (!rename) { setPage('members'); setTeamId(id); setQuery(''); setOffset(0); await emitTo('main', 'team-scope-navigation', { teamId: id }); }
-      setMessage(rename ? '共享话术名称已更新' : '共享话术已创建，请添加成员');
+      setMessage(rename ? '共享话术名称已更新' : '共享话术已创建');
     } }, () => rename ? !!selected && mayManage(selected) : !!(statusRef.current.user?.admin || statusRef.current.user?.canCreateTeams));
   }
   useEffect(() => {
@@ -197,31 +213,39 @@ export function TeamManagementWindow({ mode, tab = '', teamId: initialTeam = '' 
     pendingCreate.current = false;
     if (user?.admin || user?.canCreateTeams) createOrRename();
   }, [account, available]);
-  function changeMember(id: string, role: TeamRole | '') {
-    setDraft(rows => role ? rows.map(m => m.userId === id ? { ...m, role } : m) : rows.filter(m => m.userId !== id)); setDirty(true); dirtyRef.current = true;
-  }
-  function addIdentity(identity: TeamMemberIdentity) {
-    if (draft.some(m => m.userId === identity.userId)) { setMessage('该用户名已在本库或待保存列表中', true); return; }
-    setDraft(rows => [...rows, { ...identity, teamId, role: 'member' }]); setDirty(true); dirtyRef.current = true;
-  }
-  async function saveMembers() {
-    if (!base || !team) return;
-    const scope = account;
-    const valid = () => accountRef.current === scope && online() && mayManage(team);
+  // 服务端按完整名单和版本写入。每次只修改一处，成功和冲突都重新读取，避免拿筛选结果覆盖其他成员。
+  async function saveMembers(members: TeamMember[]) {
+    if (!team || !base) return;
+    const valid = () => accountRef.current === account && online() && mayManage(team);
+    if (!valid()) throw new Error('账号或权限已变化，请重新操作。');
+    setPendingMembers(members);
     try {
-      await submit('set-members', { expectedMembershipVersion: base.membershipVersion, expectedLifecycleVersion: base.lifecycleVersion, members: draft.map(({ userId, teamId, role }) => ({ userId, teamId, role })) });
-      if (!valid()) return;
-      dirtyRef.current = false; setDirty(false); setRevision(v => v + 1); setMessage('成员与角色已保存');
-    } catch (e) {
-      if (!valid()) return;
-      setMessage(String(e), true);
-      try { const value = await call<TeamMembers>('team_admin', { action: 'members', teamId }); if (valid() && value.membershipVersion !== base.membershipVersion) setLatest(value); } catch { /* 保留草稿，权限失效由状态通知撤下管理入口。 */ }
+      await call('team_admin', { action: 'set-members', teamId, sessionEpoch: status.sessionEpoch, request: {
+        expectedMembershipVersion: base.membershipVersion, expectedLifecycleVersion: base.lifecycleVersion,
+        members: members.map(({ userId, teamId, role }) => ({ userId, teamId, role })),
+      } });
+    } catch (error) {
+      if (valid()) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(message.replace('请刷新后比较；当前草稿已保留', '请核对最新名单后重试'));
+      }
+    } finally {
+      if (valid()) await readMembers();
+      setPendingMembers(undefined);
     }
+  }
+  function changeMember(member: TeamMember, role?: TeamRole) {
+    if (!base || !team || role === member.role) return;
+    void run(async () => {
+      if (!role && !await confirm('将「' + member.username + '」移出「' + team.name + '」？', { title: '移出成员', kind: 'warning' })) return;
+      await saveMembers(role ? base.members.map(m => m.userId === member.userId ? { ...m, role } : m)
+        : base.members.filter(m => m.userId !== member.userId));
+    });
   }
   function transfer() {
     if (!team || !base) return;
     const candidates = base.members.filter(m => !m.disabled && m.role !== 'manager');
-    if (!candidates.length) { setMessage('请先添加并保存一名在用成员', true); return; }
+    if (!candidates.length) { setMessage('请先添加一名在用成员', true); return; }
     showDialog({ title: `移交管理员 · ${team.name}`, submit: '确认移交', className: 'account-dialog', fields: <><label>接收人<select name="target" required>{candidates.map(m => <option key={m.userId} value={m.userId}>{m.username}{m.displayName ? ` · ${m.displayName}` : ''}</option>)}</select></label><p>移交后，你将成为查看者。</p></>, onSubmit: async f => {
       const target = candidates.find(m => m.userId === f.get('target'));
       if (!target) throw new Error('请选择有效接收人。');
@@ -257,13 +281,13 @@ export function TeamManagementWindow({ mode, tab = '', teamId: initialTeam = '' 
   }
   function addMember() {
     if (!base || !team) return;
-    showDialog({ title: '添加成员', submit: '添加', className: 'account-dialog', fields: user?.admin ? <label>用户名<select name="user" required defaultValue=""><option value="" disabled>选择已有用户名</option>{users.filter(u => !u.admin && !u.disabled && !draft.some(m => m.userId === u.id)).map(u => <option key={u.id} value={u.id}>{u.username}{u.displayName ? ` · ${u.displayName}` : ''}</option>)}</select></label> : <label>用户名<input name="username" placeholder="输入完整用户名" maxLength={64} required autoFocus /></label>, onSubmit: async form => {
+    showDialog({ title: '添加成员', submit: '添加', className: 'account-dialog', fields: user?.admin ? <label>用户名<select name="user" required defaultValue=""><option value="" disabled>选择已有用户名</option>{users.filter(u => !u.admin && !u.disabled && !base.members.some(m => m.userId === u.id)).map(u => <option key={u.id} value={u.id}>{u.username}{u.displayName ? ` · ${u.displayName}` : ''}</option>)}</select></label> : <label>用户名<input name="username" placeholder="输入完整用户名" maxLength={64} required autoFocus /></label>, onSubmit: async form => {
       const person = users.find(u => u.id === form.get('user'));
       const identity = user?.admin ? person && { userId: person.id, username: person.username, displayName: person.displayName, disabled: person.disabled } : await call<TeamMemberIdentity>('team_admin', { action: 'lookup-member', teamId, request: { username: String(form.get('username')).trim() } });
       if (!identity || identity.disabled) throw new Error('请选择已启用的用户名。');
       if (accountRef.current !== account || !online() || !mayManage(team)) throw new Error('账号或权限已变化，请重新操作。');
-      if (draft.some(m => m.userId === identity.userId)) throw new Error('该用户名已在本库。');
-      addIdentity(identity);
+      if (base.members.some(m => m.userId === identity.userId)) throw new Error('该用户名已在本库。');
+      await saveMembers([...base.members, { ...identity, teamId, role: 'member' }]);
     } }, () => mayManage(team));
   }
   async function backup() {
@@ -276,7 +300,7 @@ export function TeamManagementWindow({ mode, tab = '', teamId: initialTeam = '' 
   const hasManaged = status.teams.some(t => t.role === 'manager');
   const filteredUsers = users.filter(u => `${u.username} ${u.displayName} ${u.contact}`.toLowerCase().includes(term) && (filter === 'all' || (filter === 'disabled' ? u.disabled : !u.disabled)));
   const filteredTeams = status.teams.filter(t => t.name.toLowerCase().includes(term) && (user?.admin || !hasManaged || groupFilter === 'all' || t.role === 'manager'));
-  const filteredMembers = draft.filter(m => `${m.username} ${m.displayName}`.toLowerCase().includes(term));
+  const filteredMembers = (pendingMembers ?? base?.members ?? []).filter(m => `${m.username} ${m.displayName}`.toLowerCase().includes(term));
   const filteredDeleted = (deleted || []).filter(t => t.name.toLowerCase().includes(term));
   const count = usersPage ? filteredUsers.length : page === 'members' ? filteredMembers.length : page === 'deleted' ? filteredDeleted.length : filteredTeams.length;
   const lastPage = Math.max(0, Math.ceil(count / 20) - 1), currentPage = Math.min(offset, lastPage);
@@ -307,9 +331,24 @@ export function TeamManagementWindow({ mode, tab = '', teamId: initialTeam = '' 
       />)}
         {loadingState}
         {!waiting && !readError && !filteredUsers.length && <p className="management-empty">没有匹配的用户名</p>}
-      </div></> : page === 'list' ? <><div className="management-toolbar">{search('搜索共享话术', '搜索共享话术')}{!user?.admin && hasManaged && <select aria-label="共享话术范围" value={groupFilter} onChange={e => { setGroupFilter(e.target.value); setOffset(0); }}><option value="managed">可管理的共享话术</option><option value="all">全部已加入共享话术</option></select>}{(user?.admin || user?.canCreateTeams) && <Button variant="primary" disabled={busy} onClick={() => createOrRename()}>新建共享话术</Button>}{user?.admin && <Button disabled={busy} onClick={() => void navigate('deleted')}>已删除共享话术</Button>}</div><div className="management-content"><table className="team-table management-groups"><thead><tr><th>共享话术名称</th><th>成员数</th><th>我的角色</th><th>操作</th></tr></thead><tbody>{rows(filteredTeams).map(t => <tr key={t.teamId}><td>{t.name}<small>最近同步：{syncTime(status.teamSyncTimes?.[t.teamId])}</small></td><td>{t.memberCount ?? '—'}</td><td>{user?.admin ? '服务管理员' : teamRoleLabel(t.role)}</td><td><div className="management-row-actions">{user?.admin || t.role === 'manager' ? <><Button variant="text" disabled={busy} onClick={() => void navigate('members', t.teamId)}>管理成员</Button><Button variant="text" disabled={busy} onClick={() => createOrRename(true, t)}>重命名</Button><Button variant="text" danger disabled={busy} onClick={() => void run(() => deleteTeam(t))}>删除整组共享话术</Button></> : <Button variant="text" disabled={busy} onClick={() => void run(() => leave(t))}>退出共享话术</Button>}</div></td></tr>)}</tbody></table>{!filteredTeams.length && <p className="management-empty">{term ? '没有匹配的共享话术' : '暂无共享话术'}</p>}</div>{pagination}</> : page === 'members' && team && manageable ? <><div className="management-toolbar"><Button disabled={busy} onClick={() => void navigate('list')}>返回</Button><strong className="management-current-team" title={team.name}>{team.name}</strong>{search('搜索成员', '搜索用户名、昵称')}<Button variant="primary" disabled={busy || !base || (!!user?.admin && !usersReady)} onClick={addMember}>添加成员</Button></div><div className="management-content"><div className="management-member-summary"><span>{base ? `${base.memberCount} 名成员` : ''}</span>{!user?.admin && <><Button variant="text" disabled={busy || dirty || !base} onClick={transfer}>移交管理员</Button><Button variant="text" disabled title="请先移交管理员，再退出">退出共享话术</Button><span className="account-hint">先移交，再退出。</span></>}</div><table className="team-table management-members"><thead><tr><th>用户名</th><th>昵称</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows(filteredMembers).map(m => <tr key={m.userId}><td>{m.username}{m.userId === user?.id && <small>本人</small>}</td><td>{m.displayName || '—'}</td><td><select aria-label={`${m.username}的共享话术角色`} value={m.role} disabled={busy || (!user?.admin && m.role === 'manager')} onChange={e => changeMember(m.userId, e.target.value as TeamRole)}><option value="member">查看者</option><option value="editor">编辑者</option>{(user?.admin || m.role === 'manager') && <option value="manager">库管理员</option>}</select></td><td>{m.disabled ? '已停用' : '已启用'}</td><td><Button variant="text" danger disabled={busy || (!user?.admin && m.role === 'manager')} onClick={() => changeMember(m.userId, '')}>移出</Button></td></tr>)}</tbody></table>
+      </div></> : page === 'list' ? <><div className="management-toolbar">{search('搜索共享话术', '搜索共享话术')}{!user?.admin && hasManaged && <select aria-label="共享话术范围" value={groupFilter} onChange={e => { setGroupFilter(e.target.value); setOffset(0); }}><option value="managed">可管理的共享话术</option><option value="all">全部已加入共享话术</option></select>}{(user?.admin || user?.canCreateTeams) && <Button variant="primary" disabled={busy} onClick={() => createOrRename()}>新建共享话术</Button>}{user?.admin && <Button disabled={busy} onClick={() => void navigate('deleted')}>已删除共享话术</Button>}</div><div className="management-content" onScroll={event => positionTeamActions(event.currentTarget.querySelector('details[open]'))}><table className="team-table management-groups"><thead><tr><th>共享话术名称</th><th>成员数</th><th>我的角色</th><th>操作</th></tr></thead><tbody>{rows(filteredTeams).map(t => <tr key={t.teamId}><td>{t.name}<small>{status.teamSyncTimes?.[t.teamId] == null ? '尚未同步' : '最近同步：' + syncTime(status.teamSyncTimes[t.teamId])}</small></td><td>{t.memberCount ?? '—'}</td><td>{user?.admin ? '服务管理员' : teamRoleLabel(t.role)}</td><td><div className="management-row-actions">{user?.admin || t.role === 'manager' ? <><Button variant="text" disabled={busy} onClick={() => void navigate('members', t.teamId)}>管理成员</Button><Button variant="text" disabled={busy} onClick={() => createOrRename(true, t)}>重命名</Button><details className="team-more" onToggle={event => positionTeamActions(event.currentTarget)} onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+        }} onKeyDown={event => {
+          if (event.key !== 'Escape' || !event.currentTarget.open) return;
+          event.stopPropagation();
+          event.currentTarget.open = false;
+          event.currentTarget.querySelector('summary')?.focus();
+        }}>
+          <summary className="ui-disclosure" aria-label={`${t.name}的更多操作`}>更多</summary>
+          <div className="context-menu category-context-menu">
+            <Button variant="ghost" danger disabled={busy} onClick={event => {
+              event.currentTarget.closest('details')?.removeAttribute('open');
+              void run(() => deleteTeam(t));
+            }}>删除整组共享话术</Button>
+          </div>
+        </details></> : <Button variant="text" disabled={busy} onClick={() => void run(() => leave(t))}>退出共享话术</Button>}</div></td></tr>)}</tbody></table>{!filteredTeams.length && <p className="management-empty">{term ? '没有匹配的共享话术' : '暂无共享话术'}</p>}</div>{pagination}</> : page === 'members' && team && manageable ? <><div className="management-toolbar"><Button disabled={busy} onClick={() => void navigate('list')}>返回</Button><strong className="management-current-team" title={team.name}>{team.name}</strong>{search('搜索成员', '搜索用户名、昵称')}<Button variant="primary" disabled={busy || !base || (!!user?.admin && !usersReady)} onClick={addMember}>添加成员</Button></div><div className="management-content">{!user?.admin && <div className="management-member-summary"><Button variant="text" disabled={busy || !base} onClick={transfer}>移交管理员</Button><Button variant="text" disabled title="请先移交管理员，再退出">退出共享话术</Button></div>}<table className="team-table management-members"><thead><tr><th>用户名</th><th>昵称</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows(filteredMembers).map(m => <tr key={m.userId}><td>{m.username}{m.userId === user?.id && <small>本人</small>}</td><td>{m.displayName || '—'}</td><td><select aria-label={`${m.username}的共享话术角色`} value={m.role} disabled={busy || (!user?.admin && m.role === 'manager')} onChange={e => changeMember(m, e.target.value as TeamRole)}><option value="member">查看者</option><option value="editor">编辑者</option>{(user?.admin || m.role === 'manager') && <option value="manager">库管理员</option>}</select></td><td>{m.disabled ? '已停用' : '已启用'}</td><td><Button variant="text" danger disabled={busy || (!user?.admin && m.role === 'manager')} onClick={() => changeMember(m)}>移出</Button></td></tr>)}</tbody></table>
       {loadingState}
-      {base && !readError && !filteredMembers.length && <p className="management-empty">{term ? '没有匹配的成员' : '尚未分配成员'}</p>}{latest && <div className="management-conflict" role="alert"><p>成员已变更，草稿已保留。最新：{latest.members.map(m => `${m.username}（${teamRoleLabel(m.role)}）`).join('、') || '无'}</p><Button disabled={busy} onClick={() => { setBase(latest); setDraft(latest.members); setLatest(null); setDirty(false); dirtyRef.current = false; }}>采用最新</Button></div>}</div>{pagination}<div className="management-save"><span>{dirty ? '有未保存的调整' : '尚未修改'}</span><Button disabled={busy || !dirty} onClick={() => { setDraft(base?.members || []); setDirty(false); dirtyRef.current = false; }}>取消修改</Button><Button variant="primary" disabled={busy || !dirty || !base || !!latest} onClick={() => void run(saveMembers)}>保存</Button></div></> : page === 'deleted' && user?.admin ? <><div className="management-toolbar"><Button disabled={busy} onClick={() => void navigate('list')}>返回</Button><strong>已删除共享话术</strong>{search('搜索已删除共享话术', '搜索共享话术')}<Button disabled={busy} onClick={() => setRevision(v => v + 1)}>刷新</Button></div><div className="management-content"><table className="team-table management-deleted"><thead><tr><th>共享话术</th><th>删除者／时间</th><th>成员／话术</th><th>操作</th></tr></thead><tbody>{rows(filteredDeleted).map(item => <tr key={item.teamId}><td>{item.name}</td><td>{item.deletedBy}<small>{new Date(item.deletedAt * 1000).toLocaleString()}</small></td><td>{item.memberCount} 人／{item.phraseCount} 条</td><td><div className="management-row-actions"><Button variant="text" disabled={busy} onClick={() => void run(async () => { if (await confirm(`恢复整组共享话术「${item.name}」及原成员角色？`, { title: '恢复整组共享话术' })) { await submit('restore-team', { expectedLifecycleVersion: item.lifecycleVersion }, item.teamId); setMessage('整组共享话术已恢复'); } })}>恢复整组共享话术</Button><Button variant="text" danger disabled={busy} onClick={() => purge(item)}>永久删除整组共享话术</Button></div></td></tr>)}</tbody></table>
+      {base && !readError && !filteredMembers.length && <p className="management-empty">{term ? '没有匹配的成员' : '尚未分配成员'}</p>}</div>{pagination}</> : page === 'deleted' && user?.admin ? <><div className="management-toolbar"><Button disabled={busy} onClick={() => void navigate('list')}>返回</Button><strong>已删除共享话术</strong>{search('搜索已删除共享话术', '搜索共享话术')}<Button disabled={busy} onClick={() => setRevision(v => v + 1)}>刷新</Button></div><div className="management-content"><table className="team-table management-deleted"><thead><tr><th>共享话术</th><th>删除者／时间</th><th>成员／话术</th><th>操作</th></tr></thead><tbody>{rows(filteredDeleted).map(item => <tr key={item.teamId}><td>{item.name}</td><td>{item.deletedBy}<small>{new Date(item.deletedAt * 1000).toLocaleString()}</small></td><td>{item.memberCount} 人／{item.phraseCount} 条</td><td><div className="management-row-actions"><Button variant="text" disabled={busy} onClick={() => void run(async () => { if (await confirm(`恢复整组共享话术「${item.name}」及原成员角色？`, { title: '恢复整组共享话术' })) { await submit('restore-team', { expectedLifecycleVersion: item.lifecycleVersion }, item.teamId); setMessage('整组共享话术已恢复'); } })}>恢复整组共享话术</Button><Button variant="text" danger disabled={busy} onClick={() => purge(item)}>永久删除整组共享话术</Button></div></td></tr>)}</tbody></table>
       {loadingState}
       {!waiting && !readError && !filteredDeleted.length && <p className="management-empty">没有已删除共享话术</p>}{cleanup.length > 0 && <div className="management-conflict"><strong>素材待清理</strong>{cleanup.map(item => <p key={item.teamId}>{item.name} · {item.pendingAssets} 个素材，将自动重试。</p>)}</div>}</div>{pagination}</> : <div className="management-content" />}
     </>}<AccountNotice message={notices.current?.message || ''} error={notices.current?.kind !== 'success'} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} />{dialog && sameAccount && available && (!usersPage || user?.admin) && <FormDialog spec={dialog} windowClose close={() => setDialog(null)} />}{password && sameAccount && available && user?.admin && <PasswordDialog windowClose close={() => setPassword(false)} changed={() => { if (accountRef.current === account) setMessage('密码已修改'); }} />}

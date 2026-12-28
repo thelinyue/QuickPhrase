@@ -5,22 +5,22 @@ vi.mock('./close', () => ({ useCloseGuard: vi.fn() }));
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 async function tick(ms = 300) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
 
-it('停输300ms保存，重新输入重置计时，失焦和Enter立即提交', async () => {
+it('有效输入立即提交，失焦和 Enter 不重复写入', async () => {
   vi.useFakeTimers(); const save = vi.fn(async () => true);
   render(<SettingInput label="数值" value="1" save={save} />); const input = screen.getByLabelText('数值');
-  fireEvent.change(input, { target: { value: '12' } }); await tick(250); expect(save).not.toHaveBeenCalled();
-  fireEvent.change(input, { target: { value: '123' } }); await tick(299); expect(save).not.toHaveBeenCalled();
-  await tick(1); expect(save).toHaveBeenCalledExactlyOnceWith('123');
-  fireEvent.change(input, { target: { value: '1234' } }); fireEvent.blur(input); await tick(0); expect(save).toHaveBeenLastCalledWith('1234');
-  fireEvent.change(input, { target: { value: '12345' } }); fireEvent.keyDown(input, { key: 'Enter' }); await tick(0); expect(save).toHaveBeenLastCalledWith('12345');
-  await tick(); expect(save).toHaveBeenCalledTimes(3);
+  fireEvent.change(input, { target: { value: '12' } }); await tick(0);
+  expect(save).toHaveBeenCalledExactlyOnceWith('12');
+  fireEvent.change(input, { target: { value: '123' } }); await tick(0);
+  expect(save).toHaveBeenLastCalledWith('123');
+  fireEvent.blur(input); fireEvent.keyDown(input, { key: 'Enter' }); await tick();
+  expect(save).toHaveBeenCalledTimes(2);
 });
-it('中文组字和组字回车不提交，确认组字后开始计时', async () => {
+it('中文组字和组字回车不提交，确认组字后立即提交', async () => {
   vi.useFakeTimers(); const save = vi.fn(async () => true);
   render(<SettingInput label="文字" value="" save={save} />); const input = screen.getByLabelText('文字');
   fireEvent.compositionStart(input); fireEvent.change(input, { target: { value: '中文' } });
   fireEvent.keyDown(input, { key: 'Enter', isComposing: true }); await tick(500); expect(save).not.toHaveBeenCalled();
-  fireEvent.compositionEnd(input); await tick(); expect(save).toHaveBeenCalledExactlyOnceWith('中文');
+  fireEvent.compositionEnd(input); await tick(0); expect(save).toHaveBeenCalledExactlyOnceWith('中文');
 });
 it('保存期间继续编辑，旧回执与外部快照不会覆盖新草稿', async () => {
   vi.useFakeTimers(); let finish!: (ok: boolean) => void;
@@ -41,7 +41,7 @@ it('无效或保存失败保留输入，不自动重试，Enter可明确重试',
   fireEvent.change(input, { target: { value: '2000' } }); await tick(); await tick(1000); expect(save).toHaveBeenCalledTimes(1); expect(input.value).toBe('2000');
   fireEvent.keyDown(input, { key: 'Enter' }); await tick(0); expect(save).toHaveBeenCalledTimes(2); expect(screen.queryByRole('alert')).toBeNull();
 });
-it('栏目切换准备提交尚未到时间的草稿，无效值阻止切换并聚焦', async () => {
+it('栏目切换等待输入提交，无效值阻止切换并聚焦', async () => {
   vi.useFakeTimers(); const save = vi.fn(async () => true), leave = vi.fn();
   function Page() { const prepare = useSettingsPreparation(); return <><SettingInput label="数值" value="1" validate={value => value ? '' : '不能为空'} save={save} /><button onClick={async () => { if (await prepare()) leave(); }}>切换</button></>; }
   render(<SettingsSaveScope><Page /></SettingsSaveScope>); const input = screen.getByLabelText('数值');

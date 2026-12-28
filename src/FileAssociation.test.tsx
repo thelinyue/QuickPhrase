@@ -22,7 +22,27 @@ it('切换来源先确认，取消保留本地选择，确认后清空', async (
   fireEvent.click(screen.getByRole('button', { name: '关联云文件' }));
   await waitFor(() => expect(confirm).toHaveBeenCalledOnce()); expect(screen.getByText('资料.txt')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '关联云文件' })); await screen.findByText('云资料.pdf');
-  expect(screen.queryByText('资料.txt')).toBeNull(); expect(screen.getByText('已选择 0 个文件 · 仅管理关联')).toBeTruthy();
+  expect(screen.queryByText('资料.txt')).toBeNull(); expect(screen.getByText('已选择 0 个文件')).toBeTruthy();
+});
+it('筛选后可查看并逐项移除已选文件，搜索回车不会提交关联', async () => {
+  const files = ['甲合同.pdf', '乙合同.pdf'].map((name, i) => ({ assetId: String(i), name, createdAt: i, size: 2 }));
+  vi.mocked(call).mockImplementation(async (cmd, args) => cmd === 'get_company_files'
+    ? { files: files.filter(file => file.name.includes(String(args?.query || ''))), version: 1, uploads: [] } : undefined);
+  render(<FileEditor library={library} id="" categoryId="files" />);
+  fireEvent.click(screen.getByText('关联云文件'));
+  fireEvent.click(await screen.findByLabelText('选择 甲合同.pdf'));
+  const search = screen.getByLabelText('搜索云文件') as HTMLInputElement;
+  fireEvent.change(search, { target: { value: '乙' } });
+  await waitFor(() => expect(screen.queryByLabelText('选择 甲合同.pdf')).toBeNull());
+  expect(search.form).toBeNull();
+  fireEvent.keyDown(search, { key: 'Enter', isComposing: true });
+  fireEvent.keyDown(search, { key: 'Enter' });
+  fireEvent.click(await screen.findByLabelText('选择 乙合同.pdf'));
+  fireEvent.click(screen.getByRole('button', { name: /已选择 2 个文件/ }));
+  fireEvent.click(screen.getByLabelText('移除 甲合同.pdf'));
+  expect(call).not.toHaveBeenCalledWith('add_cloud_files', expect.anything());
+  fireEvent.click(screen.getByText('确定关联'));
+  expect(call).toHaveBeenCalledWith('add_cloud_files', expect.objectContaining({ assetIds: ['1'] }));
 });
 it('云端关联直接提交身份，失败保留选择及分类，不生成话术', async () => {
   render(<FileEditor library={library} id="" categoryId="files" />);

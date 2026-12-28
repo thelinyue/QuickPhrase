@@ -392,11 +392,13 @@ describe('应用版本', () => {
 
 describe('十项序号与快捷键设置', () => {
   const shortcuts = () => ({ ...library, settings: { ...library.settings, searchHotkey: 'Q', windowHotkey: 'W', commonHotkey: 'E', sequenceHotkeys: false, sequenceDirectSend: false, sequenceBindings: Array.from({ length: 10 }, (_, i) => `Ctrl+${(i+1)%10}`), customHotkeys: true, globalPhraseHotkeys: false } });
-  it('原生关闭先提交仍在聚焦的自动保存输入，不因 Alt+F4 跳过 blur 而丢失修改', async () => {
+  it('快捷键输入立即生效，保持焦点关闭不重复提交', async () => {
     render(<SettingsWindow library={shortcuts()} initialTab="快捷键" />);
     const input = screen.getByLabelText('显示／隐藏侧栏快捷键'); input.focus(); fireEvent.change(input, { target: { value: 'R' } });
-    expect(vi.mocked(call).mock.calls.some(([command]) => command === 'patch_settings')).toBe(false);
+    await waitFor(() => expect(savedSettings.windowHotkey).toBe('R'));
+    expect(document.activeElement).toBe(input);
     await act(async () => closingWindow.handler!({ preventDefault: vi.fn() }));
+    expect(vi.mocked(call).mock.calls.filter(([command]) => command === 'patch_settings')).toHaveLength(1);
     expect(savedSettings.windowHotkey).toBe('R'); expect(closingWindow.close).toHaveBeenCalledOnce();
   });
   it.each([false, true])('连续修改后关闭会等待全部保存，失败留窗（失败=%s）', async fail => {
@@ -425,6 +427,13 @@ describe('十项序号与快捷键设置', () => {
   it('默认关闭，十项单组合键录入、单项关闭和重新录入恢复', async () => {
     render(<SettingsWindow library={shortcuts()} initialTab="快捷键" />);
     expect((screen.getByRole('checkbox', { name: '开启序号快捷键' }) as HTMLInputElement).checked).toBe(false);
+    expect(screen.queryByRole('textbox', { name: '发送序号1' })).toBeNull();
+    const toggle = screen.getByRole('button', { name: '展开序号绑定' });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: '收起序号绑定' }));
+    expect(screen.queryByRole('textbox', { name: '发送序号1' })).toBeNull();
+    fireEvent.click(toggle);
     for (let i=0;i<10;i++) expect((screen.getByLabelText(`发送序号${i+1}`) as HTMLInputElement).value).toBe(`Ctrl+${(i+1)%10}`);
     fireEvent.click(screen.getByRole('button',{name:'清除序号10快捷键'}));
     await waitFor(()=>expect((screen.getByLabelText('发送序号10') as HTMLInputElement).value).toBe(''));
@@ -436,6 +445,7 @@ describe('十项序号与快捷键设置', () => {
   it('冲突保留输入草稿与原开关，可继续修改后保存', async () => {
     vi.mocked(call).mockRejectedValue(new Error('与已有快捷键冲突，请更换。'));
     render(<SettingsWindow library={shortcuts()} initialTab="快捷键" />);
+    fireEvent.click(screen.getByRole('button', { name: /序号绑定/ }));
     fireEvent.keyDown(screen.getByLabelText('发送序号1'),{key:'2',code:'Digit2',ctrlKey:true});
     await screen.findByRole('alert'); await waitFor(()=>expect((screen.getByLabelText('发送序号1') as HTMLInputElement).value).toBe('Ctrl+2'));
     fireEvent.click(screen.getByRole('checkbox',{name:'开启序号快捷键'})); await waitFor(()=>expect((screen.getByRole('checkbox',{name:'开启序号快捷键'}) as HTMLInputElement).disabled).toBe(false));
@@ -445,6 +455,7 @@ describe('十项序号与快捷键设置', () => {
   });
   it('拒绝裸键，生效范围保留全局开关且不提供视频入口', async () => {
     render(<SettingsWindow library={shortcuts()} initialTab="快捷键" />);
+    fireEvent.click(screen.getByRole('button', { name: /序号绑定/ }));
     fireEvent.keyDown(screen.getByLabelText('发送序号1'),{key:'a',code:'KeyA'});
     expect(screen.getByRole('alert').textContent).toContain('单个组合键');
     expect(vi.mocked(call).mock.calls.filter(([name])=>name==='patch_settings')).toHaveLength(0);
@@ -593,6 +604,7 @@ it('设置搜索支持同义词、定位高亮，返回时恢复原滚动位置'
   fireEvent.keyDown(input, { key: 'Enter' });
   const slider = await screen.findByRole('slider', { name: '全局磨砂' });
   expect(slider.closest('.setting-found')).toBeTruthy();
+  expect(document.activeElement).toBe(slider);
   expect(screen.getByRole('combobox', { name: '主题风格' }).children).toHaveLength(8);
   expect(screen.queryByRole('group', { name: '主题预览' })).toBeNull();
   expect(screen.queryByText('售后回访')).toBeNull();
@@ -600,4 +612,38 @@ it('设置搜索支持同义词、定位高亮，返回时恢复原滚动位置'
   fireEvent.click(screen.getByRole('button', { name: '常用设置' }));
   await screen.findByText('应用与窗口');
   expect(container.querySelector('.settings-content')?.scrollTop).toBe(78);
+});
+
+it.each([false, true])('序号绑定搜索定位到展开按钮或首项，启用状态为 %s', async enabled => {
+  render(<SettingsWindow library={{ ...library, settings: { ...library.settings, sequenceHotkeys: enabled } }} initialTab="常用设置" />);
+  const input = screen.getByLabelText('搜索设置');
+  fireEvent.change(input, { target: { value: '序号绑定' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  const target = await screen.findByLabelText(enabled ? '发送序号1' : '展开序号绑定');
+  await waitFor(() => expect(document.activeElement).toBe(target));
+  expect(savedSettings.sequenceHotkeys).toBe(enabled);
+});
+
+it('设置搜索匹配完整标签，方向键切换同名命中后回车', async () => {
+  render(<SettingsWindow library={library} initialTab="常用设置" />);
+  const input = screen.getByLabelText('搜索设置');
+  for (const value of ['显示话术序号', '只显示标题', '只显示内容', '显示标题和内容', '精确匹配', '导入选项', '更换目录', '打开数据文件夹', '检查更新', '启动时自动检查更新', '下载线路']) {
+    fireEvent.change(input, { target: { value } });
+    expect(document.querySelector('.settings-match.active'), value).toBeTruthy();
+  }
+  fireEvent.change(input, { target: { value: '主窗口搜索' } });
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(document.activeElement?.getAttribute('data-setting')).toBe('searchHotkey'));
+});
+
+it('设置搜索将面板、分类、短语和快捷键命中定位到具体行', async () => {
+  const { container } = render(<SettingsWindow library={library} initialTab="常用设置" />);
+  const search = screen.getByLabelText('搜索设置');
+  for (const [query, key] of [['主窗口短语行数', 'commonHeight'], ['窗口自由拉宽拉窄', 'freeResize'], ['记住主窗口吸附状态', 'rememberDock'], ['二级分类', 'autoGroupColor'], ['显示／隐藏侧栏', 'windowHotkey'], ['全局生效', 'globalPhraseHotkeys']]) {
+    fireEvent.change(search, { target: { value: query } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    await waitFor(() => expect(document.activeElement?.getAttribute('data-setting')).toBe(key));
+    await waitFor(() => expect(container.querySelector(`.setting-found [data-setting="${key}"]`)).toBeTruthy());
+  }
 });

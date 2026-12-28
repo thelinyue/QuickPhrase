@@ -303,14 +303,20 @@ export function CompanyFilesPanel({ active, status }: { active: boolean; status:
     : [...(menuPosition.context ? [{ label: '缓存到本机', disabled: disabled || transfers[`download:${menuFile.assetId}`]?.status === '传输中', action: () => startTransfer(menuFile, 'download') }] : []), { label: '另存为', disabled, action: () => run(() => saveAs(menuFile)) }, { label: '生成话术', disabled, action: () => generate([menuFile]) }, ...(canRename(menuFile) ? [{ label: '重命名云文件', disabled, action: () => rename(menuFile) }] : []), ...(menuPosition.context && rights.canRecycle ? [null, { label: '删除', disabled, action: () => manage(menuFile, 'recycle') }] : [])];
   const pagination = <div className="company-pagination"><span>{!view && loading ? '—' : <>共{pageCount}页 {count}条</>}</span><IconButton aria-label="上一页" disabled={currentPage === 0} onClick={() => changePage(currentPage - 1)}>‹</IconButton><span className="company-page-number">{currentPage + 1}</span><IconButton aria-label="下一页" disabled={currentPage === pageCount - 1} onClick={() => changePage(currentPage + 1)}>›</IconButton><form onSubmit={e => { e.preventDefault(); const value = Number(jump); if (Number.isInteger(value) && value >= 1 && value <= pageCount) changePage(value - 1); }}><label>到第<input aria-label="跳转页码" inputMode="numeric" value={jump} onChange={e => setJump(e.target.value)} />页</label><Button variant="ghost" type="submit">跳转</Button></form><select aria-label="每页条数" value={pageSize} onChange={e => setPageSize(Number(e.target.value))}>{[10, 20, 50].map(n => <option key={n} value={n}>{n}条/页</option>)}</select></div>;
 
+  const finished = taskRows.filter(task => !activeTransfer(task) && task.status !== '待核对');
   async function clearFinished() {
-    for (const direction of page === 'transfers' ? ['upload', 'download'] : [page]) {
+    // 只提交当前筛选范围，包含其它分页。旧快照不能抹掉点击后到达的新进度。
+    for (const direction of new Set(finished.map(task => task.direction))) {
       if (currentEpoch.current !== epoch) return;
+      const revisions = Object.fromEntries(finished.filter(task => task.direction === direction).map(task => [task.assetId, task.revision]));
       ++transferSequence.current;
-      const records = await call<CompanyTransfer[]>('clear_company_transfers', { sessionEpoch: epoch, direction });
+      const records = await call<CompanyTransfer[]>('clear_company_transfers', { sessionEpoch: epoch, direction, revisions });
       if (currentEpoch.current !== epoch) return;
-      setTransfers(previous => mergeTransfers(Object.fromEntries(Object.entries(previous).filter(([, r]) =>
-        r.direction !== direction || activeTransfer(r) || (r.direction === 'upload' && r.status === '待核对'))), records));
+      setTransfers(previous => {
+        const retained = Object.entries(previous).filter(([, task]) =>
+          task.direction !== direction || revisions[task.assetId] !== task.revision);
+        return mergeTransfers(Object.fromEntries(retained), records);
+      });
     }
   }
   const failures = taskRows.filter(task => task.direction === 'download' && task.status === '下载失败');
@@ -342,10 +348,17 @@ export function CompanyFilesPanel({ active, status }: { active: boolean; status:
       <div className="company-toolbar">
         {page !== 'files' && <Button onClick={() => void navigate('files')}><Icon name="back" />返回</Button>}
         {page === 'recycled' && <strong>云文件回收站</strong>}
-        {!isTransfer && <>{search}{page === 'files' && filterMenu}{refreshButton}</>}
+        {!isTransfer && search}
+        {!isTransfer && (chosen.length ? <div className="company-selection-toolbar">
+          <span aria-live="polite">已选 {chosen.length} 项</span>
+          <Button variant="primary" disabled={disabled || (page === 'recycled' && !rights.canRestore)} aria-haspopup="menu" aria-expanded={menu === 'batch'}
+            onClick={e => menu === 'batch' ? setMenu('') : openMenu('batch', e)}><Icon name="menu" />批量操作</Button>
+          {page === 'files' && <Button disabled={disabled || chosen.length > 9} title="一条话术最多 9 个文件" onClick={() => generate(chosen)}>生成一条话术</Button>}
+          <Button variant="ghost" onClick={() => { setSelected([]); setMenu(''); allCheck.current?.focus(); }}>取消选择</Button>
+        </div> : <>{page === 'files' && filterMenu}{refreshButton}</>)}
         {page === 'files' && <>
           <Button onClick={() => void navigate('transfers')}><Icon name="download" />传输中心</Button>
-          {rights.canUpload && <Button variant="primary" disabled={disabled} title="可多选或拖入文件，每个文件最多 128 MB" onClick={() => void run(upload)}><Icon name="upload" />上传新文件</Button>}
+          {!chosen.length && rights.canUpload && <Button variant="primary" disabled={disabled} title="可多选或拖入文件，每个文件最多 128 MB" onClick={() => void run(upload)}><Icon name="upload" />上传新文件</Button>}
           {canViewRecycle && <details className="cloud-module-more"><summary className="ui-disclosure" aria-label="云文件更多操作"><Icon name="more" /></summary><div><Button variant="ghost" onClick={e => { e.currentTarget.closest('details')?.removeAttribute('open'); void navigate('recycled'); }}>云文件回收站</Button></div></details>}
         </>}
         {isTransfer && <>
@@ -354,14 +367,19 @@ export function CompanyFilesPanel({ active, status }: { active: boolean; status:
           {tasks.some(t => t.automatic) && <label><input type="checkbox" checked={showAutomatic} onChange={e => { setShowAutomatic(e.target.checked); setOffset(0); }} />自动缓存 ({tasks.filter(t => t.automatic).length})</label>}
           <span className="toolbar-spacer" />
           {!!failures.length && <Button disabled={disabled} onClick={() => void retryFailed()}>重试失败下载</Button>}
-          <Button disabled={busy || !status.user || !status.companyFiles} onClick={() => void run(clearFinished)} title="清空当前方向已结束记录，保留等待、准备、传输和待核对任务"><Icon name="trash" />清空</Button>
+          <Button disabled={busy || !status.user || !status.companyFiles || !finished.length} onClick={() => void run(clearFinished)}
+            title={'清空当前筛选下全部分页的 ' + finished.length + ' 条已结束记录，保留进行中和待核对任务'}>
+            <Icon name="trash" />{taskStatus === 'completed' ? '清空已完成' : '清空已结束'}
+          </Button>
         </>}
-        {page === 'recycled' && admin && <Button disabled={disabled} onClick={() => void run(clearRecycle)}>清空回收站</Button>}
+        {page === 'recycled' && !chosen.length && admin && <Button disabled={disabled} onClick={() => void run(clearRecycle)}>清空回收站</Button>}
       </div>
     {(blocked || error) && <p className="company-message" role="alert">{error || blocked}</p>}
     <AccountNotice message={notices.current?.message || ''} error={notices.current?.kind !== 'success'} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} />
-    {!isTransfer && chosen.length > 0 && <div className="company-selection-toolbar"><div className="company-menu company-batch-menu"><Button disabled={!chosen.length || busy || !!blocked || (page === 'recycled' && !rights.canRestore)} aria-haspopup="menu" aria-expanded={menu === 'batch'} onClick={e => menu === 'batch' ? setMenu('') : openMenu('batch', e)}><Icon name="menu" />批量操作</Button></div><span aria-live="polite">已选 {chosen.length} 项</span>{page === 'files' && <Button disabled={disabled || chosen.length > 9} title="一条话术最多 9 个文件" onClick={() => generate(chosen)}>生成一条话术</Button>}</div>}
-    {isTransfer ? <div className="company-list" ref={page === 'upload' ? uploadZone : undefined}><table className="company-transfer-table"><thead ref={measureTableHeader}><tr><th>文件名</th><th>传输进度</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows(taskRows).map(task => <tr key={transferKey(task)}><td><span className="company-file-name"><FileIcon path={task.name} /><span title={task.name}>{task.name}</span></span></td><td><div className="company-progress"><progress value={task.done} max={task.total || 1} /><span>{task.total ? Math.floor(task.done / task.total * 100) : 0}%</span></div><small>{task.automatic ? '自动缓存' : task.direction === 'upload' ? '上传' : '下载'} · {fileSize(task.done)} / {fileSize(task.total)}{task.speed ? ' · ' + fileSize(task.speed) + '/s' : ''}</small></td><td><span className={task.status === '已完成' ? 'company-success' : ''}>{task.status}</span>{task.message && <small className="company-transfer-error">{task.message}</small>}</td><td><div className="company-actions">{activeTransfer(task) ? <IconButton size="compact" aria-label="停止" title="停止" onClick={() => void call('cancel_company_transfer', { sessionEpoch: epoch, id: task.assetId }).catch(e => { if (currentEpoch.current === epoch) setMessage(String(e)); })}><Icon name="stop" /></IconButton> : task.direction === 'upload' && task.status === '待核对' ? <><IconButton size="compact" aria-label="查询结果" title="查询结果" disabled={!!blocked} onClick={() => void startTransfer(task, 'upload', true)}><Icon name="search" /></IconButton>{rights.canUpload && <IconButton size="compact" aria-label="继续原任务" title="继续原任务" disabled={!!blocked} onClick={() => void startTransfer(task, 'upload')}><Icon name="play" /></IconButton>}</> : task.direction === 'download' && task.status !== '已完成' ? <IconButton size="compact" aria-label="重新下载" title="重新下载" disabled={!!blocked} onClick={() => void startTransfer(task, 'download')}><Icon name="download" /></IconButton> : null}</div></td></tr>)}</tbody></table>{dragging && page === 'upload' && <div className="company-drop-overlay" role="status"><Icon name="upload" /><strong>松开即可上传文件</strong></div>}{!taskRows.length && <div className="company-empty"><Icon name={page === 'upload' ? 'upload' : 'download'} /><p>暂无{page === 'upload' ? '上传' : page === 'download' ? '下载' : '传输'}记录</p></div>}</div> : <><div className="company-list" tabIndex={-1} ref={page === 'files' ? uploadZone : undefined} onContextMenu={e => { if (!(e.target as Element).closest('tbody tr,input,textarea,[contenteditable="true"]') && page === 'files') openMenu('background', e, true); }}><table className={page === 'recycled' ? 'company-recycle-table' : ''}><thead ref={measureTableHeader}><tr><th className="company-check"><input ref={allCheck} type="checkbox" aria-label="选择当前页全部文件" checked={!!visibleFiles.length && chosen.length === visibleFiles.length} disabled={!visibleFiles.length || busy} onChange={e => setSelected(e.target.checked ? visibleFiles.map(f => f.assetId) : [])} /></th><th>文件名</th><th>大小</th><th>{page === 'files' ? <Button variant="ghost" className="company-sort-button" onClick={() => setDescending(v => !v)} aria-label={`上传时间${descending ? '倒序' : '正序'}`}>上传时间 {descending ? '↓' : '↑'}</Button> : '上传时间'}</th><th>上传者</th>{page === 'recycled' && <><th><Button variant="ghost" className="company-sort-button" onClick={() => setDescending(v => !v)}>删除时间 {descending ? '↓' : '↑'}</Button></th><th>删除者</th></>}<th>操作</th></tr></thead><tbody>{visibleFiles.map(file => <tr key={file.assetId} tabIndex={-1} onContextMenu={e => fileContext(file, e)} className={selected.includes(file.assetId) ? 'selected' : ''}><td className="company-check"><input type="checkbox" aria-label={`选择 ${file.name}`} checked={selected.includes(file.assetId)} disabled={busy} onChange={e => setSelected(previous => e.target.checked ? [...previous, file.assetId] : previous.filter(id => id !== file.assetId))} /></td><td><span className="company-file-name"><FileIcon path={file.name} /><span className="company-file-details"><span title={file.name}>{file.name}</span><small className="company-cache-status">{file.cached ? offline ? '离线可用' : '已缓存' : '未缓存'}</small></span></span></td><td>{fileSize(file.size)}</td><td className="company-date">{date(file.createdAt)}</td><td title={file.uploaderUsername || file.uploaderName}>{file.uploaderUsername || file.uploaderName || '原上传人'}</td>{page === 'recycled' && <><td className="company-date">{date(file.deletedAt)}</td><td title={file.deleterUsername || '未知'}>{file.deleterUsername || '未知'}</td></>}<td><div className="company-actions">{page === 'files' ? <><IconButton size="compact" aria-label="缓存到本机" title="缓存到本机" disabled={busy || !!blocked || transfers[`download:${file.assetId}`]?.status === '传输中'} onClick={() => void startTransfer(file, 'download')}><Icon name="download" /></IconButton>{rights.canRecycle && <IconButton size="compact" aria-label="删除" title="删除" disabled={busy || !!blocked} onClick={() => manage(file, 'recycle')}><Icon name="trash" /></IconButton>}{moreMenu(file)}</> : <>{rights.canRestore && <IconButton size="compact" aria-label="恢复" title="恢复" disabled={busy || !!blocked} onClick={() => manage(file, 'restore')}><Icon name="restore" /></IconButton>}{admin && <IconButton danger size="compact" aria-label="永久删除" title="永久删除" disabled={busy || !!blocked} onClick={() => manage(file, 'purge')}><Icon name="trash" /></IconButton>}</>}</div></td></tr>)}</tbody></table>{dragging && page === 'files' && <div className="company-drop-overlay" role="status"><Icon name="upload" /><strong>松开即可上传文件</strong></div>}
+    {isTransfer ? <div className="company-list" ref={page === 'upload' ? uploadZone : undefined}><table className="company-transfer-table"><thead ref={measureTableHeader}><tr><th>文件名</th><th>传输进度</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows(taskRows).map(task => <tr key={transferKey(task)}><td><span className="company-file-name"><FileIcon path={task.name} /><span title={task.name}>{task.name}</span></span></td><td><div className="company-progress"><progress value={task.done} max={task.total || 1} /><span>{task.total ? Math.floor(task.done / task.total * 100) : 0}%</span></div><small>{task.automatic ? '自动缓存' : task.direction === 'upload' ? '上传' : '下载'} · {fileSize(task.done)} / {fileSize(task.total)}{task.speed ? ' · ' + fileSize(task.speed) + '/s' : ''}</small></td><td><span className={task.status === '已完成' ? 'company-success' : ''}>{task.status}</span>{task.message && <small className="company-transfer-error">{task.message}</small>}</td><td><div className="company-actions">{activeTransfer(task) ? <IconButton size="compact" aria-label="停止" title="停止" onClick={() => void call('cancel_company_transfer', { sessionEpoch: epoch, id: task.assetId }).catch(e => { if (currentEpoch.current === epoch) setMessage(String(e)); })}><Icon name="stop" /></IconButton> : task.direction === 'upload' && task.status === '待核对' ? <><IconButton size="compact" aria-label="查询结果" title="查询结果" disabled={!!blocked} onClick={() => void startTransfer(task, 'upload', true)}><Icon name="search" /></IconButton>{rights.canUpload && <IconButton size="compact" aria-label="继续原任务" title="继续原任务" disabled={!!blocked} onClick={() => void startTransfer(task, 'upload')}><Icon name="play" /></IconButton>}</> : task.direction === 'download' && task.status !== '已完成' ? <IconButton size="compact" aria-label="重新下载" title="重新下载" disabled={!!blocked} onClick={() => void startTransfer(task, 'download')}><Icon name="download" /></IconButton> : null}</div></td></tr>)}</tbody></table>{dragging && page === 'upload' && <div className="company-drop-overlay" role="status"><Icon name="upload" /><strong>松开即可上传文件</strong></div>}{!taskRows.length && <div className="company-empty"><Icon name={page === 'upload' ? 'upload' : 'download'} /><p>暂无{page === 'upload' ? '上传' : page === 'download' ? '下载' : '传输'}记录</p></div>}</div> : <><div className="company-list" tabIndex={-1} ref={page === 'files' ? uploadZone : undefined} onContextMenu={e => { if (!(e.target as Element).closest('tbody tr,input,textarea,[contenteditable="true"]') && page === 'files') openMenu('background', e, true); }}><table className={page === 'recycled' ? 'company-recycle-table' : ''}><thead ref={measureTableHeader}><tr><th className="company-check"><input ref={allCheck} type="checkbox" aria-label="选择当前页全部文件" checked={!!visibleFiles.length && chosen.length === visibleFiles.length} disabled={!visibleFiles.length || busy} onChange={e => setSelected(e.target.checked ? visibleFiles.map(f => f.assetId) : [])} /></th><th>文件名</th><th>大小</th><th aria-sort={page === 'files' ? (descending ? 'descending' : 'ascending') : undefined}>{page === 'files' ? <Button variant="ghost" className="company-sort-button" onClick={() => setDescending(v => !v)} aria-label={`上传时间${descending ? '倒序' : '正序'}`}>上传时间 {descending ? '↓' : '↑'}</Button> : '上传时间'}</th><th>上传者</th>{page === 'recycled' && <><th aria-sort={descending ? 'descending' : 'ascending'}><Button variant="ghost" className="company-sort-button" onClick={() => setDescending(v => !v)}>删除时间 {descending ? '↓' : '↑'}</Button></th><th>删除者</th></>}<th>操作</th></tr></thead><tbody>{visibleFiles.map(file => <tr key={file.assetId} tabIndex={-1} onContextMenu={e => fileContext(file, e)} onClick={e => {
+        // 复用复选框的选择逻辑，行内菜单和操作按钮不改变勾选状态。
+        if (!(e.target as Element).closest('button,input,.company-actions')) e.currentTarget.querySelector<HTMLInputElement>('.company-check input')?.click();
+      }} className={selected.includes(file.assetId) ? 'selected' : ''}><td className="company-check"><input type="checkbox" aria-label={`选择 ${file.name}`} checked={selected.includes(file.assetId)} disabled={busy} onChange={e => setSelected(previous => e.target.checked ? [...previous, file.assetId] : previous.filter(id => id !== file.assetId))} /></td><td><span className="company-file-name"><FileIcon path={file.name} /><span className="company-file-details"><span title={file.name}>{file.name}</span><small className="company-cache-status">{file.cached ? offline ? '离线可用' : '已缓存' : '未缓存'}</small></span></span></td><td>{fileSize(file.size)}</td><td className="company-date">{date(file.createdAt)}</td><td title={file.uploaderUsername || file.uploaderName}>{file.uploaderUsername || file.uploaderName || '原上传人'}</td>{page === 'recycled' && <><td className="company-date">{date(file.deletedAt)}</td><td title={file.deleterUsername || '未知'}>{file.deleterUsername || '未知'}</td></>}<td><div className="company-actions">{page === 'files' ? <><IconButton size="compact" aria-label="缓存到本机" title="缓存到本机" disabled={busy || !!blocked || transfers[`download:${file.assetId}`]?.status === '传输中'} onClick={() => void startTransfer(file, 'download')}><Icon name="download" /></IconButton>{rights.canRecycle && <IconButton size="compact" aria-label="删除" title="删除" disabled={busy || !!blocked} onClick={() => manage(file, 'recycle')}><Icon name="trash" /></IconButton>}{moreMenu(file)}</> : <>{rights.canRestore && <IconButton size="compact" aria-label="恢复" title="恢复" disabled={busy || !!blocked} onClick={() => manage(file, 'restore')}><Icon name="restore" /></IconButton>}{admin && <IconButton danger size="compact" aria-label="永久删除" title="永久删除" disabled={busy || !!blocked} onClick={() => manage(file, 'purge')}><Icon name="trash" /></IconButton>}</>}</div></td></tr>)}</tbody></table>{dragging && page === 'files' && <div className="company-drop-overlay" role="status"><Icon name="upload" /><strong>松开即可上传文件</strong></div>}
       {!view ? loading ? active && <DataSkeleton key={page + query} kind="files" label={page === 'recycled' ? '正在读取云文件回收站…' : '正在读取文件目录…'} />
         : (error || blocked) && <div className="company-empty"><p>{error ? '读取失败，请刷新重试' : '云文件暂不可用'}</p></div>
         : !files.length && <div className="company-empty"><Icon name={page === 'recycled' ? 'recycle' : 'folder'} /><p>{query || filterCount ? '没有匹配的文件' : page === 'recycled' ? '回收站为空' : '暂无云文件'}</p></div>}</div></>}
@@ -379,7 +397,42 @@ export function CompanyFilesPanel({ active, status }: { active: boolean; status:
 
 export { CompanyFilePicker } from './CompanyPicker';
 
-/** 独立窗口和文件关联页共用表格；分页、搜索、排序变化均清空当前选择。 */
+/** 跨页选择以提交顺序展示，移除时只改草稿，不改目录或当前搜索。 */
+export function CloudSelectionSummary({ selected, limit, disabled, onChange }: {
+  selected: CompanyFile[]; limit?: number; disabled: boolean; onChange: (files: CompanyFile[]) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!expanded) return;
+    const collapse = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      setExpanded(false);
+      trigger.current?.focus();
+    };
+    window.addEventListener('keydown', collapse, true);
+    return () => window.removeEventListener('keydown', collapse, true);
+  }, [expanded]);
+  return <>
+    <Button ref={trigger} variant="text" disabled={disabled} aria-expanded={expanded} aria-controls="selected-cloud-files" onClick={() => setExpanded(!expanded)}>
+      已选择 {selected.length}{limit ? '/' + limit : ' 个文件'}<Icon name="down" />
+    </Button>
+    <ul id="selected-cloud-files" className="selected-cloud-files" hidden={!expanded} aria-label="已选云文件">
+      {expanded && selected.map(file => <li key={file.assetId}>
+        <span>{file.name}</span>
+        <IconButton size="compact" disabled={disabled} aria-label={'移除 ' + file.name} title="移除" onClick={event => {
+          const row = event.currentTarget.closest('li');
+          const next = row?.nextElementSibling || row?.previousElementSibling;
+          (next?.querySelector('button') || document.querySelector<HTMLElement>('.cloud-selection input'))?.focus();
+          onChange(selected.filter(item => item.assetId !== file.assetId));
+        }}><Icon name="close" /></IconButton>
+      </li>)}
+    </ul>
+  </>;
+}
+
+/** 独立窗口和文件关联页共用选择。分页、筛选只改变可见行，换号与离线清空草稿。 */
 export function CloudFileTable({ status, limit, selected, onChange }: { status: TeamStatus; limit: number; selected: CompanyFile[]; onChange: (files: CompanyFile[]) => void }) {
   const [query, setQuery] = useState(''), [page, setPage] = useState(0), [size, setSize] = useState(10), [descending, setDescending] = useState(true), [uploading, setUploading] = useState(false);
   const notices = useNotices(); const setMessage = notices.error;
@@ -387,10 +440,30 @@ export function CloudFileTable({ status, limit, selected, onChange }: { status: 
   const offline = status.offline || catalogOffline, blocked = unavailable(status) || (catalogOffline ? offlineNotice : ''), epoch = status.sessionEpoch || 0, currentEpoch = useRef(epoch); currentEpoch.current = epoch;
   const rows = [...(view?.files || [])].sort((a, b) => descending ? b.createdAt - a.createdAt : a.createdAt - b.createdAt);
   const pages = Math.max(1, Math.ceil(rows.length / size)), currentPage = Math.min(page, pages - 1), visible = rows.slice(currentPage * size, (currentPage + 1) * size);
-  const change = (action: () => void) => { onChange([]); action(); };
+  const single = limit === 1;
+  const ids = new Set(selected.map(file => file.assetId));
+  const remaining = limit - selected.length;
+  const unselected = visible.filter(file => !ids.has(file.assetId));
+  const allSelected = visible.length > 0 && !unselected.length;
+  function selectFile(file: CompanyFile) {
+    if (blocked) return;
+    if (single) onChange([file]);
+    else if (ids.has(file.assetId)) onChange(selected.filter(item => item.assetId !== file.assetId));
+    else if (remaining > 0) onChange([...selected, file]);
+  }
+  function selectPage() {
+    if (allSelected) onChange(selected.filter(item => !visible.some(file => file.assetId === item.assetId)));
+    else onChange([...selected, ...unselected.slice(0, remaining)]);
+  }
   useEffect(() => { onChange([]); setPage(0); notices.clear(); }, [epoch]);
   useEffect(() => { if (offline) onChange([]); }, [offline]);
-  useEffect(() => { if (view) { const valid = selected.map(f => view.files.find(v => v.assetId === f.assetId)).filter((f): f is CompanyFile => !!f); if (valid.length !== selected.length) onChange(valid); } }, [view]);
+  useEffect(() => {
+    // 筛选结果缺少某一项不代表它已被删除。只有完整目录才能撤下失效选择。
+    if (!view || blocked) return;
+    const current = new Map(view.files.map(file => [file.assetId, file]));
+    const valid = selected.flatMap(file => current.get(file.assetId) ?? (query.trim() ? file : []));
+    if (valid.length !== selected.length || valid.some((file, i) => file !== selected[i])) onChange(valid);
+  }, [view, blocked]);
   async function uploadFiles() {
     setUploading(true); setMessage('');
     try { const paths = await open({ title: '上传新文件', multiple: true, directory: false }); if (paths && currentEpoch.current === epoch) { await call('enqueue_company_uploads', { sessionEpoch: epoch, paths: Array.isArray(paths) ? paths : [paths] }); notices.success('已加入上传队列，完成后会显示在列表中。'); } }
@@ -398,12 +471,35 @@ export function CloudFileTable({ status, limit, selected, onChange }: { status: 
     finally { if (currentEpoch.current === epoch) setUploading(false); }
   }
   return <div className="cloud-selection">
-    <div className="company-toolbar"><input type="text" aria-label="搜索云文件" placeholder="搜索文件名" value={query} onChange={e => change(() => { setQuery(e.target.value); setPage(0); })} /><Button variant="secondary" type="button" onClick={() => void refresh()}>刷新</Button><span className="toolbar-spacer" />{companyPermissions(status).canUpload && <Button variant="primary" type="button" disabled={uploading || !!blocked} onClick={() => void uploadFiles()}>上传新文件</Button>}</div>
+    <div className="company-toolbar"><input type="text" aria-label="搜索云文件" placeholder="搜索文件名" value={query} onChange={e => { setQuery(e.target.value); setPage(0); }} /><Button variant="secondary" type="button" onClick={() => void refresh()}>刷新</Button><span className="toolbar-spacer" />{companyPermissions(status).canUpload && <Button variant="primary" type="button" disabled={uploading || !!blocked} onClick={() => void uploadFiles()}>上传新文件</Button>}</div>
     {(error || blocked) && <p className="validation-error" role="alert">{error || blocked}</p>}
     <AccountNotice message={notices.current?.message || ''} error={notices.current?.kind !== 'success'} count={notices.count} clear={() => notices.current && notices.dismiss(notices.current.id)} />
-    <div className="company-table-wrap"><table className="company-table"><thead ref={measureTableHeader}><tr><th><input type="checkbox" aria-label="选择当前页" disabled={!!blocked || !visible.length} checked={!!visible.length && visible.every(f => selected.some(s => s.assetId === f.assetId))} onChange={e => onChange(e.target.checked ? visible.slice(0, limit) : [])} /></th><th>文件名</th><th>大小</th><th><Button variant="ghost" type="button" onClick={() => change(() => { setDescending(!descending); setPage(0); })}>上传时间 {descending ? '↓' : '↑'}</Button></th><th>上传者</th></tr></thead><tbody>{visible.map(file => { const checked = selected.some(f => f.assetId === file.assetId); return <tr key={file.assetId} className={checked ? 'selected' : ''}><td><input type="checkbox" aria-label={`选择 ${file.name}`} checked={checked} disabled={!!blocked || (!checked && selected.length >= limit)} onChange={e => onChange(e.target.checked ? [...selected, file] : selected.filter(f => f.assetId !== file.assetId))} /></td><td><div className="cloud-file-name"><FileIcon path={file.name} /><span title={file.name}>{file.name}<small>{file.cached ? offline ? '离线可用' : '已缓存' : '未缓存'}</small></span></div></td><td>{fileSize(file.size)}</td><td>{date(file.createdAt)}</td><td>{file.uploaderUsername || file.uploaderName}</td></tr>; })}</tbody></table>
+    <div className="company-table-wrap"><table className="company-table">
+      <thead ref={measureTableHeader}><tr>
+        <th>{!single && <input type="checkbox" aria-label="选择当前页" checked={allSelected}
+          ref={el => { if (el) el.indeterminate = !allSelected && unselected.length < visible.length; }}
+          disabled={!!blocked || !visible.length || (!allSelected && !remaining)} onChange={selectPage} />}</th>
+        <th>文件名</th><th>大小</th>
+        <th aria-sort={descending ? 'descending' : 'ascending'}><Button variant="ghost" onClick={() => { setDescending(!descending); setPage(0); }}>上传时间 {descending ? '↓' : '↑'}</Button></th>
+        <th>上传者</th>
+      </tr></thead>
+      <tbody>{visible.map(file => {
+        const checked = ids.has(file.assetId);
+        const disabled = !!blocked || (!single && !checked && !remaining);
+        return <tr key={file.assetId} className={checked ? 'selected' : ''} onClick={e => {
+          if (!disabled && !(e.target as Element).closest('input')) selectFile(file);
+        }}>
+          <td><input type={single ? 'radio' : 'checkbox'} name={single ? 'cloud-file' : undefined}
+            aria-label={`选择 ${file.name}`} checked={checked} disabled={disabled} onChange={() => selectFile(file)} /></td>
+          <td><div className="cloud-file-name"><FileIcon path={file.name} /><span title={file.name}>{file.name}<small>{file.cached ? offline ? '离线可用' : '已缓存' : '未缓存'}</small></span></div></td>
+          <td>{fileSize(file.size)}</td><td>{date(file.createdAt)}</td><td>{file.uploaderUsername || file.uploaderName}</td>
+        </tr>;
+      })}</tbody></table>
       {!view && loading && <DataSkeleton key={query} kind="picker" label="正在读取文件目录…" />}
       {!rows.length && !loading && (blocked || view) && <p className="company-empty">{blocked ? '云文件暂不可用' : '没有匹配的文件'}</p>}</div>
-    <div className="company-pagination"><label>每页 <select aria-label="每页数量" value={size} onChange={e => change(() => { setSize(Number(e.target.value)); setPage(0); })}>{[10,20,50].map(n => <option key={n}>{n}</option>)}</select> 条</label><span className="toolbar-spacer" /><Button variant="ghost" type="button" disabled={currentPage === 0} onClick={() => change(() => setPage(currentPage - 1))}>上一页</Button><span>{currentPage + 1} / {pages}</span><Button variant="ghost" type="button" disabled={currentPage + 1 === pages} onClick={() => change(() => setPage(currentPage + 1))}>下一页</Button></div>
+    <div className="company-pagination">
+      {!!selected.length && <Button variant="text" size="compact" onClick={() => onChange([])}>清空选择</Button>}
+      {!single && !remaining && <span role="status">已达 {limit} 个上限</span>}
+      <label>每页 <select aria-label="每页数量" value={size} onChange={e => { setSize(Number(e.target.value)); setPage(0); }}>{[10,20,50].map(n => <option key={n}>{n}</option>)}</select> 条</label><span className="toolbar-spacer" /><Button variant="ghost" type="button" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>上一页</Button><span>{currentPage + 1} / {pages}</span><Button variant="ghost" type="button" disabled={currentPage + 1 === pages} onClick={() => setPage(currentPage + 1)}>下一页</Button></div>
   </div>;
 }

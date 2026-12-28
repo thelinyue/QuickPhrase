@@ -3,12 +3,13 @@ import { act, cleanup, fireEvent, render as testingRender, screen, waitFor, with
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { call, useTeams } from './api';
 import { CloudCenter } from './CloudCenter';
+import TeamKnowledge from './TeamKnowledge';
 import type { CloudCommand, CloudCommandsView, TeamStatus, TeamUser } from './types';
 const render = (element: import('react').ReactNode) => testingRender(element, { wrapper: WindowCloseScope });
 
 const events = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
 const windows = vi.hoisted(() => ({ close: vi.fn(), onCloseRequested: vi.fn(async () => () => {}), onDragDropEvent: vi.fn(async () => () => {}) }));
-vi.mock('./api', () => ({ call: vi.fn(), useTeams: vi.fn() }));
+vi.mock('./api', () => ({ call: vi.fn(), useTeams: vi.fn(), useTeamView: () => ({ view: null }) }));
 vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: (s: string) => s }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async (name, handler) => { events.set(name, handler); return () => events.delete(name); }) }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => windows }));
@@ -231,14 +232,31 @@ it('维护者回收站可恢复但不能永久删除，服务管理员拥有永�
 });
 
 it('权限管理独立授权，维护自动包含使用，取消使用同步取消维护', async () => {
-  status = { ...status,user: { ...viewer,admin: true } }; render(<CloudCenter />); fireEvent.click(screen.getByRole('button',{ name: '权限管理' }));
-  const dialog = await screen.findByRole('dialog'); fireEvent.click(within(dialog).getByRole('tab',{ name: '云命令' }));
-  fireEvent.click(await within(dialog).findByRole('checkbox',{ name: 'worker的维护命令权限' }));
-  expect((within(dialog).getByRole('checkbox',{ name: 'worker的使用命令权限' }) as HTMLInputElement).checked).toBe(true);
-  fireEvent.click(within(dialog).getByRole('checkbox',{ name: 'worker的使用命令权限' }));
-  expect((within(dialog).getByRole('checkbox',{ name: 'worker的维护命令权限' }) as HTMLInputElement).checked).toBe(false);
-  fireEvent.click(within(dialog).getByRole('button',{ name: '保存worker权限' }));
-  await waitFor(() => expect(call).toHaveBeenCalledWith('team_admin',{ action: 'update-user',id: 'viewer',sessionEpoch: 1,request: { cloudCommandPermissions: { canUse: false,canManage: false,expectedVersion: 1 } } }));
+  status = { ...status, user: { ...viewer, admin: true } };
+  let version = 0;
+  vi.mocked(call).mockImplementation(async (name, args) => {
+    if (name === 'team_admin' && args?.action === 'update-user') return ++version;
+    if (name === 'team_admin' && args?.action === 'users') {
+      return [{ ...viewer, cloudCommandPermissions: { canUse: version === 1, canManage: version === 1, version } }];
+    }
+    return api(name, args);
+  });
+  render(<CloudCenter />);
+  fireEvent.click(screen.getByRole('button', { name: '权限管理' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(dialog.getByRole('tab', { name: '云命令' }));
+  const manage = await dialog.findByLabelText('worker的维护命令权限') as HTMLInputElement;
+  const use = dialog.getByLabelText('worker的使用命令权限') as HTMLInputElement;
+  fireEvent.click(manage);
+  expect(use.checked).toBe(true);
+  await waitFor(() => expect(use.disabled).toBe(false));
+  fireEvent.click(use);
+  expect(manage.checked).toBe(false);
+  await waitFor(() => expect(manage.disabled).toBe(false));
+  expect(vi.mocked(call).mock.calls.filter(([, args]) => args?.action === 'update-user')).toEqual([
+    ['team_admin', { action: 'update-user', id: 'viewer', sessionEpoch: 1, request: { cloudCommandPermissions: { canUse: true, canManage: true, expectedVersion: 0 } } }],
+    ['team_admin', { action: 'update-user', id: 'viewer', sessionEpoch: 1, request: { cloudCommandPermissions: { canUse: false, canManage: false, expectedVersion: 1 } } }],
+  ]);
 });
 
 
@@ -257,4 +275,89 @@ it('首次打开命令才请求目录，支持搜索聚焦、收藏与正文换�
   await waitFor(() => expect(document.querySelector('.command-list-row mark')?.textContent).toBe('安装'));
   fireEvent.click(screen.getByRole('button', { name: '已收藏' }));
   await screen.findByText('没有匹配的命令');
+});
+
+it('窄窗进入命令详情后聚焦返回按钮，返回时恢复选中行及列表位置', async () => {
+  const width = window.innerWidth;
+  try {
+    window.innerWidth = 760;
+    render(<CloudCenter />);
+    fireEvent.click(screen.getByRole('tab', { name: '云命令' }));
+    const row = await screen.findByRole('button', { name: new RegExp(command.name) });
+    const list = row.closest('.commands-list')!;
+    list.scrollTop = 91;
+    fireEvent.click(row);
+    const back = screen.getByRole('button', { name: '返回列表' });
+    expect(document.activeElement).toBe(back);
+    list.scrollTop = 0;
+    fireEvent.click(back);
+    expect(document.activeElement).toBe(row);
+    expect(list.scrollTop).toBe(91);
+  } finally { window.innerWidth = width; }
+});
+
+it('闪云跨过单栏断点只移交被隐藏的焦点', async () => {
+  const width = window.innerWidth;
+  try {
+    window.innerWidth = 1050;
+    render(<CloudCenter />);
+    fireEvent.click(screen.getByRole('tab', { name: '云命令' }));
+    const row = await screen.findByRole('button', { name: new RegExp(command.name) });
+    row.focus();
+    fireEvent.click(row);
+    window.innerWidth = 760;
+    fireEvent.resize(window);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '返回列表' }));
+    window.innerWidth = 900;
+    fireEvent.resize(window);
+    expect(document.activeElement).toBe(row);
+    const tab = screen.getByRole('tab', { name: '云命令' });
+    tab.focus();
+    window.innerWidth = 899;
+    fireEvent.resize(window);
+    expect(document.activeElement).toBe(tab);
+  } finally { window.innerWidth = width; }
+});
+
+it('知识库打开相关文章后，焦点跟随新文章', async () => {
+  const rows = ['第一篇', '第二篇'].map(title => ({ id: title, title, folder: '手册', revision: 1 }));
+  vi.mocked(call).mockImplementation(async (name, args) => {
+    if (name !== 'get_team_knowledge') return api(name, args);
+    const row = rows.find(item => item.id === args?.article);
+    return row ? { ...row, files: [], doc: { ...row, body: '正文', phraseIds: [] }, links: { articles: [rows[1]], commands: [] } } : rows;
+  });
+  render(<TeamKnowledge status={status} active version={1} publicKnowledge />);
+  const link = await screen.findByRole('button', { name: '第二篇' });
+  link.focus();
+  fireEvent.click(link);
+  await screen.findByRole('heading', { name: '第二篇' });
+  expect(document.activeElement).toBe(screen.getByLabelText('知识详情'));
+});
+
+it('知识目录只收录实际标题，重复标题可精确定位，窄窗返回当前文章', async () => {
+  const row = { id: 'guide', title: '操作说明', folder: '手册', revision: 1 };
+  const body = '## 开始\n\n~~~\n# 代码注释\n~~~\n\n## 使用 **说明**\n\n## 开始';
+  vi.mocked(call).mockImplementation(async (name, args) => name === 'get_team_knowledge'
+    ? args?.article ? { ...row, files: [], doc: { ...row, body, note: '', phraseIds: [] } } : [row]
+    : api(name, args));
+  const width = window.innerWidth;
+  const scroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = vi.fn();
+  try {
+    window.innerWidth = 760;
+    render(<TeamKnowledge status={status} active version={1} publicKnowledge />);
+    const item = await screen.findByRole('button', { name: /操作说明/ });
+    fireEvent.click(item);
+    const back = screen.getByRole('button', { name: '返回列表' });
+    expect(document.activeElement).toBe(back);
+    const outline = await screen.findByLabelText('文章目录');
+    expect(within(outline).getAllByRole('option').map(option => option.textContent)).toEqual(['文章目录', '开始', '使用 说明', '开始']);
+    fireEvent.change(outline, { target: { value: '2' } });
+    expect(document.activeElement).toBe(screen.getAllByRole('heading', { name: '开始' })[1]);
+    fireEvent.click(back);
+    expect(document.activeElement).toBe(item);
+  } finally {
+    window.innerWidth = width;
+    Element.prototype.scrollIntoView = scroll;
+  }
 });

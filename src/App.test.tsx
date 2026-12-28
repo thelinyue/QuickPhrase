@@ -215,16 +215,16 @@ it('切库等待时移除旧话术和新增入口，失败后原位重试，切�
   teamFixture();
   vi.mocked(useTeamView).mockImplementation((id, _status, _version, _summary, retry) => ({ view: null, error: id === 'B-team' && !retry ? '读取失败' : '' }));
   view();
-  fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+  fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ }));
   fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
   expect(document.querySelector('.empty-state, [data-row], .add-category')).toBeNull();
   await waitFor(() => expect(document.querySelector('.skeleton-rows')).toBeTruthy());
   expect(mapping()).toEqual({ ids: [], loading: true });
   fireEvent.click(screen.getByRole('button', { name: '个人话术' }));
-  fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+  fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ }));
   fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
   expect(document.querySelector('.skeleton')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+  fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ }));
   fireEvent.click(screen.getByRole('menuitem', { name: /^售后小组/ }));
   expect(screen.getByRole('alert').textContent).toBe('读取失败');
   expect(document.querySelector('.skeleton')).toBeNull();
@@ -238,7 +238,7 @@ it('切库等待时移除旧话术和新增入口，失败后原位重试，切�
 it('一键折叠支持只读共享话术并分别记忆个人及共享库状态', async () => {
   teamFixture(); view();
   fireEvent.click(screen.getByRole('button', { name: '全部折叠' }));
-  fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+  fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ }));
   fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
   await waitFor(() => expect(screen.getByText('售前小组话术')).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: '全部折叠' }));
@@ -246,7 +246,7 @@ it('一键折叠支持只读共享话术并分别记忆个人及共享库状态'
   fireEvent.click(screen.getByRole('button', { name: '个人话术' }));
   await waitFor(() => expect(mapping()?.ids).toEqual(['A']));
   fireEvent.click(screen.getByRole('button', { name: '全部展开' }));
-  fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+  fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ }));
   fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
   await waitFor(() => expect(mapping()?.ids).toEqual([]));
   expect(screen.getByRole('button', { name: '全部展开' })).toBeTruthy();
@@ -409,7 +409,7 @@ describe('新增话术继承右键所在分类', () => {
     expect(openWindow).toHaveBeenLastCalledWith('editor', '', '', '', 'common', 'group', '');
   });
   it('共享库的标题、话术行及折叠后的空白处均带入该库分组', async () => {
-    teamFixture(); view(); fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+    teamFixture(); view(); fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ }));
     fireEvent.click(screen.getByRole('menuitem', { name: /^售后小组/ }));
     await screen.findByText('售后小组话术');
     for (const target of [document.querySelector('[data-row="team:B-team:shared:1:1"]')!, document.querySelector('.group-heading')!]) {
@@ -484,7 +484,7 @@ it.each(['查看者', '离线编辑者', '编辑者'])('共享分类菜单按%s�
   const team = status.teams[role === '查看者' ? 0 : 1];
   if (role === '离线编辑者') status.offline = true;
   view();
-  fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+  fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ }));
   fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(team.name) }));
   fireEvent.contextMenu(await screen.findByRole('button', { name: team.name + '分类' }));
   for (const name of ['导入数据', '重命名', '移入回收站']) expect((screen.getByRole('menuitem', { name }) as HTMLButtonElement).disabled).toBe(role !== '编辑者');
@@ -495,13 +495,13 @@ it.each(['查看者', '离线编辑者', '编辑者'])('共享分类菜单按%s�
 describe('共享话术入口、独立状态和撤权', () => {
   it('调整入口顺序保持当前共享话术、选中话术和编号', async () => {
     teamFixture(); const rendered = view();
-    fireEvent.click(screen.getByRole('button', { name: '共享话术' })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
     await waitFor(() => expect(mapping()?.ids).toEqual(['team:A-team:shared:1:1']));
     const row = document.querySelector('[data-row="team:A-team:shared:1:1"]')!;
     fireEvent.click(row);
     const before = mapping();
     rendered.rerender(<MainWindow library={{ ...library, settings: { ...library.settings, teamsFirst: true } }} refresh={vi.fn(async () => {})} />);
-    expect(Array.from(document.querySelectorAll('.main-scope-tabs .scope-name')).map(el => el.getAttribute('aria-label') || el.textContent)).toEqual(['共享话术', '个人话术', '文件']);
+    expect(Array.from(document.querySelectorAll('.main-scope-tabs .scope-name')).map(el => el.getAttribute('aria-label') || el.textContent)).toEqual(['共享话术：售前小组', '个人话术', '文件']);
     expect(screen.getByText('售前小组话术')).toBeTruthy();
     expect(row.classList.contains('selected')).toBe(true);
     expect(mapping()).toEqual(before);
@@ -529,33 +529,33 @@ describe('共享话术入口、独立状态和撤权', () => {
   it('私人入口旁始终保留共享话术入口，在主窗口按组显示；查看者无法维护', async () => {
     teamFixture(); view();
     expect(screen.getByRole('button', { name: '个人话术' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '共享话术' })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
     await waitFor(() => expect(screen.getByText('售前小组话术')).toBeTruthy());
     expect(document.querySelector('[data-row="A"]')).toBeNull(); expect(openWindow).not.toHaveBeenCalled();
     expect((screen.getByRole('button', { name: '新增一级分类' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '售前小组分组' }));
     await waitFor(() => expect(mapping()?.ids).toEqual([]));
-    fireEvent.click(screen.getByRole('button', { name: '共享话术' })); fireEvent.click(screen.getByRole('menuitem', { name: /^售后小组/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); fireEvent.click(screen.getByRole('menuitem', { name: /^售后小组/ }));
     await waitFor(() => expect(screen.getByText('售后小组话术')).toBeTruthy());
     expect((screen.getByRole('button', { name: '新增一级分类' }) as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: '共享话术' })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
     await waitFor(() => expect(screen.queryByText('售前小组话术')).toBeNull());
     expect(screen.getByRole('button', { name: '售前小组分组' }).getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(screen.getByRole('button', { name: '个人话术' })); await waitFor(() => expect(document.querySelector('[data-row="A"]')).toBeTruthy());
   });
   it('切组清空搜索、选中和旧编号，撤权立即撤下入口及内容', async () => {
     const status = teamFixture(); const rendered = view();
-    fireEvent.click(screen.getByRole('button', { name: '共享话术' })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
     await waitFor(() => expect(mapping()?.ids).toEqual(['team:A-team:shared:1:1']));
     const input = screen.getByRole('textbox', { name: '搜索话术、文件' }); fireEvent.change(input, { target: { value: '欢迎' } });
     await waitFor(() => expect(call).toHaveBeenCalledWith('search_scoped_content', { query: '欢迎', scope: 'all' }));
-    fireEvent.click(screen.getByRole('button', { name: '共享话术' })); fireEvent.click(screen.getByRole('menuitem', { name: /^售后小组/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); fireEvent.click(screen.getByRole('menuitem', { name: /^售后小组/ }));
     expect((input as HTMLInputElement).value).toBe(''); await waitFor(() => expect(mapping()?.ids).toEqual(['team:B-team:shared:1:1']));
     vi.mocked(useTeams).mockReturnValue({ status: { ...status, teams: [status.teams[0]] }, version: 2, loaded: true });
     vi.mocked(useTeamView).mockReturnValue({ view: null, error: '' });
     rendered.rerender(<MainWindow library={library} refresh={vi.fn(async () => {})} />);
     await waitFor(() => expect(document.querySelector('[data-row="team:B-team:shared:1:1"]')).toBeNull());
-    expect(screen.queryByText('共享话术：售后小组')).toBeNull(); expect(mapping()?.ids).not.toContain('team:B-team:shared:1:1');
+    expect(screen.queryByRole('button', { name: '共享话术：售后小组' })).toBeNull(); expect(mapping()?.ids).not.toContain('team:B-team:shared:1:1');
   });
 });
 describe('用户自行创建分类与空库', () => {
@@ -625,11 +625,46 @@ describe('主窗口实际编号、搜索映射与列表导航', () => {
     await waitFor(() => expect(mapping()).toEqual({ ids: ['A','B','C'], loading: false }));
     expect(document.activeElement).toBe(screen.getByRole('listbox', { name: '话术列表' }));
   });
+  it('主窗搜索从输入框移到文件行时，高亮与回车插入对象一致', async () => {
+    const hits: SearchHit[] = [
+      { id: 'A', kind: 'phrase', phrase: library.phrases[0], file: null },
+      { id: 'F', kind: 'file', phrase: null, file: { ...library.files[0], missing: false } },
+    ];
+    const previous = vi.mocked(call).getMockImplementation()!;
+    vi.mocked(call).mockImplementation(async (name, args) => name === 'search_scoped_content' ? hits : previous(name, args));
+    view();
+    const search = screen.getByLabelText('搜索话术、文件');
+    fireEvent.change(search, { target: { value: '匹配' } });
+    const results = await screen.findByRole('listbox', { name: '搜索结果' });
+    const file = (await within(results).findByRole('button', { name: '直接发送 文件' })).closest<HTMLElement>('[data-row]')!;
+    act(() => file.querySelector('button')!.focus());
+    expect(screen.getByText('Enter 发送')).toBeTruthy();
+    act(() => file.focus());
+    expect(screen.getByText('Enter 插入')).toBeTruthy();
+    expect(search.getAttribute('aria-activedescendant')).toBe(file.id);
+    expect(file.getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(file, { key: 'Enter' });
+    await waitFor(() => expect(call).toHaveBeenCalledWith('deliver_content', expect.objectContaining({ id: 'F', mode: 'insert' })));
+  });
+  it('话术行及其发送按钮获得键盘焦点时同步当前项', () => {
+    view();
+    const list = screen.getByLabelText('话术列表');
+    fireEvent.keyDown(list, { key: 'ArrowDown' });
+    fireEvent.keyDown(list, { key: 'ArrowDown' });
+    const send = screen.getByLabelText('直接发送 A');
+    act(() => send.focus());
+    expect(list.querySelector('[aria-selected="true"]')).toBe(send.closest('[data-row]'));
+    const next = screen.getByLabelText('直接发送 C').closest<HTMLElement>('[data-row]')!;
+    act(() => next.focus());
+    expect(list.querySelector('[aria-selected="true"]')).toBe(next);
+  });
   it('显示侧栏聚焦列表，左右切分类、上下选择、Enter只插入一次', async () => {
     view(); await act(async () => callbacks.get('ui-action')?.({ payload: 'show' }));
     const list = screen.getByRole('listbox', { name: '话术列表' }); expect(document.activeElement).toBe(list);
-    const first=document.querySelector<HTMLElement>('[data-row="A"]')!;first.focus();fireEvent.keyDown(first, { key: 'ArrowDown' });
-    expect(document.activeElement).toBe(list);fireEvent.keyDown(list, { key: 'ArrowDown' });
+    const first = document.querySelector<HTMLElement>('[data-row="A"]')!;
+    act(() => first.focus());
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(list);
     expect(document.querySelector('[data-row="B"]')?.getAttribute('aria-selected')).toBe('true');
     fireEvent.keyDown(list, { key: 'Enter' }); fireEvent.keyDown(list, { key: 'Enter', repeat: true });
     await waitFor(() => expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'deliver_content')).toHaveLength(1));
@@ -671,7 +706,7 @@ describe('右键从云文件新建话术话术', () => {
     await waitFor(() => expect(openWindow).toHaveBeenCalledWith('editor', '', '', 'cloud:7:cloud-file', 'common', 'group', ''));
   });
   it('共享话术文件引用不要求上传权限，仍使用当前共享库及分组', async () => {
-    cloudFixture(); view(); fireEvent.click(screen.getByRole('button', { name: '共享话术' })); fireEvent.click(screen.getByRole('menuitem', { name: /^售后小组/ }));
+    cloudFixture(); view(); fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); fireEvent.click(screen.getByRole('menuitem', { name: /^售后小组/ }));
     await screen.findByText('售后小组话术'); fireEvent.contextMenu(document.querySelector('[data-row="team:B-team:shared:1:1"]')!);
     fireEvent.click(screen.getByRole('menuitem', { name: '新建话术' }));
     fireEvent.click(screen.getByRole('menuitem', { name: '从云文件新建话术' })); await nextCloud();
@@ -695,7 +730,7 @@ describe('右键从云文件新建话术话术', () => {
   it.each(['离线', '初始密码', '无分类', '只读共享库'])('%s时禁用入口，不支持云文件时隐藏', async condition => {
     const status = cloudFixture(); if (condition === '离线') status.offline = true; if (condition === '初始密码') status.user!.mustChangePassword = true;
     render(<MainWindow library={condition === '无分类' ? { ...library, categories: [] } : library} refresh={vi.fn(async () => {})} />);
-    if (condition === '只读共享库') { fireEvent.click(screen.getByRole('button', { name: '共享话术' })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ })); await screen.findByText('售前小组话术'); }
+    if (condition === '只读共享库') { fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ })); await screen.findByText('售前小组话术'); }
     fireEvent.contextMenu(screen.getByRole('listbox', { name: '话术列表' })); expect((screen.getByRole('menuitem', { name: '从云文件新建话术' }) as HTMLButtonElement).disabled).toBe(true);
     cleanup(); vi.mocked(useTeams).mockReturnValue({ status: { ...status, companyFiles: false }, version: 2, loaded: true }); view(); fireEvent.contextMenu(screen.getByRole('listbox', { name: '话术列表' })); expect(screen.queryByRole('menuitem', { name: '从云文件新建话术' })).toBeNull();
   });
@@ -868,7 +903,7 @@ it('共享A界面全局搜索同ID的个人与共享B结果，编辑按结果来
   const personal = { ...phrase('shared'), title: '个人同ID结果', contentRef: { source: 'private' as const, libraryId: 'personal', id: 'shared', revision: 2 } };
   const hits: SearchHit[] = [personal, shared].map(p => ({ id: 'shared', kind: 'phrase', phrase: p, file: null }));
   vi.mocked(call).mockImplementation(async name => name === 'search_scoped_content' ? hits : name === 'get_team_view' ? { team: status.teams[1], categories: [], phrases: [shared], offline: false } : null);
-  view(); fireEvent.click(screen.getByRole('button', { name: '共享话术' })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
+  view(); fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
   await screen.findByText('售前小组话术');
   fireEvent.change(screen.getByRole('textbox', { name: '搜索话术、文件' }), { target: { value: '结果' } });
   await screen.findByRole('button', { name: '直接发送 共享B结果' }); await screen.findByRole('button', { name: '直接发送 个人同ID结果' });

@@ -457,7 +457,7 @@ async function mainChecks() {
         const rect = selector => el.querySelector(selector).getBoundingClientRect();
         const title = rect('.row-title'), preview = rect('.row-preview');
         return [el.offsetHeight, el.querySelector('.row-send').offsetHeight, title.left === preview.left, title.bottom <= preview.top];
-      }), [48, 48, true, true]);
+      }), [44, 44, true, true]);
     }
     await setInput(page, '');
     await invoke('patch_settings', { patch: { showTitle: false } });

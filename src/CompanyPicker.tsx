@@ -3,7 +3,7 @@ import { emitTo, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow, currentMonitor } from '@tauri-apps/api/window';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { call, closeWindow, useTeams } from './api';
-import { CloudFileTable } from './CompanyFiles';
+import { CloudFileTable, CloudSelectionSummary } from './CompanyFiles';
 import { DataSkeleton } from './Loading';
 import { Button, Titlebar } from './ui';
 import { useCloseGuard, useEditorEscape } from './close';
@@ -61,5 +61,12 @@ export function CompanyPickerWindow() {
   }
   return <section className="client-window file-association-window"><Titlebar minimize maximize title="选择云文件" />
     {loaded ? <CloudFileTable status={status} limit={limit} selected={selected} onChange={files => { if (!pending.current) setSelected(files); }} /> : <DataSkeleton kind="picker" label="正在读取云文件账号…" />}
-    {error && <p role="alert" className="validation-error">{error}</p>}<footer className="association-footer"><span>已选择 {selected.length}/{limit}</span><span className="toolbar-spacer" /><Button disabled={busy} onClick={() => void closeWindow()}>取消</Button><Button variant="primary" disabled={!valid || busy || !selected.length} onClick={() => void finish()}>{params.get('confirmLabel') || '添加文件'}</Button></footer></section>;
+    {error && <p role="alert" className="validation-error">{error}</p>}
+    <footer className="association-footer">
+      {selected.length ? <CloudSelectionSummary selected={selected} limit={limit} disabled={busy} onChange={setSelected} /> : <span>已选择 0/{limit}</span>}
+      <span className="toolbar-spacer" />
+      <Button disabled={busy} onClick={() => void closeWindow()}>取消</Button>
+      <Button variant="primary" disabled={!valid || busy || !selected.length} onClick={() => void finish()}>{params.get('confirmLabel') || '添加文件'}</Button>
+    </footer>
+  </section>;
 }

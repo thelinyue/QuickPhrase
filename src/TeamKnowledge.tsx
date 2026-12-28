@@ -1,14 +1,41 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { save } from '@tauri-apps/plugin-dialog';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { call, useTeamView } from './api';
 import { useCatalogRefresh } from './useCatalogRefresh';
-import { CommandSplitter } from './CommandSplitter';
+import { CommandSplitter, useDetailNavigation } from './CommandSplitter';
 import { DataSkeleton, LoadingError } from './Loading';
 import { Button, Icon } from './ui';
 import { deliverySuccess, type DeliveryReport, labelOf, textOf, type TeamStatus } from './types';
+
+// 直接读取 Markdown 渲染出的标题，兼容重复标题、内联样式及代码块内的井号。
+function KnowledgeBody({ body }: { body: string }) {
+  const content = useRef<HTMLDivElement>(null);
+  const [headings, setHeadings] = useState<HTMLElement[]>([]);
+  useLayoutEffect(() => {
+    setHeadings(Array.from(content.current!.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6'))
+      .filter(heading => heading.textContent.trim()));
+  }, [body]);
+  return <>
+    {headings.length >= 3 && <select className="knowledge-outline" aria-label="文章目录" value="" onChange={event => {
+      const heading = headings[Number(event.target.value)];
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView({ block: 'start' });
+    }}>
+      <option value="" disabled>文章目录</option>
+      {headings.map((heading, i) => <option key={i} value={i}>{heading.textContent}</option>)}
+    </select>}
+    <div className="knowledge-body" ref={content}>
+      {/* 外部地址不打开或自动加载。图片仅从当前团队的授权附件读取。 */}
+      <Markdown skipHtml remarkPlugins={[remarkGfm]} disallowedElements={['a', 'img', 'input']} unwrapDisallowed>
+        {body}
+      </Markdown>
+    </div>
+  </>;
+}
 
 type Entry = { id: string; title: string; folder: string; revision: number };
 type Asset = { id: string; name: string; size: number; image: boolean };
@@ -109,14 +136,15 @@ function Reader({
   const sessionEpoch = status.sessionEpoch || 0;
   const [inserting, setInserting] = useState(false);
   const requested = useRef(initialId);
+  const related = useRef<string | undefined>(undefined);
   const workspace = useRef<HTMLDivElement>(null),
     sequence = useRef(0);
   const [query, search] = useState(''),
     [folder, filter] = useState('');
   const [entries, setEntries] = useState<Entry[]>(),
     [selection, select] = useState(initialId || '');
-  const [article, setArticle] = useState<Article>(),
-    [mobile, show] = useState(!!initialId);
+  const [article, setArticle] = useState<Article>();
+  const navigation = useDetailNavigation(workspace, !!initialId);
   const [error, fail] = useState(''),
     [detailError, detailFail] = useState(''),
     [feedback, report] = useState('');
@@ -128,8 +156,9 @@ function Reader({
       if (request === sequence.current) {
         setEntries(rows);
         if (requested.current && !query && !rows.some(row => row.id === requested.current)) {
+          related.current = undefined;
           fail('该文章已下架或不可访问。');
-          show(false);
+          navigation.reset();
         }
         requested.current = undefined;
       }
@@ -156,6 +185,14 @@ function Reader({
   const selected = rows?.find((row) => row.id === selection) ?? rows?.[0];
   const id = selected?.id,
     revision = selected?.revision;
+  useLayoutEffect(() => {
+    // 仅用户主动跳转相关文章时交接焦点，目录刷新和异步加载不打断后续输入。
+    if (!id || related.current !== id) return;
+    related.current = undefined;
+    if (!active || (document.activeElement !== document.body && !workspace.current?.contains(document.activeElement))) return;
+    const target = window.innerWidth < 900 ? '.command-back' : '.knowledge-detail';
+    workspace.current?.querySelector<HTMLElement>(target)?.focus();
+  }, [id, active]);
   const current = article && article.id === id && article.revision === revision ? article : undefined;
   const { view } = useTeamView(current?.doc.phraseIds.length ? teamId : '', status, version);
   useEffect(() => {
@@ -206,7 +243,7 @@ function Reader({
             onChange={(e) => {
               search(e.target.value);
               setEntries(undefined);
-              show(false);
+              navigation.reset();
             }}
           />
           <Icon name="search" />
@@ -217,7 +254,7 @@ function Reader({
           value={folder}
           onChange={(e) => {
             filter(e.target.value);
-            show(false);
+            navigation.reset();
           }}
         >
           <option value="">全部目录</option>
@@ -238,7 +275,7 @@ function Reader({
         </div>
       ) : (
         <div
-          className={`commands-workspace${mobile && selected ? ' commands-show-detail' : ''}`}
+          className={`commands-workspace${navigation.detail && selected ? ' commands-show-detail' : ''}`}
           ref={workspace}
         >
           <div className="commands-list" id="knowledge-list" aria-label="知识文章">
@@ -249,8 +286,9 @@ function Reader({
                 className={`command-list-row${row.id === id ? ' selected' : ''}`}
                 aria-pressed={row.id === id}
                 onClick={() => {
+                  related.current = undefined;
                   select(row.id);
-                  show(true);
+                  navigation.navigate(true);
                 }}
               >
                 <span>
@@ -263,8 +301,8 @@ function Reader({
               <LoadingError message={error} retry={() => void refresh()} />
             ) : !rows && <DataSkeleton kind="records" label="正在加载知识…" />}
           </div>
-          <article key={id} className="command-detail knowledge-detail" aria-label="知识详情">
-            <Button className="command-back" onClick={() => show(false)}>
+          <article key={id} tabIndex={-1} className="command-detail knowledge-detail" aria-label="知识详情">
+            <Button className="command-back" onClick={() => navigation.navigate(false)}>
               <Icon name="back" />
               返回列表
             </Button>
@@ -274,17 +312,7 @@ function Reader({
                   {current.doc.folder || '未分类'} · 版本 {current.revision}
                 </small>
                 <h1>{current.doc.title}</h1>
-                <div className="knowledge-body">
-                  {/* 文章内容只排版为文本，外部地址不会打开或自动加载。图片仅从当前团队的授权附件读取。 */}
-                  <Markdown
-                    skipHtml
-                    remarkPlugins={[remarkGfm]}
-                    disallowedElements={['a', 'img', 'input']}
-                    unwrapDisallowed
-                  >
-                    {current.doc.body}
-                  </Markdown>
-                </div>
+                <KnowledgeBody body={current.doc.body} />
                 {current.doc.note && (
                   <aside>
                     <strong>内部提醒</strong>
@@ -296,8 +324,9 @@ function Reader({
                 ))}
                 {!!current.links?.articles.length && <h3>相关文章</h3>}
                 {current.links?.articles.map(item => <Button key={item.id} onClick={() => {
+                  related.current = item.id;
                   requested.current = item.id;
-                  search(''); filter(''); select(item.id); show(true);
+                  search(''); filter(''); select(item.id); navigation.navigate(true);
                 }}>{item.title}</Button>)}
                 {openCommand && !!current.links?.commands.length && <h3>关联命令</h3>}
                 {openCommand && current.links?.commands.map(item => <Button key={item.id}

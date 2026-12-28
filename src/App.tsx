@@ -90,6 +90,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const teamPhase = useLoadingPhase(awaitingTeam && !teamError ? teamId + ':' + teamRetry : '');
   const canEdit = scopeCanEdit && !library.categories.find(c => c.id === root)?.readOnly;
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]); const fileAnchor = useRef('');
+  const [searchSendFocused, setSearchSendFocused] = useState(false);
   const [query, setQuery] = useState(''); const [storedResults, setResults] = useState<SearchHit[]>([]); const [searchIndex, setSearchIndex] = useState(0); const [searching, setSearching] = useState(false);
   // 比较搜索实际使用的内容，忽略主题、同步时间等状态。身份与内容分开：同一来源更新可保留列表，换源不能保留。
   const searchScope = JSON.stringify([privateLibrary.libraryId, teamStatus.server, teamStatus.user?.id, teamStatus.sessionEpoch, teamStatus.user?.mustChangePassword, teamStatus.memberPhraseSync, members?.subscription, teamStatus.teams.map(t => [t.teamId, t.membershipVersion, t.lifecycleVersion])]);
@@ -196,7 +197,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const fixedFiles = kind === 'file' && categoryLayout === 'auto';
   const wrapCategories = !leftCategories && (!fixedFiles || settings.fileCategoryHeight > 31);
   const categorySize = fixedFiles ? { height: settings.fileCategoryHeight }
-    : categoryLayout === 'auto' ? { minHeight: settings.categoryHeight } : undefined;
+    : categoryLayout === 'auto' ? { minHeight: `min(${settings.categoryHeight ?? 31}px, var(--category-limit, 200px))` } : undefined;
   const categoryBar = useRef<HTMLElement>(null);
   const dragEnabled = kind === 'phrase' && !teamId && !(historyActive && query.trim()) && !busy && !dialog;
   const drag = usePhraseDrag({
@@ -225,13 +226,23 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     const panel = area.querySelector<HTMLElement>('.search-panel');
     // 短语换行、窗口缩放和字号变化都会改变遮挡高度，滚动留白与浮层位置使用同一测量值。
     const measure = () => {
+      // 顶部分类可滚动，先给两行话术、短语和搜索框留位。用配置计算，避免被裁切后的工具高度反过来挤占布局。
+      if (!leftCategories) {
+        const commonSpace = settings.showCommon ? (settings.commonHeight < 70 ? 40 : 70) : 0;
+        const toolSpace = commonSpace + (settings.showSearch ? 36 : 0) + (commonSpace && settings.showSearch ? 6 : 0);
+        const rowSpace = doubleLine ? 2 * (2 * (settings.fontSize || 14) + 20) + 14 : 90;
+        const heading = listRef.current?.querySelector<HTMLElement>('.group-heading');
+        const reserve = Math.max(toolSpace + rowSpace + (heading?.offsetHeight || 0), settings.showSearch ? 196 : 0);
+        const available = area.clientHeight - (area.querySelector('.scope-bar')?.clientHeight || 32) - reserve;
+        area.style.setProperty('--category-limit', Math.max(31, Math.min(200, available)) + 'px');
+      }
       area.style.setProperty('--floating-tools-height', `${tools?.offsetHeight || 0}px`);
       area.style.setProperty('--search-panel-height', `${panel?.offsetHeight || 0}px`);
     };
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(area);
     if (tools) {
       observer?.observe(tools);
-      observer?.observe(area);
       if (panel) observer?.observe(panel);
     }
     // 隐藏的 WebView 可能推迟 ResizeObserver，切换布局和窗口恢复时也要同步留白。
@@ -243,7 +254,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       window.removeEventListener('resize', measure);
       document.removeEventListener('visibilitychange', measure);
     };
-  }, [settings.showCommon, settings.showSearch, settings.commonHeight, categoryLayout, historyActive, showingResults]);
+  }, [settings.showCommon, settings.showSearch, settings.commonHeight, settings.fontSize, doubleLine, categoryLayout, historyActive, showingResults, kind, displayRoot, library.categories]);
   useEffect(() => { scopeMemory.current.clear(); }, [teamStatus.server, teamStatus.user?.id]);
   const previousPrivateLibrary = useRef(privateLibrary.libraryId);
   useEffect(() => { if (previousPrivateLibrary.current === privateLibrary.libraryId) return; previousPrivateLibrary.current = privateLibrary.libraryId; setSelected(''); setQuery(''); setResults([]); setSearchSource(null); setRoot(''); scopeMemory.current.clear(); void call('sync_sequence_map', { ids: [], loading: true, generation: ++sequenceGeneration.current }); }, [privateLibrary.libraryId]);
@@ -818,6 +829,21 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     : visible.slice(0, 10).map(item => item.phrase ? contentKey(item.phrase) : null));
   const sequenceLoading = sorting || !!(teamId && !teamView) || pendingScope.current !== null || !!(settings.showSearch && historyActive && query.trim() && searchPending);
   useEffect(() => { void call('sync_sequence_map', { ids: JSON.parse(sequenceIds), loading: sequenceLoading, generation: ++sequenceGeneration.current }).catch(e => setMessage(String(e))); }, [sequenceIds, sequenceLoading]);
+  function focusRow(event: React.FocusEvent<HTMLDivElement>) {
+    // 鼠标选择由点击和拖动逻辑处理，避免在 Ctrl／Shift 单击前修改多选锚点。
+    if (sorting || !event.target.matches(':focus-visible')) return;
+    const row = event.target.closest<HTMLElement>('[data-row-index]');
+    if (!row) return;
+    const index = Number(row.dataset.rowIndex);
+    if (event.currentTarget.id === 'search-results') {
+      if (!searchPending) setSearchIndex(index);
+      return;
+    }
+    const item = visible[index];
+    if (!item) return;
+    setSelected(item.id);
+    if (item.file && selectedFiles.length < 2) setSelectedFiles([item.id]);
+  }
   function listKey(event: React.KeyboardEvent<HTMLDivElement>) {
     if (sorting || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || (event.target as Element).closest('.row-send,.group-toggle,.group-edit,.reorder-grip')) return;
     if (kind === 'file' && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); setSelectedFiles(visible.map(item => item.id)); return; }
@@ -833,7 +859,10 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     }
     if (event.key === 'Enter' && enterSubmit()) { event.preventDefault(); const item = visible.find(item => item.id === selected) || visible[0]; if (item) { phraseClicks.cancel(); void deliver(item.id, item.kind, 'insert', 13); } }
   }
-  return <section ref={mainRef} className={`client-window main-window${drag.dragging ? ' dragging-order' : ''}`} data-dock-side={settings.dockSide} onFocusCapture={e => setHistoryActive(!!(e.target as Element).closest(searchInteractionSelector))} onBlurCapture={e => {
+  return <section ref={mainRef} className={`client-window main-window${drag.dragging ? ' dragging-order' : ''}`} data-dock-side={settings.dockSide} onFocusCapture={e => {
+    setHistoryActive(!!e.target.closest(searchInteractionSelector));
+    setSearchSendFocused(e.target.matches('#search-results .row-send'));
+  }} onBlurCapture={e => {
     if (e.relatedTarget && !(e.relatedTarget as Element).closest(searchInteractionSelector)) setHistoryActive(false);
   }} onPointerDownCapture={e => setHistoryActive(!!(e.target as Element).closest(searchInteractionSelector))} onClickCapture={e => {
     const target = e.target as Element;
@@ -879,7 +908,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     </div>
     <div className={`list-area${settings.showSearch || settings.showCommon ? ' floating-tools-enabled' : ''}`}>
     {drag.draggingPhrases && displayRoot && <div className="ungrouped-drop-target" data-drop-ungrouped={displayRoot} data-drop={drag.mark('root', displayRoot)}><Icon name="folder" />未分组</div>}
-    <div ref={listRef} tabIndex={awaitingTeam ? -1 : 0} className="content-list" data-double-line={kind === 'phrase' && doubleLine || undefined} role={awaitingTeam ? undefined : 'listbox'} aria-label={kind === 'phrase' ? '话术列表' : '文件列表'} aria-multiselectable={awaitingTeam ? undefined : kind === 'file' || dragEnabled} onKeyDown={awaitingTeam ? undefined : listKey} onContextMenu={awaitingTeam ? undefined : listMenu}>
+    <div ref={listRef} tabIndex={awaitingTeam ? -1 : 0} className="content-list" data-double-line={kind === 'phrase' && doubleLine || undefined} role={awaitingTeam ? undefined : 'listbox'} aria-label={kind === 'phrase' ? '话术列表' : '文件列表'} aria-multiselectable={awaitingTeam ? undefined : kind === 'file' || dragEnabled} onFocus={focusRow} onKeyDown={awaitingTeam ? undefined : listKey} onContextMenu={awaitingTeam ? undefined : listMenu}>
       {awaitingTeam ? teamError
         ? <LoadingError message={teamError} retry={() => setTeamRetry(value => value + 1)} />
         : <PhraseSkeleton phase={teamPhase} label="正在加载共享话术…" />
@@ -890,7 +919,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
         </div>}
     </div>
     {settings.showSearch && historyActive && <div className="search-backdrop" aria-hidden="true" />}
-    {showingResults && <section className="search-panel" aria-label="搜索结果"><header><span>搜索结果{!searchPending && !searchFailed && <small className="search-result-count">{results.length}</small>}</span><IconButton aria-label="关闭搜索" onClick={clearSearch}><Icon name="close" /></IconButton></header><div id="search-results" role="listbox" aria-label="搜索结果" aria-busy={searchPending && !searchFailed}>{results.length ? <SearchResults doubleLine={doubleLine} selectedIndex={searchIndex} results={results} renderRow={(hit, i) => row(hit.phrase, hit.file, i, true, hit)} /> : <div className="no-results">{searchFailed ? '搜索失败，请重新输入关键词' : searchPending ? '正在搜索…' : '没有找到匹配的内容'}</div>}</div></section>}
+    {showingResults && <section className="search-panel" aria-label="搜索结果"><header><span>搜索结果{!searchPending && !searchFailed && <small className="search-result-count">{results.length}</small>}</span><IconButton aria-label="关闭搜索" onClick={clearSearch}><Icon name="close" /></IconButton></header><div id="search-results" onFocus={focusRow} role="listbox" aria-label="搜索结果" aria-busy={searchPending && !searchFailed}>{results.length ? <SearchResults doubleLine={doubleLine} selectedIndex={searchIndex} results={results} renderRow={(hit, i) => row(hit.phrase, hit.file, i, true, hit)} /> : <div className="no-results">{searchFailed ? '搜索失败，请重新输入关键词' : searchPending ? '正在搜索…' : '没有找到匹配的内容'}</div>}</div></section>}
     {(settings.showCommon || settings.showSearch) && <div ref={floatingToolsRef} className="main-floating-tools">
     {settings.showCommon && !(settings.showSearch && historyActive) && <CommonPhraseBar key={privateLibrary.libraryId} library={library} scope={noticeScope} busy={busy} onDeliver={(id, mode, triggerKey, target) => deliver(id, 'common', mode, triggerKey, undefined, target)} onError={setMessage} />}
     {settings.showSearch && historyActive && !query.trim() && <SearchHistoryBar presentation="main" items={history.items} clearing={history.clearing} onSelect={chooseHistory} onClear={() => run(history.confirmClear)} />}
@@ -899,7 +928,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setSearchIndex(i => Math.max(0, Math.min(results.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1))));  }
       if (e.key === 'Enter' && !e.repeat && !searchPending && historyActive && query.trim() && !sequenceLoading && results[searchIndex] && enterSubmit()) { e.preventDefault(); const item = results[searchIndex]; void deliver(searchDeliveryKey(item), item.kind, 'insert', 13, searchUsage()); }
       if (e.key === 'Escape') { e.preventDefault(); clearSearch(); e.currentTarget.blur(); listRef.current?.focus(); }
-    }} />{historyActive && !searchPending && results[searchIndex] && <small className="search-action">Enter 插入</small>}{query && <IconButton aria-label="清空搜索" onClick={clearSearch}><Icon name="close" /></IconButton>}</div>}
+    }} />{historyActive && !searchPending && results[searchIndex] && <small className="search-action">{searchSendFocused ? 'Enter 发送' : 'Enter 插入'}</small>}{query && <IconButton aria-label="清空搜索" onClick={clearSearch}><Icon name="close" /></IconButton>}</div>}
     </div>}
     </div>
     </div>

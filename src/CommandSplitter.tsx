@@ -1,4 +1,60 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+
+/** 单栏时列表会被隐藏，切换前记住滚动位置，布局完成后再移交焦点。筛选和自动刷新不抢焦点。 */
+export function useDetailNavigation(workspace: RefObject<HTMLDivElement | null>, initial: boolean) {
+  const [detail, setDetail] = useState(initial);
+  const top = useRef(0);
+  const pending = useRef(false);
+  useLayoutEffect(() => {
+    let narrow = window.innerWidth < 900;
+    // WebView 在断点处可能先对隐藏控件触发失焦，再派发 resize。
+    function handoff(event: Event) {
+      const next = window.innerWidth < 900;
+      if (next === narrow) return;
+      const root = workspace.current;
+      const focused = event.type === 'focusout' ? event.target : document.activeElement;
+      if (!(focused instanceof HTMLElement) || !root?.contains(focused)) return;
+      narrow = next;
+      const showDetail = root.classList.contains('commands-show-detail');
+      if (next && showDetail) {
+        if (focused.closest('.commands-list, .command-splitter')) root.querySelector<HTMLButtonElement>('.command-back')?.focus();
+        return;
+      }
+      const hidden = next ? '.command-detail, .command-splitter' : '.command-back';
+      if (focused.closest(hidden)) root.querySelector<HTMLButtonElement>('.command-list-row.selected')?.focus();
+    }
+    function resize(event: Event) {
+      handoff(event);
+      narrow = window.innerWidth < 900;
+    }
+    window.addEventListener('resize', resize);
+    document.addEventListener('focusout', handoff);
+    return () => {
+      window.removeEventListener('resize', resize);
+      document.removeEventListener('focusout', handoff);
+    };
+  }, [workspace]);
+  useLayoutEffect(() => {
+    if (!pending.current) return;
+    pending.current = false;
+    const root = workspace.current;
+    if (detail) {
+      root?.querySelector<HTMLButtonElement>('.command-back')?.focus();
+    } else {
+      const list = root?.querySelector<HTMLElement>('.commands-list');
+      if (list) list.scrollTop = top.current;
+      const selected = list?.querySelector<HTMLButtonElement>('.command-list-row.selected');
+      selected?.focus({ preventScroll: true });
+      selected?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [detail, workspace]);
+  function navigate(open: boolean) {
+    pending.current = window.innerWidth < 900 && open !== detail;
+    if (open && !detail) top.current = workspace.current?.querySelector('.commands-list')?.scrollTop || 0;
+    setDetail(open);
+  }
+  return { detail, navigate, reset: () => setDetail(false) };
+}
 
 // Adapted from LeiBox elastic-panel-resize (ElasticPanelResizeEngine.js).
 // Independent DOM/SVG reconstruction; the original author source was not supplied.

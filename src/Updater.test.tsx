@@ -28,6 +28,13 @@ async function mount(status = initial) {
 }
 function publish(patch: Partial<UpdateStatus>) { act(() => updates.forEach(update => update({ payload: { ...initial, revision: 2, ...patch } }))); }
 
+it('跨栏目搜索下载线路，异步配置加载后展开并聚焦线路', async () => {
+  render(<UpdateSettings location={{ target: 'updateRoute' }} />);
+  const route = await screen.findByRole('combobox', { name: '下载线路' });
+  await waitFor(() => expect(document.activeElement).toBe(route));
+  expect(call).not.toHaveBeenCalledWith('save_update_config', expect.anything());
+});
+
 it('四种线路可选，自定义地址完整后自动保存，保存不触发检查或下载', async () => {
   await mount();
   vi.mocked(call).mockImplementation(async (name, args) => name === 'save_update_config' ? { ...initial, config: args?.config, revision: 2 } : initial);
@@ -40,6 +47,21 @@ it('四种线路可选，自定义地址完整后自动保存，保存不触发�
   fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
   await waitFor(() => expect(call).toHaveBeenCalledWith('check_update'));
   expect(vi.mocked(call).mock.calls.findIndex(([c]) => c === 'save_update_config')).toBeLessThan(vi.mocked(call).mock.calls.findIndex(([c]) => c === 'check_update'));
+});
+
+it('代理地址即时提交，编辑中不回填后端补齐的斜杠', async () => {
+  await mount({ ...initial, config: { ...initial.config, route: 'custom', customProxy: 'https://old/' } });
+  vi.mocked(call).mockImplementation(async (_, args) => {
+    const config = args?.config as UpdateStatus['config'];
+    return { ...initial, revision: 2, config: { ...config, customProxy: config.customProxy + '/' } };
+  });
+  const input = screen.getByLabelText('代理地址');
+  input.focus();
+  await act(async () => { fireEvent.change(input, { target: { value: 'https://new' } }); });
+  expect(call).toHaveBeenCalledWith('save_update_config', { config: expect.objectContaining({ customProxy: 'https://new' }) });
+  expect(input).toHaveProperty('value', 'https://new');
+  await act(async () => { input.blur(); });
+  expect(input).toHaveProperty('value', 'https://new/');
 });
 
 it('检查失败显示错误，允许切换线路，重复点击不重复提交', async () => {

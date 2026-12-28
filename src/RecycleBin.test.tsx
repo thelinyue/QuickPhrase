@@ -23,13 +23,17 @@ describe('回收站删除确认', () => {
     render(<DeletionWindow library={library} id="A" kind="phrase" />);
     fireEvent.click(screen.getByRole('checkbox'));
     expect(screen.getByText(/删除后无法恢复/)).toBeTruthy();
-    const button = screen.getByRole('button', { name: '确定' }); fireEvent.click(button); fireEvent.click(button);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '取消' }));
+    expect((screen.getByRole('checkbox') as HTMLInputElement).form).toBeNull();
+    expect(call).not.toHaveBeenCalled();
+    const button = screen.getByRole('button', { name: '永久删除' }); fireEvent.click(button); fireEvent.click(button);
     await waitFor(() => expect(closeWindow).toHaveBeenCalled());
     expect(call).toHaveBeenCalledExactlyOnceWith('delete_item', { id: 'A', kind: 'phrase', recycle: false });
   });
   it('分类删除保留点击时的主键且默认进入回收站', async () => {
     render(<DeletionWindow library={library} id="root" kind="category" />);
-    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    expect(screen.getByText(/0 个二级分类、1 条话术/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '移入回收站' }));
     await waitFor(() => expect(call).toHaveBeenCalledExactlyOnceWith('delete_category', { id: 'root', recycle: true }));
   });
 });
@@ -65,9 +69,9 @@ describe('统一回收站', () => {
   it('共享入口定位来源，查看者不在来源选项中，历史共享记录不推断类型', async () => {
     render(<RecycleWindow library={{ ...library, libraryId: 'private' }} initialTeamId="A" />);
     await screen.findByText('共享删除记录');
-    expect(screen.getByRole('button', { name: '共享话术' }).textContent).toContain('共享话术：测试小组');
+    expect(screen.getByRole('button', { name: '共享话术：测试小组' }).textContent).toContain('测试小组');
     expect(screen.getByRole('button', { name: '个人话术' }).getAttribute('aria-pressed')).toBe('false');
-    fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+    fireEvent.click(screen.getByRole('button', { name: '共享话术：测试小组' }));
     expect(screen.queryByRole('menuitem', { name: /^查看组/ })).toBeNull();
     expect(screen.queryByText('类型：回收记录')).toBeNull(); expect(screen.getByText('图片：图片.png')).toBeTruthy();
     expect(call).toHaveBeenCalledWith('get_team_recycle', { teamId: 'A', sessionEpoch: 1, expectedLifecycleVersion: 1, query: '' });
@@ -136,9 +140,9 @@ describe('统一回收站', () => {
     const confirm = within(dialog).getByText('确定'); fireEvent.click(confirm); fireEvent.click(confirm);
     await waitFor(() => expect(reject).toBeTypeOf('function'));
     expect((screen.getByRole('button', { name: '个人话术' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: '共享话术' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '共享话术：测试小组' }) as HTMLButtonElement).disabled).toBe(true);
     await act(async () => events.get('recycle-navigation')?.({ payload: { teamId: '' } }));
-    expect(screen.getByRole('button', { name: '共享话术' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: '共享话术：测试小组' }).getAttribute('aria-pressed')).toBe('true');
     await act(async () => reject(new Error('素材缺失')));
     await screen.findByRole('alert');
     expect(screen.getByRole('dialog')).toBeTruthy(); expect(screen.getByText('共享删除记录')).toBeTruthy();

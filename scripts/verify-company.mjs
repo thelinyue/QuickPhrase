@@ -24,6 +24,7 @@ let loseUpload = false, uploadCount = 0, downloadCount = 0, holdDownload = false
 let holdBatch = false, offlineClient = false, legacyRename = false, rejectDownloads = false;
 const downloadsById = new Map();
 const batchHeld = new Map();
+let holdPermission = false, releasePermission;
 const proxy = http.createServer((req, res) => {
   if (offlineClient) { res.writeHead(503); res.end(); return; }
   if (legacyRename && req.method === 'PATCH' && /\/company\/files\/[^/]+$/.test(req.url)) { res.writeHead(405); res.end(); return; }
@@ -60,6 +61,12 @@ const proxy = http.createServer((req, res) => {
     }
     res.writeHead(response.statusCode, response.headers); response.pipe(res);
   }); upstream.on('error', () => { if (!res.headersSent && !res.destroyed) { res.writeHead(503); res.end(); } else res.destroy(); });
+  if (holdPermission && req.method === 'PUT' && req.url.startsWith('/api/users/')) {
+    // 只延迟这次写入，让另一个管理员先提交真实变更，检验版本冲突后的界面回读。
+    holdPermission = false;
+    releasePermission = () => req.pipe(upstream);
+    return;
+  }
   if (pausedUpload) {
     // 服务端收到首字节后暂存剩余请求体，覆盖已开始、未登记时的授权变化。
     const chunks = []; let first = true;
@@ -303,7 +310,11 @@ try {
     assert.ok(await cloud.locator('#cloud-files-panel .company-pagination').evaluate(el => { const b = el.getBoundingClientRect(); return b.bottom <= innerHeight && b.right <= innerWidth; }));
     assert.equal(await cloud.locator('.company-sidebar').count(), 0);
     assert.ok(await cloud.getByRole('tablist', { name: '闪云中心模块' }).evaluate(el => { const b = el.getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth; }));
-    await cloud.getByRole('checkbox', { name: '选择当前页全部文件' }).check(); const batchButton = cloud.getByRole('button', { name: '批量操作', exact: true }), beforeScroll = await batchButton.boundingBox();
+    const firstRow = cloud.locator('tbody tr').first();
+    const beforeSelection = await firstRow.boundingBox();
+    await cloud.getByRole('checkbox', { name: '选择当前页全部文件' }).check();
+    assert.deepEqual(await firstRow.boundingBox(), beforeSelection, '批量操作出现时文件行保持原位');
+    const batchButton = cloud.getByRole('button', { name: '批量操作', exact: true }), beforeScroll = await batchButton.boundingBox();
     assert.ok(await batchButton.evaluate(el => { const b = el.getBoundingClientRect(), list = document.querySelector('.company-list').getBoundingClientRect(); return !el.closest('table') && b.left >= list.left && b.right <= innerWidth && b.bottom <= list.top; }));
     await cloud.locator('.company-list').evaluate(el => { el.scrollLeft = el.scrollWidth; }); assert.deepEqual(await batchButton.boundingBox(), beforeScroll);
     await batchButton.click(); assert.ok(await cloud.getByRole('menu').evaluate(el => { const b = el.getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth && b.bottom <= innerHeight; }));
@@ -337,19 +348,31 @@ try {
     for (const id of temporary) { await api('POST', `company/files/${id}/recycle`); const file = await api('GET', `company/files/${id}`); await api('DELETE', `company/files/${id}`, { confirmName: file.name }); }
     await cloud.getByRole('button', { name: '刷新', exact: true }).click(); await cloud.getByText('共1页 1条').waitFor();
   });
-  await check('权限页逐行保存、草稿冲突与固定管理员权限通过真实IPC和SSE', async () => {
-    await cloud.getByRole('button', { name: '权限管理', exact: true }).click(); await cloud.getByRole('checkbox', { name: 'qa-worker的上传权限' }).waitFor();
-    assert.ok(await cloud.getByRole('checkbox', { name: 'qa-admin的上传权限' }).isDisabled()); await cloud.getByRole('checkbox', { name: 'qa-worker的上传权限' }).check();
-    await cloud.getByRole('button', { name: '保存qa-worker权限', exact: true }).click(); await cloud.getByText('qa-worker 的云文件权限已保存。').waitFor();
-    let user = (await api('GET', 'users')).find(u => u.id === worker); assert.equal(user.companyFilePermissions.canUpload, true);
-    await cloud.getByRole('checkbox', { name: 'qa-worker的删除权限' }).check();
-    await api('PUT', `users/${worker}`, { companyFilePermissions: { canUpload: true, canRecycle: false, canRestore: true, expectedVersion: user.companyFilePermissions.version } });
-    await cloud.getByText('权限已变更，草稿已保留').waitFor(); assert.ok(await cloud.getByRole('checkbox', { name: 'qa-worker的删除权限' }).isChecked()); assert.ok(await cloud.getByRole('button', { name: '保存qa-worker权限', exact: true }).isDisabled());
-    assert.ok(await cloud.getByRole('dialog', { name: '权限管理' }).locator('tbody tr').evaluateAll(rows => rows.every(row => !row.lastElementChild.textContent.trim())));
-    await cloud.getByRole('img', { name: '固定全部权限', exact: true }).waitFor();
-    await cloud.screenshot({ path: path.join(evidence, 'company-permissions.png') }); await cloud.getByRole('button', { name: '采用最新', exact: true }).click();
+  await check('云文件勾选立即授权，版本冲突后回读且管理员权限固定', async () => {
+    await cloud.getByRole('button', { name: '权限管理', exact: true }).click();
+    const dialog = cloud.getByRole('dialog', { name: '权限管理' });
+    const upload = dialog.getByLabel('qa-worker的上传权限');
+    const recycle = dialog.getByLabel('qa-worker的删除权限');
+    await upload.waitFor();
+    assert.ok(await dialog.getByLabel('qa-admin的上传权限').isDisabled());
+    assert.equal(await dialog.getByRole('columnheader', { name: '操作' }).count(), 0);
+    await upload.check();
+    await until(() => upload.isEnabled());
+    let user = (await api('GET', 'users')).find(u => u.id === worker);
+    assert.equal(user.companyFilePermissions.canUpload, true);
+    await cloud.screenshot({ path: path.join(evidence, 'company-permissions.png') });
+    holdPermission = true;
+    try {
+      await recycle.check();
+      await until(() => releasePermission);
+      await api('PUT', 'users/' + worker, { companyFilePermissions: { canUpload: true, canRecycle: false, canRestore: true, expectedVersion: user.companyFilePermissions.version } });
+    } finally { holdPermission = false; releasePermission?.(); }
+    await dialog.getByRole('alert').filter({ hasText: '权限更新失败' }).waitFor();
+    await until(() => recycle.isEnabled());
+    assert.equal(await recycle.isChecked(), false);
+    assert.ok(await dialog.getByLabel('qa-worker的恢复权限').isChecked());
     user = (await api('GET', 'users')).find(u => u.id === worker); await api('PUT', `users/${worker}`, { companyFilePermissions: { canUpload: false, canRecycle: false, canRestore: false, expectedVersion: user.companyFilePermissions.version } });
-    await until(async () => !await cloud.getByRole('checkbox', { name: 'qa-worker的上传权限' }).isChecked()); await cloud.getByRole('button', { name: '关闭权限管理', exact: true }).click();
+    await until(async () => !await cloud.getByRole('checkbox', { name: 'qa-worker的上传权限' }).isChecked()); await cloud.getByRole('button', { name: '关闭弹窗', exact: true }).click();
   });
   let first, second, adminCopy;
   await check('个人话术生成独立附件，同一本机个人库复用副本', async () => {
@@ -365,14 +388,14 @@ try {
     const selectCloud = async () => {
       await row.evaluate(el => { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 10 })); });
       await clickMain(page.getByRole('menuitem', { name: '新建话术', exact: true }));
-      await clickMain(page.getByRole('menuitem', { name: '从云文件新建话术', exact: true })); const picker = await pickerWindow(); await picker.getByRole('checkbox', { name: `选择 ${asset.name}`, exact: true }).waitFor(); return picker;
+      await clickMain(page.getByRole('menuitem', { name: '从云文件新建话术', exact: true })); const picker = await pickerWindow(); await picker.getByRole('radio', { name: `选择 ${asset.name}`, exact: true }).waitFor(); return picker;
     };
     const before = (await invoke('get_library')).phrases.length; let picker = await selectCloud(); await picker.getByRole('button', { name: '取消' }).click(); await until(() => picker.isClosed()); assert.equal((await invoke('get_library')).phrases.length, before);
-    picker = await selectCloud(); await picker.getByRole('checkbox', { name: `选择 ${asset.name}`, exact: true }).check(); await picker.getByRole('button', { name: '下一步' }).click();
+    picker = await selectCloud(); await picker.getByRole('radio', { name: `选择 ${asset.name}`, exact: true }).check(); await picker.getByRole('button', { name: '下一步' }).click();
     editor = await until(() => browser.contexts()[0].pages().find(p => p.url().includes('#editor?'))); await editor.getByRole('button', { name: `删除附件 ${asset.name}`, exact: true }).waitFor();
-    assert.equal(await editor.getByLabel('话术标题（可不填）').inputValue(), asset.name); assert.equal(await editor.getByLabel('请选择一级分类').inputValue(), root); assert.equal(await editor.getByLabel('请选择二级分类（可不选）').inputValue(), group);
+    assert.equal(await editor.getByLabel('话术标题（可不填）').inputValue(), asset.name); assert.equal(await editor.getByLabel('一级分类').inputValue(), root); assert.equal(await editor.getByLabel('二级分类（可选）').inputValue(), group);
     await editor.getByLabel('话术标题（可不填）').fill('右键云文件草稿');
-    picker = await selectCloud(); await picker.getByRole('checkbox', { name: `选择 ${asset.name}`, exact: true }).check(); await picker.getByRole('button', { name: '下一步' }).click(); await page.getByText(/请先完成或关闭当前话术编辑窗口/).waitFor(); assert.equal(await editor.getByLabel('话术标题（可不填）').inputValue(), '右键云文件草稿');
+    picker = await selectCloud(); await picker.getByRole('radio', { name: `选择 ${asset.name}`, exact: true }).check(); await picker.getByRole('button', { name: '下一步' }).click(); await page.getByText(/请先完成或关闭当前话术编辑窗口/).waitFor(); assert.equal(await editor.getByLabel('话术标题（可不填）').inputValue(), '右键云文件草稿');
     await editor.screenshot({ path: path.join(evidence, 'company-context-editor.png') }); await editor.getByRole('button', { name: '确定', exact: true }).click(); await until(() => sessionClosed(editor));
     const library = await until(async () => { const library = await invoke('get_library'); return library.phrases.some(p => p.title === '右键云文件草稿') && library; }); const saved = library.phrases.find(p => p.title === '右键云文件草稿');
     assert.equal(saved.rootId, root); assert.equal(saved.groupId, group); assert.deepEqual(await fs.readFile(saved.segments[0].blocks.find(b => b.kind === 'file').path), bytes);
@@ -405,6 +428,15 @@ try {
     const files = await until(() => browser.contexts()[0].pages().find(p => !p.isClosed() && p.url().includes('#file-editor?')));
     await files.getByRole('button', { name: '关联云文件', exact: true }).click();
     await files.getByRole('checkbox', { name: `选择 ${asset.name}`, exact: true }).check();
+    const search = files.getByLabel('搜索云文件');
+    await search.fill('无匹配的云文件名');
+    await files.getByText('没有匹配的文件').waitFor();
+    await search.press('Enter');
+    await files.getByRole('button', { name: '已选择 1 个文件' }).click();
+    await files.getByLabel('移除 ' + asset.name).waitFor();
+    await files.keyboard.press('Escape');
+    await search.fill('');
+    await files.getByLabel('选择 ' + asset.name, { exact: true }).waitFor();
     const dimensions = await files.evaluate(() => ({ width: innerWidth, height: innerHeight, overflow: document.documentElement.scrollWidth > innerWidth }));
     assert.ok(dimensions.width >= 760 && dimensions.height >= 480 && !dimensions.overflow);
     await files.screenshot({ path: path.join(evidence, 'unified-file-window.png') });
@@ -479,7 +511,7 @@ try {
     const row = page.locator('.content-row').filter({ hasText: '公司资料' }); await row.waitFor();
     await row.evaluate(el => { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 10 })); });
     await clickMain(page.getByRole('menuitem', { name: '新建话术', exact: true }));
-    await clickMain(page.getByRole('menuitem', { name: '从云文件新建话术', exact: true })); const picker = await pickerWindow(); await picker.getByRole('checkbox', { name: `选择 ${asset.name}`, exact: true }).check(); await picker.getByRole('button', { name: '下一步' }).click();
+    await clickMain(page.getByRole('menuitem', { name: '从云文件新建话术', exact: true })); const picker = await pickerWindow(); await picker.getByRole('radio', { name: `选择 ${asset.name}`, exact: true }).check(); await picker.getByRole('button', { name: '下一步' }).click();
     editor = await until(() => browser.contexts()[0].pages().find(p => p.url().includes('#editor?'))); await editor.getByRole('button', { name: `删除附件 ${asset.name}`, exact: true }).waitFor();
     assert.equal(new URLSearchParams(new URL(editor.url()).hash.split('?')[1]).get('teamId'), teamId);
     await editor.getByLabel('话术标题（可不填）').fill('共享右键文件'); await editor.getByRole('button', { name: '确定', exact: true }).click(); await until(() => sessionClosed(editor));
@@ -596,7 +628,7 @@ try {
     await until(async () => (await invoke('get_team_status')).user?.companyFilePermissions.canRestore); assert.equal((await invoke('get_team_status')).user.companyFilePermissions.uploadVersion, oldVersion);
     await closeCloud(); cloud = await window('company-files', 'company-files'); await cloud.getByRole('button', { name: '传输中心', exact: true }).click(); await cloud.getByLabel('传输方向').selectOption('upload');
     await cloud.getByRole('button', { name: '停止', exact: true }).waitFor(); await cloud.getByText('待核对', { exact: true }).waitFor();
-    await cloud.getByRole('button', { name: '清空', exact: true }).click(); await cloud.getByRole('button', { name: '停止', exact: true }).waitFor();
+    await cloud.getByRole('button', { name: '清空已结束', exact: true }).click(); await cloud.getByRole('button', { name: '停止', exact: true }).waitFor();
     await verifyProgressLayout(); await cloud.screenshot({ path: path.join(evidence, 'company-upload.png') });
     await resizeCloud(760, 480); await verifyProgressLayout(); await cloud.screenshot({ path: path.join(evidence, 'company-upload-minimum.png') }); await resizeCloud(1000, 650);
     releaseUpload?.(); const settled = await pending; assert.ok(settled.result, String(settled.error)); assert.equal(settled.result.assetId, task.id);

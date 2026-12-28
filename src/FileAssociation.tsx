@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { confirm, open } from '@tauri-apps/plugin-dialog';
 import { call, closeWindow, useTeams } from './api';
-import { CloudFileTable } from './CompanyFiles';
+import { CloudFileTable, CloudSelectionSummary } from './CompanyFiles';
 import { Button, FileIcon, Titlebar } from './ui';
 import { useCloseGuard, useEditorEscape } from './close';
 import { categoryLabel, type CompanyFile, type Library } from './types';
@@ -27,8 +27,9 @@ export function FileEditor({ library, id, categoryId }: { library: Library; id: 
     try { const result = await open({ title: id ? '重新关联文件' : '批量关联文件', directory: false, multiple: !id }); if (result) setPaths(Array.isArray(result) ? result : [result]); setError(''); }
     catch (e) { setError(String(e)); } finally { choosing.current = false; }
   }
-  async function save(e: FormEvent) {
-    e.preventDefault(); if (locked.current) return;
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (locked.current) return;
     if (!(source === 'local' ? paths.length : cloud.length)) { setError('请先选择文件。'); return; }
     locked.current = true; setBusy(true); setError('');
     try {
@@ -41,10 +42,20 @@ export function FileEditor({ library, id, categoryId }: { library: Library; id: 
     } catch (e) { if (current.current === epoch) setError(String(e)); }
     finally { locked.current = false; setBusy(false); }
   }
-  return <section className="client-window file-association-window"><Titlebar minimize maximize title={id ? '重新关联文件' : '关联文件'} /><form onSubmit={save} className="association-form">
-    <div className="association-category"><label>文件分类 <select aria-label="文件分类" value={category} disabled={busy} onChange={e => setCategory(e.target.value)} required>{!categories.some(c => c.id === category) && <option value={category}>原文件分类已不存在，请重新选择</option>}{categories.map(c => <option key={c.id} value={c.id}>{categoryLabel(c, categories)}</option>)}</select></label>{file && <span title={file.name}>原关联：{file.name}</span>}</div>
+  return <section className="client-window file-association-window"><Titlebar minimize maximize title={id ? '重新关联文件' : '关联文件'} /><div className="association-form">
+    <div className="association-category"><label>文件分类 <select form="associate-files" aria-label="文件分类" value={category} disabled={busy} onChange={e => setCategory(e.target.value)} required>{!categories.some(c => c.id === category) && <option value={category}>原文件分类已不存在，请重新选择</option>}{categories.map(c => <option key={c.id} value={c.id}>{categoryLabel(c, categories)}</option>)}</select></label>{file && <span title={file.name}>原关联：{file.name}</span>}</div>
     <div className="association-body" inert={busy}><nav className="association-sources" aria-label="关联来源"><Button variant="ghost" type="button" className={source === 'local' ? 'active' : ''} disabled={busy} onClick={() => void switchSource('local')}>关联本地文件</Button><Button variant="ghost" type="button" className={source === 'cloud' ? 'active' : ''} disabled={busy} onClick={() => void switchSource('cloud')}>关联云文件</Button></nav>
-      {source === 'cloud' ? <CloudFileTable status={status} selected={cloud} onChange={files => { if (!locked.current) setCloud(files); }} limit={id ? 1 : 50} /> : <div className="local-selection"><div className="company-toolbar"><Button variant="primary" type="button" disabled={busy} onClick={() => void choose()}>＋ 选择本地文件</Button></div><div className="local-selection-list">{paths.length ? paths.map(path => <div className="cloud-file-name" key={path}><FileIcon path={path} /><span title={path}>{path.split(/[\\/]/).pop()}<small>{path}</small></span></div>) : <p className="company-empty">选择本机文件，可按住 Ctrl 多选</p>}</div></div>}
-    </div>{error && <p role="alert" className="validation-error">{error}</p>}<footer className="association-footer"><span>已选择 {source === 'local' ? paths.length : cloud.length} 个文件 · 仅管理关联</span><span className="toolbar-spacer" /><Button variant="secondary" type="button" disabled={busy} onClick={() => void closeWindow()}>取消</Button><Button variant="primary" type="submit" busy={busy} disabled={busy || (source === 'cloud' && (!status.user || status.offline))}>{busy ? '保存中…' : '确定关联'}</Button></footer>
-  </form></section>;
+      {source === 'cloud' ? <CloudFileTable status={status} selected={cloud} onChange={files => { if (!locked.current) setCloud(files); }} limit={id ? 1 : 50} /> : <div className="local-selection"><div className="company-toolbar"><Button variant="primary" type="button" disabled={busy} onClick={() => void choose()}>＋ 选择本地文件</Button></div><div className="local-selection-list">{paths.length ? paths.map(path => <div className="cloud-file-name" key={path}><FileIcon path={path} /><span title={path}>{path.split(/[\\/]/).pop()}<small>{path}</small></span></div>) : <p className="company-empty">{id ? '未选择文件' : '按住 Ctrl 可多选'}</p>}</div></div>}
+    </div>
+    {error && <p role="alert" className="validation-error">{error}</p>}
+    {/* 表单只关联分类和底栏，搜索回车和输入法确认都不会隐式提交已选文件。 */}
+    <form id="associate-files" className="association-footer" onSubmit={save}>
+      {source === 'cloud' && cloud.length > 0
+        ? <CloudSelectionSummary selected={cloud} onChange={setCloud} disabled={busy} />
+        : <span>已选择 {source === 'local' ? paths.length : 0} 个文件</span>}
+      <span className="toolbar-spacer" />
+      <Button disabled={busy} onClick={() => void closeWindow()}>取消</Button>
+      <Button variant="primary" type="submit" busy={busy} disabled={busy || (source === 'cloud' ? !cloud.length || !status.user || status.offline : !paths.length)}>{busy ? '保存中…' : '确定关联'}</Button>
+    </form>
+  </div></section>;
 }

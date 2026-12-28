@@ -104,7 +104,6 @@
   --theme-gold-soft: #463621;
   --theme-match: #674d1e;
   --theme-match-ink: #fff;
-  --custom-ink-surface: #e6edf5;
   --modal-backdrop: #050d1866;
 }
 :root[data-theme="default"]:is([data-appearance="dark"], [data-appearance="system"][data-system-dark]) {

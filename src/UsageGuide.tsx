@@ -37,6 +37,7 @@ export function UsageGuideWindow({ settings }: { settings?: Settings }) {
   const [selected, setSelected] = useState(0);
   const [highlight, setHighlight] = useState('');
   const main = useRef<HTMLElement>(null);
+  const focusResult = useRef(false);
   const search = useRef<HTMLInputElement>(null);
   const term = query.trim().toLowerCase();
   const results = useGuideSearch(term);
@@ -71,19 +72,26 @@ export function UsageGuideWindow({ settings }: { settings?: Settings }) {
   useEffect(() => {
     const panel = main.current;
     if (!panel) return;
+    if (term) return;
     panel.scrollTop = 0;
     if (highlight) {
       const item = panel.querySelector<HTMLElement>('[data-match]');
       if (item instanceof HTMLDetailsElement) item.open = true;
+      if (focusResult.current) {
+        focusResult.current = false;
+        const heading = item?.querySelector<HTMLElement>('summary, h3') || panel.querySelector<HTMLElement>('.guide-map h3') || panel.querySelector('h2');
+        heading?.focus({ preventScroll: true });
+      }
       item?.scrollIntoView?.({ block: 'nearest' });
     }
     document.querySelector('.guide-sidebar [aria-current]')?.scrollIntoView?.({ block: 'nearest' });
-  }, [topic, section, highlight]);
+  }, [topic, section, highlight, term]);
   useEffect(() => {
     document.getElementById('guide-result-' + selected)?.scrollIntoView?.({ block: 'nearest' });
   }, [selected]);
 
   function go(next: Topic, index = 0, match = '') {
+    focusResult.current = !!match;
     setTopic(next); setSection(index); setHighlight(match); setSelected(0); setQuery('');
   }
   async function open(target: Destination | '开始使用') {
@@ -118,7 +126,7 @@ export function UsageGuideWindow({ settings }: { settings?: Settings }) {
             }
           }} />
         <nav id="guide-nav" aria-label="指引主题">{term ? <>
-          {results.map((item, i) => <Button key={item.title} id={'guide-result-' + i} variant="ghost" className={'guide-hit' + (i === selected ? ' active' : '')}
+          {results.map((item, i) => <Button key={item.title} tabIndex={i === selected ? 0 : -1} onFocus={() => setSelected(i)} id={'guide-result-' + i} variant="ghost" className={'guide-hit' + (i === selected ? ' active' : '')}
             onClick={() => go(item.topic, item.index, term)}><Highlight text={item.title} query={term} /><small>{item.topic}</small></Button>)}
           {!results.length && <small role="status">没有匹配的使用方法</small>}
         </> : groups.map(([group, pages]) => <div className="settings-group" key={group}><small>{group}</small>
@@ -127,7 +135,7 @@ export function UsageGuideWindow({ settings }: { settings?: Settings }) {
       </aside>
       <div className="guide-page">
         <main ref={main} className="guide-content" key={topic + section + highlight}>
-          <h2>{first ? lessons.快速上手[section].title : topic}{first && <small>{section + 1} / 3</small>}</h2>
+          <h2 tabIndex={-1}>{first ? lessons.快速上手[section].title : topic}{first && <small>{section + 1} / 3</small>}</h2>
           {first ? <><FirstSteps step={section} settings={settings} />{action(steps[section])}</> : topic === '认识闪语' ? <WindowMap selected={section} open={open} /> : <>
             {topic === '动态话术' && <VariablePractice />}
             {(topic === '快捷操作' || topic === '搜索与发送') && <ShortcutTable settings={settings} brief={topic === '搜索与发送'} />}
@@ -140,7 +148,7 @@ export function UsageGuideWindow({ settings }: { settings?: Settings }) {
                 {lesson.group && <h3 className="guide-group">{lesson.group}</h3>}
                 <details data-match={match || undefined}><summary className="ui-disclosure">{title}</summary>{body}</details>
               </Fragment>
-                : <section key={lesson.title} data-match={match || undefined}><h3>{title}</h3>{body}</section>;
+                : <section key={lesson.title} data-match={match || undefined}><h3 tabIndex={-1}>{title}</h3>{body}</section>;
             })}
           </>}
         </main>

@@ -1,10 +1,10 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { emit } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { closeWindow } from './api';
 import { WindowCloseScope, useCloseGuard, useEditorEscape } from './close';
-import { Button, Titlebar } from './ui';
+import { Button, Icon, IconButton, Titlebar } from './ui';
 import { prepareFirstFrame, useStandaloneAppearance } from './windowsTheme';
 import { parts, variableOutput, type Variable } from './variables';
 
@@ -24,7 +24,18 @@ function ClipboardInput({ name, value, options, update }: {
     setOpen(false);
   }
   useEffect(() => {
-    if (open && index >= 0) document.getElementById(id + index)?.scrollIntoView?.({ block: 'nearest' });
+    if (!open) return;
+    const list = document.getElementById(id);
+    if (!list) return;
+    // 候选只滚动内部列表，避免把当前输入框一起卷出填写区。
+    if (index < 0) {
+      list.parentElement?.scrollIntoView?.({ block: 'nearest' });
+      return;
+    }
+    const option = list.children[index]?.getBoundingClientRect();
+    const bounds = list.getBoundingClientRect();
+    if (option && option.top < bounds.top) list.scrollTop += option.top - bounds.top;
+    else if (option && option.bottom > bounds.bottom) list.scrollTop += option.bottom - bounds.bottom;
   }, [open, index, id]);
   return <div className="clipboard-input">
     <input role="combobox" aria-label={name} aria-expanded={open} aria-controls={open ? id : undefined} required
@@ -94,6 +105,7 @@ export function VariableForm({ data }: { data: FormData }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [choice, setChoice] = useState(0);
+  const [previewOpen, setPreviewOpen] = useState(true);
   const form = useRef<HTMLFormElement>(null);
   const pending = useRef(false);
   useCloseGuard({ busy: () => pending.current });
@@ -134,12 +146,21 @@ export function VariableForm({ data }: { data: FormData }) {
   }, [data]);
   useEffect(() => {
     form.current?.querySelector('.variable-preview .current')?.scrollIntoView?.({ block: 'nearest' });
-  }, [active]);
+  }, [active, previewOpen]);
   function change(next: Values) {
     edited.current.clear();
     linkedBy.current.clear();
     setValues(next); setError(''); setIssues({});
   }
+  // 等错误说明挂载、提交按钮恢复后再定位，防止修改其他字段时反复抢走焦点。
+  const invalidRow = useRef(-1);
+  useLayoutEffect(() => {
+    if (invalidRow.current < 0) return;
+    const row = form.current?.querySelectorAll('.variable-line')[invalidRow.current];
+    invalidRow.current = -1;
+    row?.querySelector<HTMLElement>('input, select, textarea, button')?.focus({ preventScroll: true });
+    row?.scrollIntoView?.({ block: 'center' });
+  }, [issues, busy]);
   async function submit(answer: Values) {
     if (pending.current) return;
     pending.current = true; setBusy(true);
@@ -148,10 +169,7 @@ export function VariableForm({ data }: { data: FormData }) {
       if (e && typeof e === 'object' && 'fields' in e) {
         const errors = e.fields as Values;
         setIssues(errors);
-        const index = editable.findIndex(field => Object.hasOwn(errors, field.name));
-        const row = form.current?.querySelectorAll('.variable-line')[index];
-        row?.querySelector<HTMLElement>('input, select, textarea')?.focus();
-        row?.scrollIntoView?.({ block: 'nearest' });
+        invalidRow.current = editable.findIndex(field => Object.hasOwn(errors, field.name));
       } else setError(String(e));
       pending.current = false; setBusy(false);
     }
@@ -169,7 +187,7 @@ export function VariableForm({ data }: { data: FormData }) {
       e.preventDefault(); form.current?.requestSubmit();
     }
   }}>
-    {editable.length > 0 && <div className="variable-fields">{editable.map(field => <div className="variable-line" key={field.name} onFocus={() => setActive(field.name)}>
+    {editable.length > 0 && <div className="variable-fields">{editable.map((field, index) => <div className="variable-line" role="group" aria-label={field.name + '填写区'} aria-invalid={!!issues[field.name] || undefined} aria-describedby={issues[field.name] ? `variable-error-${index}` : undefined} key={field.name} onFocus={() => setActive(field.name)}>
       <span>{field.name}{field.required && <span className="variable-required"> *</span>}</span>
       {quick ? <div className="variable-list">{field.options?.map((item, index) => <Button key={item} disabled={busy} onFocus={() => { setChoice(index); setValues({ [field.name]: item }); }} onClick={() => void submit({ [field.name]: item })}>{item}</Button>)}</div>
         : data.choices && Object.hasOwn(data.choices, field.name)
@@ -178,15 +196,20 @@ export function VariableForm({ data }: { data: FormData }) {
           setValues({ ...values, [field.name]: value }); setError('');
           setIssues({ ...issues, [field.name]: '' });
         }} />}
-      {Object.hasOwn(issues, field.name) && issues[field.name] && <span className="validation-error" role="alert">{issues[field.name]}</span>}
+      {Object.hasOwn(issues, field.name) && issues[field.name] && <span id={`variable-error-${index}`} className="validation-error" role="alert">{issues[field.name]}</span>}
     </div>)}</div>}
-    <div className="variable-preview">{parts(data.preview).map((item, i) => {
+    <div id="variable-preview" className="variable-preview" hidden={!previewOpen}>{parts(data.preview).map((item, i) => {
       if (typeof item === 'string') return item;
       const text = variableOutput(item, values[item.name] || '');
       return <span className={item.name === active ? 'variable-chip current' : 'variable-chip'} key={i}>{text}</span>;
     })}</div>
     {error && <div className="validation-error" role="alert">{error}</div>}
-    <footer>{!quick && <div className="variable-action">
+    <footer>
+      {!!editable.length && <IconButton size="compact" aria-label={previewOpen ? '收起预览' : '展开预览'} title={previewOpen ? '收起预览' : '展开预览'}
+        aria-expanded={previewOpen} aria-controls="variable-preview" onClick={() => setPreviewOpen(!previewOpen)}>
+        <Icon name={previewOpen ? 'eye-off' : 'eye'} />
+      </IconButton>}
+      {!quick && <div className="variable-action">
       {editable.some(f => values[f.name]) && <Button disabled={busy} variant="text" size="compact" onClick={() => change(Object.fromEntries(data.fields.map(f => [f.name, ''])))}>清空</Button>}
       {editable.some(f => defaults[f.name] && defaults[f.name] !== values[f.name]) && <Button disabled={busy} variant="text" size="compact" onClick={() => change(defaults)}>恢复默认</Button>}
     </div>}{quick && <span className="variable-action">选择后{data.action}</span>}<Button disabled={busy} onClick={() => void closeWindow()}>取消</Button>

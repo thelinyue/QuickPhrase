@@ -136,3 +136,16 @@ it('提交后同时定位必填和格式错误，更正单项保留其他错误'
   fireEvent.change(screen.getByLabelText('电话'), { target: { value: '13800000000' } });
   expect(screen.getByRole('alert').textContent).toBe('请填写地址');
 });
+
+it('校验返回后滚动到首个错误字段并关联说明，修改时移除错误', async () => {
+  const fields: Variable[] = [{ name: '称呼', kind: 'text' }, { name: '编号', required: true, kind: 'text' }];
+  render(<VariableForm data={{ fields, values: { 称呼: '', 编号: 'a' }, action: '插入', preview: fields.map(token).join(' ') }} />);
+  vi.mocked(invoke).mockRejectedValueOnce({ fields: { 编号: '请输入数字' } });
+  fireEvent.click(screen.getByRole('button', { name: '插入' }));
+  const error = await screen.findByRole('alert');
+  const field = screen.getByLabelText('编号');
+  expect(document.activeElement).toBe(field);
+  expect(field.closest('[aria-invalid]')?.getAttribute('aria-describedby')).toBe(error.id);
+  fireEvent.change(field, { target: { value: '123' } });
+  expect(field.closest('[aria-invalid]')).toBeNull();
+});

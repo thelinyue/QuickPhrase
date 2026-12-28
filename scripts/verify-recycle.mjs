@@ -55,7 +55,7 @@ try {
   const shared = await until(() => invoke('get_team_view', { teamId }), v => v.phrases.length === 1);
   await invoke('delete_team_content', { teamId, request: { kind: 'phrase', id: shared.phrases[0].contentRef.id, expectedVersion: shared.team.version, expectedLifecycleVersion: shared.team.lifecycleVersion } });
   await invoke('delete_item', { id: phraseId, kind: 'phrase', recycle: true });
-  await click(page.getByRole('button', { name: '共享话术', exact: true })); await click(page.getByRole('menuitem', { name: /^测试小组/ }));
+  await click(page.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); await click(page.getByRole('menuitem', { name: /^测试小组/ }));
   await click(page.getByRole('button', { name: '主菜单', exact: true })); await click(page.getByRole('menuitem', { name: '回收站', exact: true }));
   recycle = await until(() => context.pages().find(p => p.url().includes('#recycle-bin'))); await hideWindows(recycle);
   await recycle.getByText('欢迎正文', { exact: true }).waitFor();
@@ -70,7 +70,7 @@ try {
     return [style.backgroundColor, style.backdropFilter];
   }), ['rgba(0, 0, 0, 0)', 'none']);
   await check('共享入口定位同一回收站，展示正文及素材名', async () => {
-    assert.ok((await recycle.getByRole('button', { name: '共享话术', exact: true }).textContent()).includes('测试小组'));
+    assert.ok((await recycle.getByRole('button', { name: /^共享话术(?:：.+)?$/ }).textContent()).includes('测试小组'));
     assert.ok((await recycle.locator('.recycle-detail').textContent()).includes('欢迎正文'));
     assert.ok((await recycle.locator('.recycle-detail').textContent()).includes('原附件.txt'));
     await recycle.screenshot({ path: path.join(evidence, 'shared.png') });
@@ -83,8 +83,8 @@ try {
   });
   await check('主菜单复用已有回收站时更新共享来源', async () => {
     await click(page.getByRole('button', { name: '主菜单', exact: true })); await click(page.getByRole('menuitem', { name: '回收站', exact: true }));
-    await until(() => recycle.getByRole('button', { name: '共享话术', exact: true }).textContent(), value => value.includes('测试小组'));
-    await click(recycle.getByRole('button', { name: '共享话术', exact: true }));
+    await until(() => recycle.getByRole('button', { name: /^共享话术(?:：.+)?$/ }).textContent(), value => value.includes('测试小组'));
+    await click(recycle.getByRole('button', { name: /^共享话术(?:：.+)?$/ }));
     await recycle.getByRole('menu', { name: '选择共享话术' }).waitFor(); await recycle.screenshot({ path: path.join(evidence, 'sources.png') });
     await click(recycle.getByRole('menuitem', { name: /^测试小组/ }));
   });
@@ -118,7 +118,7 @@ try {
     const name = '甲乙丙丁戊己庚辛壬癸'.repeat(4);
     await invoke('team_admin', { action: 'update-team', teamId, request: { name, expectedLifecycleVersion: 1 } });
     await invoke('team_refresh');
-    const button = recycle.getByRole('button', { name: '共享话术', exact: true });
+    const button = recycle.getByRole('button', { name: /^共享话术(?:：.+)?$/ });
     await until(() => button.textContent(), value => value.includes(name));
     assert.equal(await button.getAttribute('title'), name);
     assert.equal(await recycle.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);

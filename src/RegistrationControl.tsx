@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { call } from './api';
-import { Button } from './ui';
+import { Button, HelpPopover } from './ui';
 import { useCloseGuard } from './close';
 
 /** 服务设置不影响账号列表读取；失败保留原值，切号和较旧的读取响应不能覆盖新设置。 */
@@ -38,7 +38,7 @@ export function RegistrationControl({ version, sessionEpoch }: { version: number
   </div>;
   return <div className="registration-control">
     <label className="account-switch"><span>允许自助注册</span><input type="checkbox" role="switch" aria-label="允许自助注册" checked={enabled === true} disabled={enabled === null || busy} aria-busy={busy} onChange={() => void save()} /><i aria-hidden="true" /></label>
-    <span className="account-hint">新账号沿用普通账号权限，可查看云文件和使用已开放的成员话术。</span>
+    <HelpPopover name="自助注册权限说明">新账号可查看云文件、使用已开放的成员话术。</HelpPopover>
     {error && <><span className="validation-error" role="alert">{error}</span><Button variant="text" disabled={busy} onClick={() => setRetry(v => v + 1)}>重新读取注册设置</Button></>}
   </div>;
 }

@@ -278,17 +278,16 @@ try {
     await cloud.screenshot({ path: path.join(evidence,'commands-minimum.png') }); await cloud.getByRole('button',{ name: '返回列表',exact: true }).click();
     assert.ok(await cloud.locator('.commands-list').isVisible()); await resize(1000,650);
   });
-  await check('独立权限对话框按行授权，维护包含使用', async () => {
+  await check('云命令勾选立即授权，维护包含使用', async () => {
     await cloud.getByRole('button',{ name: '权限管理',exact: true }).click(); const dialog = cloud.getByRole('dialog',{ name: '权限管理',exact: true });
     await dialog.getByRole('tab',{ name: '云命令',exact: true }).click(); const use = dialog.getByRole('checkbox',{ name: 'qa-worker的使用命令权限' });
     assert.equal(await use.isChecked(),false); await dialog.getByRole('checkbox',{ name: 'qa-worker的维护命令权限' }).check(); assert.ok(await use.isChecked());
-    const confirmations = await cloud.evaluate(() => { window.__cloudCloseQA.cancelNext = true; return window.__cloudCloseQA.confirmations.length; });
-    await invoke('plugin:window|close', { label: 'company-files' }, cloud);
-    await cloud.waitForFunction(count => window.__cloudCloseQA.confirmations.length === count + 1, confirmations); await delay(100);
-    assert.equal(cloud.isClosed(), false); assert.ok(await use.isChecked());
-    await dialog.getByRole('button',{ name: '保存qa-worker权限' }).click(); await dialog.getByText('qa-worker 的云命令权限已保存。').waitFor();
+    await until(() => use.isEnabled());
+    const confirmations = await cloud.evaluate(() => window.__cloudCloseQA.confirmations.length);
     const user = (await api('GET','users')).find(user => user.id === worker); assert.deepEqual(user.cloudCommandPermissions,{ canUse: true,canManage: true,version: 1 });
-    assert.equal(user.companyFilePermissions.canUpload,false); await dialog.getByRole('button',{ name: '关闭权限管理' }).click();
+    assert.equal(user.companyFilePermissions.canUpload,false); await dialog.getByRole('button',{ name: '关闭弹窗' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await cloud.evaluate(() => window.__cloudCloseQA.confirmations.length), confirmations);
     await login('qa-worker',workerPassword + '-changed'); await cloud.getByRole('tab',{ name: '云命令',exact: true }).click(); await cloud.getByRole('button',{ name: '编辑',exact: true }).waitFor();
   });
   await check('复制IPC在线核对修订，冲突或撤权时在剪贴板写入前拒绝', async () => {

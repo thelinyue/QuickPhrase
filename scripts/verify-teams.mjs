@@ -160,8 +160,8 @@ try {
     assert.equal(remote.settings, undefined); assert.equal(remote.commonPhrases, undefined);
   });
   await check('共享话术入口在私人入口旁；主窗口展示当前组及窄窗布局', async () => {
-    await click(page.getByRole('button', { name: '共享话术', exact: true })); await click(page.getByRole('menuitem', { name: /^售前小组/ }));
-    await page.getByRole('button', { name: '共享话术', exact: true }).getByText('共享话术：售前小组', { exact: true }).waitFor(); await page.getByText('QA图文附件', { exact: true }).waitFor();
+    await click(page.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); await click(page.getByRole('menuitem', { name: /^售前小组/ }));
+    await page.getByRole('button', { name: /^共享话术(?:：.+)?$/ }).getByText('售前小组', { exact: true }).waitFor(); await page.getByText('QA图文附件', { exact: true }).waitFor();
     assert.ok(await page.getByRole('button', { name: '个人话术', exact: true }).count());
     const geometry = await page.locator('.scope-bar').evaluate(el => ({ width: el.clientWidth, scroll: el.scrollWidth })); assert.ok(geometry.scroll <= geometry.width + 1);
     await page.getByRole('status').evaluateAll(nodes => nodes.forEach(el => el.click()));
@@ -177,10 +177,10 @@ try {
     await invoke('save_settings', { settings: { ...original.settings, teamsFirst: true }, libraryId: original.libraryId });
     await page.waitForFunction(() => document.querySelector('.main-scope-tabs').firstElementChild.dataset.mainTab === 'shared');
     assert.equal(await selected.count(), 1);
-    assert.ok(await page.getByRole('button', { name: '共享话术', exact: true }).getByText('共享话术：售前小组', { exact: true }).count());
+    assert.ok(await page.getByRole('button', { name: /^共享话术(?:：.+)?$/ }).getByText('售前小组', { exact: true }).count());
     await page.setViewportSize({ width: 300, height: 400 });
     const geometry = await page.locator('.scope-bar').evaluate(el => ({ width: el.clientWidth, scroll: el.scrollWidth })); assert.ok(geometry.scroll <= geometry.width + 1);
-    await click(page.getByRole('button', { name: '共享话术', exact: true })); const dropdown = await page.getByRole('menu', { name: '选择共享话术', exact: true }).boundingBox();
+    await click(page.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); const dropdown = await page.getByRole('menu', { name: '选择共享话术', exact: true }).boundingBox();
     assert.ok(dropdown.x >= 0 && dropdown.x + dropdown.width <= 300); assert.ok(dropdown.width < 200, '短库名的下拉应随内容收紧'); await page.screenshot({ path: path.join(evidence, 'team-entry-reordered.png') });
     await page.keyboard.press('Escape'); await page.setViewportSize(viewport); await invoke('save_settings', { settings: original.settings, libraryId: original.libraryId });
     await page.waitForFunction(() => document.querySelector('.main-scope-tabs').firstElementChild.dataset.mainTab === 'personal');
@@ -221,7 +221,7 @@ try {
     const lastTeamSync = (await invoke('get_team_status')).teamSyncTimes[teamA]; assert.ok(lastTeamSync > 0);
     service.kill(); await until(() => Promise.resolve(service.exitCode !== null || service.signalCode !== null));
     await assert.rejects(invoke('team_refresh')); const offline = await invoke('get_team_view', { teamId: teamA }); assert.ok(offline.offline); assert.ok(offline.phrases[0].ready);
-    await click(page.getByRole('button', { name: '共享话术', exact: true }));
+    await click(page.getByRole('button', { name: /^共享话术(?:：.+)?$/ }));
     assert.ok(await page.getByRole('menuitem', { name: '共享话术管理', exact: true }).isDisabled());
     assert.ok(await page.getByRole('menuitem', { name: /^售前小组/ }).isEnabled());
     await click(page.getByRole('menuitem', { name: /^售前小组/ }));
@@ -240,19 +240,19 @@ try {
     assert.ok((await invoke('search_scoped_content', { query: 'QA', scope: 'all' })).some(h => h.teamId === teamA));
     await assert.rejects(invoke('team_admin', { action: 'create-team', request: { name: '离线创建共享话术' } }));
     service = startServer(); await until(async () => (await fetch(base + '/health')).ok); await invoke('team_refresh');
-    await click(page.getByRole('button', { name: '共享话术', exact: true })); await click(page.getByRole('menuitem', { name: /^售前小组/ }));
+    await click(page.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); await click(page.getByRole('menuitem', { name: /^售前小组/ }));
     await setMembers(teamA, []); await until(() => invoke('get_team_status'), s => s.teams.length === 0, 5000);
     assert.equal(await page.getByText('QA其他成员保存', { exact: true }).count(), 0); await assert.rejects(invoke('get_team_view', { teamId: teamA }));
     const privateCopy = (await invoke('get_library')).phrases.find(p => p.id !== privateId); assert.equal(await fs.readFile(privateCopy.segments[0].blocks[2].path, 'utf8'), '共享话术附件QA'); assert.equal(await fs.readFile(externalAsset, 'utf8'), '共享话术附件QA');
   });
   await check('默认不授权创建共享话术，授权后用户原子创建并成为管理员', async () => {
-    await click(page.getByRole('button', { name: '共享话术', exact: true })); await click(page.getByRole('menuitem', { name: '共享话术管理', exact: true }));
+    await click(page.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); await click(page.getByRole('menuitem', { name: '共享话术管理', exact: true }));
     managementView = await view('team-management'); await managementView.locator('.team-management').waitFor(); await hideDynamicWindows(managementView);
     assert.equal(await managementView.getByRole('button', { name: '新建共享话术', exact: true }).count(), 0);
     assert.equal(await managementView.getByRole('button', { name: '账号管理', exact: true }).count(), 0);
     await api('PUT', `users/${employee}`, { canCreateTeams: true });
     await until(() => invoke('get_team_status'), s => s.user.canCreateTeams);
-    await click(page.getByRole('button', { name: '共享话术', exact: true })); await until(() => page.getByRole('menuitem', { name: '新建共享话术', exact: true }).count());
+    await click(page.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); await until(() => page.getByRole('menuitem', { name: '新建共享话术', exact: true }).count());
     assert.ok((await page.locator('.team-dropdown').boundingBox()).width <= 250);
     await page.screenshot({ path: path.join(evidence, 'team-dropdown.png') });
     await click(page.getByRole('menuitem', { name: '新建共享话术', exact: true })); await managementView.locator('dialog input[name="name"]').fill('员工自建组');
@@ -264,14 +264,13 @@ try {
     await until(() => managementView.getByRole('button', { name: '退出共享话术', exact: true }).isDisabled());
     await managementView.screenshot({ path: path.join(evidence, 'team-manager.png') });
   });
-  await check('精确用户名添加成员，草稿保存后生效；库内角色与创建共享话术权限独立', async () => {
+  await check('精确用户名添加成员，添加和角色变更立即生效；库内角色与创建共享话术权限独立', async () => {
     recipient = await api('POST', 'users', { username: '0002', displayName: '客服乙', password: recipientPassword });
     await click(managementView.getByRole('button', { name: '添加成员', exact: true }));
     await managementView.getByLabel('用户名', { exact: true }).fill('0002'); await managementView.locator('dialog form').evaluate(el => el.requestSubmit());
     await managementView.getByRole('combobox', { name: '0002的共享话术角色' }).waitFor();
-    assert.equal((await api('GET', `teams/${ownTeam}/members`)).members.length, 1);
+    assert.equal((await api('GET', 'teams/' + ownTeam + '/members')).members.length, 2);
     await managementView.getByRole('combobox', { name: '0002的共享话术角色' }).selectOption('editor');
-    await click(managementView.getByRole('button', { name: '保存', exact: true }));
     await until(() => api('GET', `teams/${ownTeam}/members`), s => s.members.some(m => m.userId === recipient && m.role === 'editor'));
     await invoke('publish_private_to_team', { teamId: ownTeam, id: employeePrivateId, kind: 'phrase' });
     ownSnapshot = await until(() => invoke('get_team_view', { teamId: ownTeam }), v => v.phrases.length === 1);
@@ -309,6 +308,9 @@ try {
     await invoke('team_change_password', { request: { currentPassword: recipientPassword, password: randomUUID() } });
     const current = await until(() => invoke('get_team_view', { teamId: ownTeam }), v => v.phrases.length === 1);
     assert.equal(current.team.role, 'manager'); assert.equal((await invoke('get_team_status')).user.canCreateTeams, false);
+    const more = managementView.getByLabel('员工自建组的更多操作');
+    await until(() => more.isVisible());
+    await click(more);
     await until(() => managementView.getByRole('button', { name: '删除整组共享话术', exact: true }).isEnabled());
     await click(managementView.getByRole('button', { name: '删除整组共享话术', exact: true }));
     await until(() => invoke('get_team_status'), s => s.teams.length === 0);
@@ -396,7 +398,7 @@ try {
     await userView.screenshot({ path: path.join(evidence, 'accounts-minimum.png') });
     await resizeManagement(userView, '账号管理', 620, 620);
   });
-  await check('20条分页、长用户名、成员全草稿保存和旧服务人数兼容', async () => {
+  await check('20条分页、长用户名、跨页逐项修改成员和旧服务人数兼容', async () => {
     const additions = [];
     for (let i = 0; i < 21; i++) additions.push({ id: await api('POST', 'users', { username: i === 20 ? '0000000000000000000000000000000024' : `UI${String(i + 4).padStart(4, '0')}`, displayName: i === 20 ? '多库成员与较长昵称展示检查' : `客服${i + 4}`, contact: i === 20 ? '较长联系方式'.repeat(10) : '', password: randomUUID() }) });
     await invoke('team_refresh');
@@ -425,27 +427,32 @@ try {
     await click(group.getByRole('button', { name: '管理成员', exact: true }));
     await managementView.getByRole('combobox', { name: 'UI0004的共享话术角色', exact: true }).selectOption('editor');
     await click(managementView.getByRole('button', { name: '下一页', exact: true })); await managementView.getByRole('combobox', { name: 'UI0023的共享话术角色', exact: true }).selectOption('editor');
-    await managementView.getByRole('searchbox', { name: '搜索成员', exact: true }).fill('UI0005'); await click(managementView.getByRole('button', { name: '移出', exact: true }));
-    assert.equal((await api('GET', `teams/${teamB}/members`)).members.length, 21); await click(managementView.getByRole('button', { name: '保存', exact: true }));
+    await until(() => api('GET', 'teams/' + teamB + '/members'), value => value.members.filter(m => m.role === 'editor').length === 2);
+    await managementView.getByRole('searchbox', { name: '搜索成员', exact: true }).fill('UI0005');
+    await until(() => managementView.getByRole('button', { name: '移出', exact: true }).isEnabled());
+    await click(managementView.getByRole('button', { name: '移出', exact: true }));
     const saved = await until(() => api('GET', `teams/${teamB}/members`), value => value.members.length === 20); assert.equal(saved.members.filter(m => m.role === 'editor').length, 2); assert.ok(!saved.members.some(m => m.username === 'UI0005'));
+    await until(() => managementView.getByRole('button', { name: '返回', exact: true }).isEnabled());
     await managementView.getByRole('searchbox', { name: '搜索成员', exact: true }).fill(''); await managementView.screenshot({ path: path.join(evidence, 'group-members.png') });
-    const saveBox = await managementView.locator('.management-save').boundingBox(); assert.ok(saveBox.y + saveBox.height <= 600);
+    assert.equal(await managementView.getByRole('button', { name: '保存', exact: true }).count(), 0);
     await click(managementView.getByRole('button', { name: '返回', exact: true }));
     // 仅在 WebView 的授权事件中省略人数，模拟旧服务；不改服务器数据或权限。
     await managementView.evaluate(async () => { const status = await window.__TAURI_INTERNALS__.invoke('get_team_status'); status.teams = status.teams.map(({ memberCount, ...team }) => team); await window.__TAURI_INTERNALS__.invoke('plugin:event|emit_to', { target: { kind: 'WebviewWindow', label: 'team-management' }, event: 'teams-changed', payload: status }); });
     await until(() => managementView.locator('.management-groups tbody tr td:nth-child(2)').allTextContents(), values => values.length && values.every(value => value === '—'));
     await invoke('team_refresh');
   });
-  await check('成员草稿关闭取消后保留，确认放弃后销毁并可重新打开', async () => {
+  await check('角色生效后直接关闭，重开核对', async () => {
     const group = managementView.locator('.management-groups tbody tr').filter({ hasText: '售后小组' }); await click(group.getByRole('button', { name: '管理成员', exact: true }));
     const role = managementView.getByRole('combobox', { name: 'UI0004的共享话术角色', exact: true }); await role.selectOption('member');
-    await managementView.evaluate(() => { window.__qaCancelNext = true; }); const before = await managementView.evaluate(() => window.__qaConfirmations.length);
-    await managementView.getByRole('button', { name: '关闭窗口', exact: true }).click(); await until(() => managementView.evaluate(() => window.__qaConfirmations.length), n => n > before);
-    await delay(100); assert.equal(managementView.isClosed(), false); assert.equal(await role.inputValue(), 'member');
-    assert.equal((await api('GET', `teams/${teamB}/members`)).members.find(m => m.username === 'UI0004').role, 'editor');
+    await until(() => api('GET', 'teams/' + teamB + '/members'), value => value.members.find(m => m.username === 'UI0004')?.role === 'member');
+    await until(() => role.isEnabled());
     await managementView.getByRole('button', { name: '关闭窗口', exact: true }).click(); await until(() => managementView.isClosed());
     await openAccountAction('管理话术');
     managementView = await view('team-management'); await managementView.locator('.management-groups').waitFor(); await hideDynamicWindows(managementView);
+    const reopened = managementView.locator('.management-groups tbody tr').filter({ hasText: '售后小组' });
+    await click(reopened.getByRole('button', { name: '管理成员', exact: true }));
+    assert.equal(await managementView.getByRole('combobox', { name: 'UI0004的共享话术角色' }).inputValue(), 'member');
+    await click(managementView.getByRole('button', { name: '返回', exact: true }));
   });
   await check('设置保留连接与管理入口；退出清理凭据与缓存', async () => {
     await click(page.getByRole('button', { name: '设置', exact: true })); const settings = await view('settings'); await settings.locator('.settings-sidebar').waitFor(); await hideDynamicWindows(settings); await click(settings.getByRole('button', { name: '账号与团队', exact: true }));

@@ -175,6 +175,7 @@ it('两个管理入口使用独立路由，用户看不到账号管理，离线�
   const view = render(<TeamSettings />);
   fireEvent.click(screen.getByRole('button', { name: '管理话术' })); await waitFor(() => expect(openWindow).toHaveBeenCalledWith('team-management'));
   await waitFor(() => expect((screen.getByRole('button', { name: '账号管理' }) as HTMLButtonElement).disabled).toBe(false));
+  expect(screen.queryByText('已完成')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '账号管理' })); await waitFor(() => expect(openWindow).toHaveBeenCalledWith('user-management'));
   status = { ...status, offline: true, user: { ...status.user!, admin: false } }; view.rerender(<TeamSettings />);
   expect(screen.queryByRole('button', { name: '账号管理' })).toBeNull();
@@ -318,7 +319,7 @@ it('修改外网入口先测试地址，保留登录会话，切换入口后显�
   fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
   await screen.findByText('可连接 10 ms');
   expect(call).toHaveBeenCalledWith('test_team_addresses', { server: status.server, backupServer: 'https://cloud.example' });
-  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '保存' }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '连接' }));
   await waitFor(() => expect(call).toHaveBeenCalledWith('set_team_backup', { sessionEpoch: 9, backupServer: 'https://cloud.example' }));
   expect(call).not.toHaveBeenCalledWith('team_login', expect.anything());
 });

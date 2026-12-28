@@ -681,7 +681,13 @@ try {
   await test('独立短语编辑16字限制、单击插入、双击发送和原生菜单新增', async () => {
     await page.getByRole('button', { name: '新增常用短语', exact: true }).click(); const editor = await routeWindow('common-editor');
     const input = editor.getByRole('textbox', { name: '短语内容', exact: true });
-    await input.fill('字'.repeat(15) + '😀尾'); assert.equal(Array.from(await input.inputValue()).length, 16); assert.equal(await input.inputValue(), '字'.repeat(15) + '😀');
+    const limit = '字'.repeat(15) + '😀';
+    await input.fill(limit + '尾');
+    assert.equal(await input.inputValue(), limit + '尾');
+    assert.match(await editor.getByRole('alert').innerText(), /超出 1 个字/);
+    assert.ok(await editor.getByRole('button', { name: '确定', exact: true }).isDisabled());
+    await input.fill(limit);
+    assert.ok(await editor.getByRole('button', { name: '确定', exact: true }).isEnabled());
     await input.fill('好的，稍等一下'); await editor.screenshot({ path: path.join(root, 'common-editor.png') });
     await editor.getByRole('button', { name: '确定', exact: true }).click(); await poll(async () => sessionClosed(editor), '保存短语');
     shortId = (await invoke('get_library')).commonPhrases[0].id;

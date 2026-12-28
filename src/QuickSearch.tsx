@@ -316,7 +316,12 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
     <div id="quick-search-history" hidden={!showHistory} className="quick-search-history" role="listbox" aria-label="历史搜索" title="↑↓←→ 选择历史词，Enter 搜索">
       {history.items.map((item, i) => <Button id={`quick-history-${i}`} key={item} variant="secondary" role="option" aria-selected={i === historyIndex} title={item} onFocus={() => setHistoryIndex(i)} onClick={() => chooseHistory(item)}><span>{item}</span></Button>)}
     </div>
-    <div id="quick-results" hidden={!expanded} className="quick-search-results" role="listbox" aria-label="搜索结果" aria-busy={!!query.trim() && pending} data-quick-search-results>
+    <div id="quick-results" hidden={!expanded} className="quick-search-results" role="listbox" aria-label="搜索结果"
+      onFocus={event => {
+        // Tab 可落在话术行或行内发送按钮，底栏动作与方向键的基准都必须跟随焦点。
+        const row = event.target.closest<HTMLElement>('[data-row-index]');
+        if (row) setIndex(Number(row.dataset.rowIndex));
+      }} aria-busy={!!query.trim() && pending} data-quick-search-results>
       <div className="quick-search-content">
         {expanded && hits.length > 0 && <SearchResults doubleLine={showDoubleLine(library.settings)} onPhraseRange={setRange} selectedIndex={index} results={hits} renderRow={(hit, row) => {
           if (hit.kind !== 'phrase') {
@@ -324,7 +329,7 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
             const source = 'file' in hit ? hit.sourceLabel : hit.source;
             return <Button key={searchHitKey(hit)} role="option" id={'search-option-' + row} aria-selected={row === index} data-row-index={row}
               className={`content-row quick-resource${row === index ? ' selected' : ''}`} variant="ghost" disabled={busy || pending || failedStamp === stamp}
-              onFocus={() => setIndex(row)} onClick={() => void send(hit)}>
+              onClick={() => void send(hit)}>
               <span className="row-origin">{scopes[hit.kind]}</span><span className="row-title"><Highlight text={title || ''} query={query} /></span><span className="row-source">{source}</span>
             </Button>;
           }

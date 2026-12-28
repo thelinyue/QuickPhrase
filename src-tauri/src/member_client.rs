@@ -850,8 +850,14 @@ impl TeamClient {
                 let lock = this.download_locks.lock().unwrap().entry(lock_key).or_insert_with(|| Arc::new(AsyncMutex::new(()))).clone();
                 let _lock = tokio::select! { _ = ctx.cancel.cancelled() => return Err("成员素材下载已取消。".into()), lock = lock.lock() => lock };
                 if ready_path(&target) && fs::metadata(&target).is_ok_and(|m| m.len() == asset.size) { return Ok(()); }
-                this.with_account(&ctx, || { if ctx.cancel.is_cancelled() { return Err("分享范围已变化，下载已停止。".into()); }
-                    fs::create_dir_all(target.parent().ok_or("素材目录无效。")?).map_err(io_error) })?;
+                let target = this.with_account(&ctx, || {
+                    if ctx.cancel.is_cancelled() { return Err("分享范围已变化，下载已停止。".into()); }
+                    let parent = target.parent().ok_or("素材目录无效。")?;
+                    fs::create_dir_all(parent).map_err(io_error)?;
+                    // 订阅素材按账号和分享版本分层，深目录下临时文件与完成标记的原子替换需要 Windows 长路径。
+                    let directory = fs::canonicalize(parent).map_err(io_error)?;
+                    Ok(directory.join(target.file_name().ok_or("素材文件名无效。")?))
+                })?;
                 let mut route = Url::parse("http://localhost/").map_err(io_error)?;
                 route.query_pairs_mut().append_pair("grantVersion", &snapshot.grant.version.to_string())
                     .append_pair("subscriptionVersion", &follow.subscription.version.to_string()).append_pair("generation", &snapshot.generation);

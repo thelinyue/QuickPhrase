@@ -34,6 +34,25 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); listeners.clear(); });
 
 describe('按身份管理共享话术', () => {
+  it('整组删除从更多操作进入，Esc 收起，取消确认保留共享库', async () => {
+    render(<TeamManagementWindow />);
+    const more = await screen.findByLabelText('售前小组的更多操作');
+    const details = more.closest('details')!;
+    expect(details.open).toBe(false);
+    fireEvent.click(more);
+    expect(details.open).toBe(true);
+    fireEvent.keyDown(more, { key: 'Escape' });
+    expect(details.open).toBe(false);
+    expect(document.activeElement).toBe(more);
+    expect(confirm).not.toHaveBeenCalled();
+    vi.mocked(confirm).mockResolvedValueOnce(false);
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole('button', { name: '删除整组共享话术' }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringContaining('售前小组'), expect.objectContaining({ kind: 'warning' })));
+    expect(actions('delete-team')).toHaveLength(0);
+    expect(details.open).toBe(false);
+  });
+
   it('成员和账号并行读取，成员失败可重试，账号到达后才能添加', async () => {
     status.user = person('admin', { admin: true });
     let finishUsers!: (value: TeamUser[]) => void, failMembers!: (error: Error) => void;
@@ -64,7 +83,7 @@ describe('按身份管理共享话术', () => {
     status.teams = Array.from({ length: 21 }, (_, i) => ({ ...team, teamId: `T${i}`, name: `团队${i}` }));
     status.teamSyncTimes = { T20: new Date(2026, 9, 14, 15, 30, 26).getTime() };
     render(<TeamManagementWindow mode="teams" />);
-    expect(screen.getAllByText('最近同步：暂无成功同步记录')).toHaveLength(20);
+    expect(screen.getAllByText('尚未同步')).toHaveLength(20);
     expect(screen.queryByText('团队20')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
     expect(screen.getByText('团队20')).toBeTruthy();
@@ -103,28 +122,31 @@ describe('按身份管理共享话术', () => {
     expect((screen.getByRole('button', { name: '退出共享话术' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByRole('button', { name: '移交管理员' })).toBeTruthy();
   });
-  it('成员调整明确保存，失败保留草稿；切页取消放弃时仍保留编辑', async () => {
-    status.teams = [team, { ...team, teamId: 'B', name: '售后小组' }];
+  it('角色立即提交，冲突后读取最新名单，关闭无需放弃修改', async () => {
     render(<TeamManagementWindow teamId="A" />);
     const role = await screen.findByRole('combobox', { name: '002的共享话术角色' });
-    fireEvent.change(role, { target: { value: 'editor' } }); expect(actions('set-members')).toHaveLength(0);
-    vi.mocked(confirm).mockResolvedValue(false);
-    fireEvent.click(screen.getByRole('button', { name: '返回' }));
-    await waitFor(() => expect(confirm).toHaveBeenCalled());
-    expect(screen.getByRole('combobox', { name: '002的共享话术角色' })).toBeTruthy();
-    vi.mocked(call).mockImplementation(async (_, args) => { if (args?.action === 'set-members') throw new Error('成员已变化，草稿已保留'); return structuredClone(members); });
-    fireEvent.click(screen.getByRole('button', { name: '保存' }));
-    await screen.findByText(/成员已变化，草稿已保留/);
-    expect((screen.getByRole('combobox', { name: '002的共享话术角色' }) as HTMLSelectElement).value).toBe('editor');
+    vi.mocked(call).mockImplementation(async (_, args) => {
+      if (args?.action === 'set-members') throw new Error('成员已变化');
+      return { ...members, membershipVersion: 5, members: members.members.slice(0, 1) };
+    });
+    fireEvent.change(role, { target: { value: 'editor' } });
+    await screen.findByText(/成员已变化/);
+    await waitFor(() => expect(role.isConnected).toBe(false));
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull();
+    expect(actions('set-members')).toHaveLength(1);
     expect(actions('set-members')[0][1]?.request).toEqual({ expectedMembershipVersion: 4, expectedLifecycleVersion: 1, members: members.members.map(m => ({ userId: m.userId, teamId: m.teamId, role: m.userId === '002' ? 'editor' : m.role })) });
-  });
-  it('成员角色改回原值不再视为未保存草稿，关闭不追加放弃确认', async () => {
-    render(<TeamManagementWindow teamId="A" />);
-    const role = await screen.findByRole('combobox', { name: '002的共享话术角色' });
-    fireEvent.change(role, { target: { value: 'editor' } }); fireEvent.change(role, { target: { value: 'member' } });
-    expect(screen.getByRole('button', { name: '保存' })).toHaveProperty('disabled', true);
     await act(async () => nativeClose.request!({ preventDefault: vi.fn() }));
     expect(confirm).not.toHaveBeenCalled(); expect(nativeClose.close).toHaveBeenCalledOnce();
+  });
+  it('移出前确认，取消不写入，确认只移除目标成员', async () => {
+    render(<TeamManagementWindow teamId="A" />);
+    const row = (await screen.findByText('客服乙')).closest('tr')!;
+    const remove = within(row).getByRole('button', { name: '移出' });
+    vi.mocked(confirm).mockResolvedValueOnce(false);
+    await act(async () => { fireEvent.click(remove); });
+    expect(confirm).toHaveBeenCalledOnce(); expect(actions('set-members')).toHaveLength(0);
+    await act(async () => { fireEvent.click(remove); });
+    expect(actions('set-members')[0][1]?.request).toMatchObject({ members: [{ userId: '001' }, { userId: '003' }] });
   });
   it('移交只列在用查看者和编辑者；成功降权后管理入口撤下', async () => {
     const rendered = render(<TeamManagementWindow teamId="A" />);
@@ -141,20 +163,19 @@ describe('按身份管理共享话术', () => {
     expect(screen.queryByRole('button', { name: '删除整组共享话术' })).toBeNull();
     expect((screen.getByRole('button', { name: '退出共享话术' }) as HTMLButtonElement).disabled).toBe(false);
   });
-  it('保存失败但成员版本未变时保留草稿，用户可明确重试', async () => {
-    let fail = true;
+  it('写入失败恢复原角色，再次选择可重试', async () => {
     vi.mocked(call).mockImplementation(async (_, args) => {
-      if (args?.action === 'set-members') { if (fail) throw new Error('网络暂不可用'); return null; }
+      if (args?.action === 'set-members') throw new Error('网络暂不可用');
       return structuredClone(members);
     });
     render(<TeamManagementWindow mode="teams" teamId="A" />);
-    fireEvent.change(await screen.findByRole('combobox', { name: '002的共享话术角色' }), { target: { value: 'editor' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存' })); await screen.findByRole('alert');
-    await waitFor(() => expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(false));
-    expect(screen.queryByRole('button', { name: '采用最新' })).toBeNull();
-    expect((screen.getByRole('combobox', { name: '002的共享话术角色' }) as HTMLSelectElement).value).toBe('editor');
+    const role = await screen.findByRole('combobox', { name: '002的共享话术角色' });
+    await act(async () => { fireEvent.change(role, { target: { value: 'editor' } }); });
+    await screen.findByRole('alert');
+    expect(role).toHaveProperty('value', 'member');
     expect(actions('set-members')).toHaveLength(1);
-    fail = false; fireEvent.click(screen.getByRole('button', { name: '保存' })); await waitFor(() => expect(actions('set-members')).toHaveLength(2));
+    await act(async () => { fireEvent.change(role, { target: { value: 'editor' } }); });
+    expect(actions('set-members')).toHaveLength(2);
     expect(actions('set-members')[1][1]?.request).toEqual(actions('set-members')[0][1]?.request);
   });
   it('查看者确认后退出，离线时退出操作不可用', async () => {
@@ -202,18 +223,23 @@ describe('按身份管理共享话术', () => {
     expect(screen.queryByRole('combobox', { name: '002的共享话术角色' })).toBeNull();
     expect(screen.getByRole('button', { name: '管理成员' })).toBeTruthy();
   });
-  it('搜索和分页不裁剪成员草稿，保存完整列表', async () => {
+  it('跨页逐次使用最新版本和完整名单，搜索不裁剪成员', async () => {
     const many = { ...members, memberCount: 21, members: Array.from({ length: 21 }, (_, i) => ({ ...members.members[1], userId: `U${i}`, username: `用户名${i}`, displayName: '', role: 'member' as const })) };
-    vi.mocked(call).mockImplementation(async (_, args) => args?.action === 'members' ? structuredClone(many) : null);
+    let current: TeamMembers = many;
+    vi.mocked(call).mockImplementation(async (_, args) => {
+      if (args?.action === 'set-members') {
+        current = { ...many, membershipVersion: 5, members: many.members.map((m, i) => i ? m : { ...m, role: 'editor' }) };
+      }
+      return structuredClone(current);
+    });
     render(<TeamManagementWindow mode="teams" teamId="A" />);
-    fireEvent.change(await screen.findByRole('combobox', { name: '用户名0的共享话术角色' }), { target: { value: 'editor' } });
+    const first = await screen.findByRole('combobox', { name: '用户名0的共享话术角色' });
+    await act(async () => { fireEvent.change(first, { target: { value: 'editor' } }); });
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
-    fireEvent.change(screen.getByRole('combobox', { name: '用户名20的共享话术角色' }), { target: { value: 'editor' } });
-    fireEvent.change(screen.getByRole('searchbox', { name: '搜索成员' }), { target: { value: '无匹配项' } });
-    expect(screen.getByText('没有匹配的成员')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '保存' }));
-    await waitFor(() => expect(actions('set-members')).toHaveLength(1));
-    expect(actions('set-members')[0][1]?.request).toEqual({ expectedMembershipVersion: 4, expectedLifecycleVersion: 1, members: many.members.map((m, i) => ({ userId: m.userId, teamId: m.teamId, role: i === 0 || i === 20 ? 'editor' : 'member' })) });
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索成员' }), { target: { value: '用户名20' } });
+    await act(async () => { fireEvent.change(screen.getByRole('combobox', { name: '用户名20的共享话术角色' }), { target: { value: 'editor' } }); });
+    expect(actions('set-members')).toHaveLength(2);
+    expect(actions('set-members')[1][1]?.request).toEqual({ expectedMembershipVersion: 5, expectedLifecycleVersion: 1, members: many.members.map((m, i) => ({ userId: m.userId, teamId: m.teamId, role: i === 0 || i === 20 ? 'editor' : 'member' })) });
   });
   it('添加成员期间降权，旧响应不能恢复弹窗或成员草稿', async () => {
     let complete!: (identity: unknown) => void;
@@ -234,7 +260,7 @@ describe('按身份管理共享话术', () => {
     vi.mocked(call).mockImplementation(async (_, args) => args?.action === 'members' ? structuredClone(current) : args?.action === 'set-members' ? new Promise((_, fail) => { reject = fail; }) : null);
     const view = render(<TeamManagementWindow mode="teams" teamId="A" />);
     fireEvent.change(await screen.findByRole('combobox', { name: '002的共享话术角色' }), { target: { value: 'editor' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存' })); await waitFor(() => expect(reject).toBeTypeOf('function'));
+    await waitFor(() => expect(reject).toBeTypeOf('function'));
     current = { ...current, lifecycleVersion: 3 }; status = { ...status, teams: [{ ...team, lifecycleVersion: 3 }] }; view.rerender(<TeamManagementWindow mode="teams" teamId="A" />);
     await act(async () => reject(new Error('旧保存失败')));
     await waitFor(() => expect((screen.getByRole('combobox', { name: '002的共享话术角色' }) as HTMLSelectElement).value).toBe('member'));
@@ -362,7 +388,7 @@ describe('账号卡片快捷编辑', () => {
 describe('共享话术下拉', () => {
   it('底部集中管理及创建共享话术，未授权不显示新建，离线不可提交', () => {
     const view = render(<TeamSelector status={status} teamId="A" onChange={vi.fn()} onError={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+    fireEvent.click(screen.getByRole('button', { name: '共享话术：售前小组' }));
     expect(screen.queryByRole('menuitem', { name: '新建共享话术' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: '账号管理' })).toBeNull();
     status.user!.canCreateTeams = true;
@@ -370,13 +396,14 @@ describe('共享话术下拉', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '新建共享话术' }));
     expect(openWindow).toHaveBeenCalledWith('team-management', '', '', 'create');
     status.offline = true; view.rerender(<TeamSelector status={status} teamId="A" onChange={vi.fn()} onError={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '共享话术' }));
+    fireEvent.click(screen.getByRole('button', { name: '共享话术：售前小组' }));
     expect((screen.getByRole('menuitem', { name: '新建共享话术' }) as HTMLButtonElement).disabled).toBe(true);
   });
   it('超过八组提供搜索，库名在入口内，Esc关闭并归还焦点', () => {
     status.teams = Array.from({ length: 9 }, (_, i) => ({ ...team, teamId: `T${i}`, name: `团队${i}`, role: 'member', editable: false }));
     const change = vi.fn(); render(<TeamSelector status={status} teamId="T4" onChange={change} onError={vi.fn()} />);
-    const trigger = screen.getByRole('button', { name: '共享话术' }); expect(trigger.textContent).toContain('共享话术：团队4');
+    const trigger = screen.getByRole('button', { name: '共享话术：团队4' });
+    expect(trigger.textContent).toBe('团队4▾'); expect(trigger.title).toBe('团队4');
     fireEvent.click(trigger); const search = screen.getByRole('textbox', { name: '搜索共享话术' });
     fireEvent.change(search, { target: { value: '团队4' } });
     expect(screen.getAllByRole('menuitem').filter(item => item.getAttribute('aria-current') === 'true')).toHaveLength(1);

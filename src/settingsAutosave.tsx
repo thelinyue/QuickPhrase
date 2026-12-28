@@ -44,16 +44,19 @@ export function SettingInput({ value, save, label, validate, onEdit, ...props }:
   const [settled, setSettled] = useState(0);
   const context = useContext(SaveContext);
   const input = useRef<HTMLInputElement>(null), text = useRef(value), dirty = useRef(false), composing = useRef(false);
-  const version = useRef(0), failed = useRef(-1), timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const queue = useRef(Promise.resolve(true)), alive = useRef(true), latest = useRef({ save, validate, value }); latest.current = { save, validate, value };
-  useEffect(() => { if (!dirty.current) { text.current = value; setDraft(value); } }, [value, settled]);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; clearTimeout(timer.current); }; }, []);
+  const version = useRef(0), failed = useRef(-1);
+  const queue = useRef(Promise.resolve(true)), alive = useRef(true), latest = useRef({ save, validate }); latest.current = { save, validate };
+  useEffect(() => {
+    // 服务端会规范化网址尾部的斜杠，输入中回填会改变后续字符的插入位置。
+    if (dirty.current || (props.type === 'url' && document.activeElement === input.current)) return;
+    text.current = value; setDraft(value);
+  }, [value, settled, props.type]);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   function commit(retry = false): Promise<boolean> {
-    clearTimeout(timer.current);
     if (composing.current) return Promise.resolve(false);
     const attempt = version.current;
     queue.current = queue.current.then(async () => {
-      if (!alive.current) return false;
+      if (!alive.current || composing.current) return false;
       if (attempt !== version.current) return true;
       if (!dirty.current) return true;
       const message = latest.current.validate?.(text.current) || '';
@@ -73,11 +76,20 @@ export function SettingInput({ value, save, label, validate, onEdit, ...props }:
     return queue.current;
   }
   useSettingsCommit(async () => { const ok = await commit(); if (!ok) input.current?.focus(); return ok; });
-  const schedule = () => { clearTimeout(timer.current); if (!composing.current) timer.current = setTimeout(() => { void commit(); }, 300); };
+  function edit(next: string) {
+    text.current = next;
+    ++version.current;
+    context?.edited();
+    dirty.current = true;
+    failed.current = -1;
+    setDraft(next); setError('');
+    // 组字中的地址不能进入更新配置，否则并行切换线路可能提交拼音草稿。
+    if (!composing.current) { onEdit?.(next); void commit(); }
+  }
   return <><input {...props} ref={input} aria-label={label} aria-invalid={!!error || undefined} value={draft}
-    onChange={e => { text.current = e.target.value; ++version.current; context?.edited(); dirty.current = true; failed.current = -1; setDraft(text.current); setError(''); onEdit?.(text.current); schedule(); }}
-    onCompositionStart={e => { composing.current = true; clearTimeout(timer.current); props.onCompositionStart?.(e); }}
-    onCompositionEnd={e => { composing.current = false; schedule(); props.onCompositionEnd?.(e); }}
-    onBlur={() => { void commit(); }} onKeyDown={e => { props.onKeyDown?.(e); if (e.key === 'Enter' && !e.nativeEvent.isComposing && !composing.current) { e.preventDefault(); void commit(true); } }} />
+    onChange={e => edit(e.currentTarget.value)}
+    onCompositionStart={e => { composing.current = true; props.onCompositionStart?.(e); }}
+    onCompositionEnd={e => { composing.current = false; edit(e.currentTarget.value); props.onCompositionEnd?.(e); }}
+    onBlur={() => { if (props.type === 'url') setSettled(current => current + 1); void commit(); }} onKeyDown={e => { props.onKeyDown?.(e); if (e.key === 'Enter' && !e.nativeEvent.isComposing && !composing.current) { e.preventDefault(); void commit(true); } }} />
     {error && <small role="alert" className="validation-error setting-input-error">{error}</small>}</>;
 }

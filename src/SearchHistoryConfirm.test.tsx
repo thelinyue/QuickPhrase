@@ -20,7 +20,7 @@ it('提交锁阻止重复及取消，固定原库；失败留窗，由用户重�
   let reject!: (reason: Error) => void;
   vi.mocked(call).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
   render(<SearchHistoryConfirm />);
-  const submit = screen.getByRole('button', { name: '确定' });
+  const submit = screen.getByRole('button', { name: '清空历史' });
   fireEvent.click(submit); fireEvent.click(submit); fireEvent.keyDown(window, { key: 'Escape' });
   expect(call).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('button', { name: '取消' })).toHaveProperty('disabled', true);

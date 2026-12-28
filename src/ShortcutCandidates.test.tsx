@@ -42,7 +42,7 @@ describe('原生候选快照绘制', () => {
     const view = render(<ShortcutCandidatesWindow titleColor="#652f7b" />);
     await screen.findAllByRole('option');
     const labels = () => [...document.querySelectorAll<HTMLElement>('.candidate-label')].map(el => el.style.color);
-    expect(labels()).toEqual(['', 'rgb(101, 47, 123)']);
+    expect(labels()).toEqual(['', 'light-dark(rgb(101, 47, 123), rgb(193, 172, 202))']);
     view.rerender(<ShortcutCandidatesWindow titleColor="#ff5100" />);
     expect(labels()).toEqual(['', '']);
   });

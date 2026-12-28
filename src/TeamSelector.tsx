@@ -42,12 +42,12 @@ export function TeamSelector({ status, teamId, active = !!teamId, onChange, onEr
   const action = (create = false) => { close(); void openWindow(status.user ? 'team-management' : 'settings', '', '', status.user ? (create ? 'create' : 'teams') : '账号').catch(e => onError(String(e))); };
   return <div className="team-selector" ref={root}>
     {defaultTeamId !== undefined ? <div className={`team-split${teamId ? ' active' : ''}`}>
-      <Button variant="ghost" className="scope-name" aria-label="共享话术" aria-pressed={!!teamId} disabled={disabled} title={current?.name || '共享话术'} onClick={() => {
+      <Button variant="ghost" className="scope-name" aria-label={current ? '共享话术：' + current.name : '共享话术'} aria-pressed={!!teamId} disabled={disabled} title={current?.name || '共享话术'} onClick={() => {
         if (defaultTeamId && status.teams.some(t => t.teamId === defaultTeamId)) { close(); onChange(defaultTeamId); }
         else { setOpen(v => !v); if (defaultTeamId) onError('默认共享话术已不可访问，请重新设置。'); }
-      }}><span>{current ? `共享话术：${current.name}` : '共享话术'}</span>{status.offline && current && <small>离线</small>}</Button>
+      }}><span>{current?.name || '共享话术'}</span>{status.offline && current && <small>离线</small>}</Button>
       <Button variant="ghost" ref={trigger} className="scope-name team-arrow" aria-label="选择共享话术" disabled={disabled} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(v => !v)}>▾</Button>
-    </div> : <Button variant="ghost" ref={trigger} className={`scope-name${active ? ' active' : ''}`} aria-label="共享话术" aria-pressed={active} disabled={disabled} aria-haspopup="menu" aria-expanded={open} title={current?.name || '共享话术'} onClick={() => setOpen(v => !v)}><span>{current ? `共享话术：${current.name}` : '共享话术'}</span>{status.offline && current && <small>离线</small>}<span aria-hidden="true">▾</span></Button>}
+    </div> : <Button variant="ghost" ref={trigger} className={`scope-name${active ? ' active' : ''}`} aria-label={current ? '共享话术：' + current.name : '共享话术'} aria-pressed={active} disabled={disabled} aria-haspopup="menu" aria-expanded={open} title={current?.name || '共享话术'} onClick={() => setOpen(v => !v)}><span>{current?.name || '共享话术'}</span>{status.offline && current && <small>离线</small>}<span aria-hidden="true">▾</span></Button>}
     {open && <div className="team-dropdown" role="menu" aria-label="选择共享话术" onKeyDown={e => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); return; }
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;

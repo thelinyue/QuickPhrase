@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { QuickSearch, QuickSearchHost } from './QuickSearch';
 import { listen } from '@tauri-apps/api/event';
@@ -441,6 +442,15 @@ it('默认只查本机话术，明确选择跨库后文件定位、知识和命�
   await screen.findByText('帮助');
   expect(resultRows()).toHaveLength(5);
   expect(resultRows().map(row => !!row.closest('[data-double-line]'))).toEqual([true, true, false, false, false]);
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  expect(screen.getByText(/Enter 定位文件/)).toBeTruthy();
+  const keyboard = userEvent.setup();
+  await keyboard.tab();
+  await keyboard.tab();
+  expect(document.activeElement).toBe(resultRows()[0]);
+  expect(screen.getByText(/Enter 发送/)).toBeTruthy();
+  expect(resultRows().map(row => row.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false', 'false']);
   fireEvent.click(screen.getByText('明细'));
   await waitFor(() => expect(call).toHaveBeenCalledWith('open_linked_file', { id: 'asset', reveal: true }));
   await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(false));
@@ -519,4 +529,16 @@ it('同词刷新删除原选中项后，必须重新选择才能回车发送', a
   fireEvent.keyDown(input, { key: 'ArrowDown' });
   fireEvent.keyDown(input, { key: 'Enter' });
   await waitFor(() => expect(deliveries()).toHaveLength(1));
+});
+
+it('键盘聚焦话术行或发送按钮时同步选中对象和回车动作', async () => {
+  const input = await search();
+  const [first, second] = resultRows();
+  act(() => second.focus());
+  expect(second.getAttribute('aria-selected')).toBe('true');
+  expect(input.getAttribute('aria-activedescendant')).toBe(second.id);
+  act(() => first.querySelector('button')!.focus());
+  expect(first.getAttribute('aria-selected')).toBe('true');
+  fireEvent.keyDown(document.activeElement!, { key: 'Enter' });
+  await waitFor(() => expect(deliveries()[0][1]?.id).toBe(hits[0].privateKey));
 });

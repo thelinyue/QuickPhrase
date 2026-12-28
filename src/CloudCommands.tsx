@@ -6,7 +6,7 @@ import { IconButton, Button, FormDialog, DialogHeader, DialogWindowClose, Icon, 
 import { useNotices } from './notices';
 import { useCloseGuard, useModalClose } from './close';
 import { DataSkeleton, LoadingError } from './Loading';
-import { CommandSplitter } from './CommandSplitter';
+import { CommandSplitter, useDetailNavigation } from './CommandSplitter';
 import type { CloudCommand, CloudCommandDraft, CloudCommandSummary, CloudCommandsView, TeamInfo, TeamStatus } from './types';
 
 export const canUseCloudCommands = (s: TeamStatus) => !!s.cloudCommands && !!s.user && !s.user.disabled && !s.user.mustChangePassword && (!!s.user.admin || !!s.user.cloudCommandPermissions?.canUse);
@@ -51,12 +51,13 @@ function CommandCatalog({ status, active = true, teamCommands, team, choose, ini
   const epoch = status.sessionEpoch || 0, permissionVersion = status.user?.cloudCommandPermissions?.version || 0;
   const [query, setQuery] = useState(''), [category, setCategory] = useState<string | null>(null), [recycled, setRecycled] = useState(false);
   const [offset, setOffset] = useState(0), [size, setSize] = useState(10), [view, setView] = useState<CloudCommandsView | null>(null);
-  const [selected, setSelected] = useState(''), [detail, setDetail] = useState<CloudCommand | null>(null), [mobileDetail, setMobileDetail] = useState(!!initialId);
+  const [selected, setSelected] = useState(''), [detail, setDetail] = useState<CloudCommand | null>(null);
   const [error, setError] = useState(''), [loading, setLoading] = useState(false), [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<{ id: string | null; draft: CloudCommandDraft } | null>(null), [action, setAction] = useState<DialogSpec | null>(null);
   const [detailError, setDetailError] = useState('');
-  const catalogSequence = useRef(0), detailSequence = useRef(0), busyRef = useRef(false), listRef = useRef<HTMLDivElement>(null), scrollTop = useRef(0);
+  const catalogSequence = useRef(0), detailSequence = useRef(0), busyRef = useRef(false), listRef = useRef<HTMLDivElement>(null);
   const workspace = useRef<HTMLDivElement>(null), searchInput = useRef<HTMLInputElement>(null);
+  const navigation = useDetailNavigation(workspace, !!initialId);
   const favoriteKey = JSON.stringify(['command-favorites', status.server, status.user?.id, ...(team ? [team.teamId] : [])]);
   const [favorites, setFavorites] = useState(() => favoriteIds(favoriteKey));
   const [onlyFavorites, filterFavorites] = useState(false), [wrap, setWrap] = useState(false);
@@ -180,7 +181,7 @@ function CommandCatalog({ status, active = true, teamCommands, team, choose, ini
     setDetailError(''); setSelected(catalog.commands[index].id);
     listRef.current?.querySelectorAll<HTMLButtonElement>('.command-list-row')[index]?.focus();
   }
-  function resetFilter(work: () => void) { pin(undefined); setMobileDetail(false); setOffset(0); scrollTop.current = 0; work(); }
+  function resetFilter(work: () => void) { pin(undefined); navigation.reset(); setOffset(0); work(); }
   return <main className="company-content commands-content">
     <div className="company-toolbar">
       {teamCommands && !!status.teams.length && <select aria-label="命令来源" value={team?.teamId || ''} disabled={busy || !!editing || !!action} onChange={e => choose(e.target.value)}>
@@ -198,21 +199,22 @@ function CommandCatalog({ status, active = true, teamCommands, team, choose, ini
     {!online && <p className="company-message" role="alert">云命令仅在线可用，连接中断后不显示旧目录或复制正文。请重连后刷新。</p>}
     {error && <p className="company-message" role="alert">{error}</p>}
     <AccountNotice message={notices.current?.message || ''} error={notices.current?.kind !== 'success'} clear={() => notices.current && notices.dismiss(notices.current.id)} />
-    <div className={`commands-workspace${mobileDetail && target ? ' commands-show-detail' : ''}`} ref={workspace}>
-      <div className="commands-list" id="cloud-command-list" ref={listRef} aria-label="命令列表" onKeyDown={move} onScroll={e => { scrollTop.current = e.currentTarget.scrollTop; }}>
-        {catalog?.commands.map(c => <Button variant="ghost" className={`command-list-row${selected === c.id ? ' selected' : ''}`} key={c.id} aria-pressed={selected === c.id} onClick={() => { setDetailError(''); setSelected(c.id); setMobileDetail(true); }}><span><strong>{highlighted(c.name, query)}</strong><small title={c.category || '未分类'}>{c.category || '未分类'}</small></span><p>{highlighted(c.description, query) || '暂无说明'}</p></Button>)}
+    <div className={`commands-workspace${navigation.detail && target ? ' commands-show-detail' : ''}`} ref={workspace}>
+      <div className="commands-list" id="cloud-command-list" ref={listRef} aria-label="命令列表" onKeyDown={move}>
+        {catalog?.commands.map(c => <Button variant="ghost" className={`command-list-row${selected === c.id ? ' selected' : ''}`} key={c.id} aria-pressed={selected === c.id} onClick={() => { setDetailError(''); setSelected(c.id); navigation.navigate(true); }}><span><strong>{highlighted(c.name, query)}</strong><small title={c.category || '未分类'}>{c.category || '未分类'}</small></span><p>{highlighted(c.description, query) || '暂无说明'}</p></Button>)}
         {!catalog && loading && online && active && <DataSkeleton key={filter} kind="records" label="正在加载命令…" />}
         {!catalog?.commands.length && (!online || error || catalog) && <div className="company-empty"><Icon name="document" /><p>{error ? '加载失败，请刷新重试' : !online ? '联网后可查看云命令' : query || category != null || onlyFavorites ? '没有匹配的命令' : recycled ? '命令回收站为空' : '暂无云命令'}</p></div>}
       </div>
       <article className="command-detail" aria-label="命令详情">
-        {target && <Button variant="secondary" className="command-back" onClick={() => { const top = scrollTop.current; setMobileDetail(false); requestAnimationFrame(() => { if (listRef.current) listRef.current.scrollTop = top; }); }}><Icon name="back" />返回列表</Button>}
+        {target && <Button variant="secondary" className="command-back" onClick={() => navigation.navigate(false)}><Icon name="back" />返回列表</Button>}
         {visibleDetail && <><header><div><small title={visibleDetail.category || '未分类'}>{visibleDetail.category || '未分类'}</small><h1>{highlighted(visibleDetail.name, query)}</h1></div>{manage && <div className="company-actions">{!recycled && <Button disabled={busy} onClick={() => edit(visibleDetail)}><Icon name="pencil" />编辑</Button>}<details className="cloud-module-more"><summary className="ui-disclosure" aria-label="命令管理操作"><Icon name="more" /></summary><div>{recycled ? <><Button variant="ghost" disabled={busy} onClick={() => change(visibleDetail, 'restore')}>恢复命令</Button>{status.user?.admin && <Button variant="ghost" disabled={busy} danger onClick={() => change(visibleDetail, 'purge')}>永久删除</Button>}</> : <Button variant="ghost" disabled={busy} danger onClick={() => change(visibleDetail, 'recycle')}>删除命令</Button>}</div></details></div>}</header>
         <p className="command-description">{highlighted(visibleDetail.description, query) || '暂无说明'}</p>
         <div className="command-code"><div><span>命令正文</span><div className="company-actions">
           {!recycled && <Button variant="ghost" aria-pressed={favorites.includes(visibleDetail.id)} onClick={() => favorite(visibleDetail.id)}>{favorites.includes(visibleDetail.id) ? '已收藏' : '收藏'}</Button>}
           <Button variant="ghost" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>换行</Button>
-          <Button variant="primary" disabled={busy || recycled} onClick={() => void run(async () => { await call('copy_cloud_command', { ...context, sessionEpoch: epoch, id: visibleDetail.id, expectedRevision: visibleDetail.revision }); if (valid()) notices.success('命令已原样复制，尚未执行。'); })}>复制命令</Button></div></div><pre className={wrap ? 'wrapped' : undefined} tabIndex={0}><code>{visibleDetail.body}</code></pre></div>
+          <Button variant="primary" disabled={busy || recycled} onClick={() => void run(async () => { await call('copy_cloud_command', { ...context, sessionEpoch: epoch, id: visibleDetail.id, expectedRevision: visibleDetail.revision }); if (valid()) notices.success('命令已原样复制，尚未执行。'); })}>复制命令</Button></div></div>
         <p className="command-risk">授权不代表脚本经过安全审查。请核对来源和参数，再自行在目标终端运行；已复制的文本无法收回。</p>
+        <pre className={wrap ? 'wrapped' : undefined} tabIndex={0}><code>{visibleDetail.body}</code></pre></div>
         <footer>维护人：{visibleDetail.maintainerName || '未知'}<span>更新于 {date(visibleDetail.updatedAt)}</span></footer>
         </>}
         {active && needDetail && <DataSkeleton key={selected} kind="detail" label="正在读取命令详情…" />}

@@ -164,11 +164,6 @@
 :root[data-theme="windows"] .shortcut-fields :is(input,select) { background: var(--windows-control); }
 :root[data-theme="windows"] .shortcut-fields :is(input,select):focus-visible { background: var(--theme-hover); }
 :root[data-theme="windows"] :is(.main-floating-tools #search-bar, .common-phrases, .quick-search-bar > input) { border-radius: 8px; }
-/* 用工具区实测高度截住正文，避免搜索框和短语栏为遮字而重复合成窗口底色。 */
-:root[data-theme="windows"] .floating-tools-enabled > .content-list {
-  height: calc(100% - var(--floating-tools-height, 0px) - 14px);
-  padding-bottom: 10px; scroll-padding-bottom: 10px;
-}
 :root[data-theme="windows"] .main-floating-tools #search-bar { padding-inline: 11px; border-color: var(--theme-control-line); }
 :root[data-theme="windows"] .main-floating-tools #search-bar > svg { display: none; }
 :root[data-theme="windows"] .main-floating-tools #search-bar:focus-within { border-color: var(--theme-accent); box-shadow: inset 0 -1px var(--theme-accent); }
@@ -234,7 +229,7 @@
 :root[data-theme="windows"][data-native-acrylic] :is(.standard-titlebar, .shortcut-candidates-window > header, .recycle-action > header, .search-history-confirm > header, .quick-search-results, .common-phrases.compact, .common-dock .search-bar, .shortcut-candidates-list > button:not([aria-selected="true"], :hover, :focus-visible)) {
   background: transparent;
 }
-:root[data-theme="windows"][data-native-acrylic] :is(.settings-sidebar, .client-window > footer, .management-pagination, .management-save, .member-users th) {
+:root[data-theme="windows"][data-native-acrylic] :is(.settings-sidebar, .client-window > footer, .management-pagination, .member-users th) {
   background: var(--theme-panel);
 }
 :root[data-theme="windows"][data-native-acrylic] :is(.company-toolbar, .recycle-source .scope-bar, .recycle-search input) { background: transparent; }

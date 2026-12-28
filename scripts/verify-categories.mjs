@@ -739,6 +739,23 @@ try {
     await page.waitForFunction(() => { const el = document.querySelector('.category-tabs'); return el.getBoundingClientRect().height > 31 && el.getBoundingClientRect().height <= 200; }, undefined, { polling: 50 });
     const sizes = await page.locator('.category-tabs').evaluate(el => ({ width: el.clientWidth, scroll: el.scrollWidth, lines: new Set(Array.from(el.querySelectorAll('button')).map(b => b.getBoundingClientRect().y)).size })); assert.ok(sizes.scroll <= sizes.width + 1); assert.ok(sizes.lines > 1);
     assert.ok((await page.locator('.content-list').boundingBox()).height > 100); await captureMain('category-auto-wrap.png');
+    const viewport = page.viewportSize() || await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    try {
+      await page.setViewportSize({ width: 300, height: 400 });
+      await invoke('save_settings', { settings: { ...current.settings, categoryLayout: 'auto', categoryHeight: 200, showCommon: true, showSearch: true, doubleLinePhrases: true, fontSize: 18 } });
+      await page.waitForFunction(() => {
+        const list = document.querySelector('.content-list[data-double-line]');
+        return list && list.clientHeight >= 112 && ['#search-bar input', '.common-phrases'].every(selector => {
+          const el = document.querySelector(selector);
+          if (!el || el.clientHeight < 24) return false;
+          const box = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        });
+      });
+    } finally {
+      await page.setViewportSize(viewport);
+      await invoke('save_settings', { settings: { ...current.settings, categoryHeight: 31 } });
+    }
   });
   await check('列表设置双键快捷键、删除取消及冲突提示，搜索复用逗号格式标签', async () => {
     await click(page.locator('.category-tabs button[title="111（同名 2）"]'));

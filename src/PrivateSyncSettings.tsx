@@ -40,6 +40,8 @@ export function PrivateSyncSettings({ account, onPaused, onConnectionError }: { 
   useEffect(() => { onConnectionError?.(connectionError); }, [connectionError, onConnectionError]);
   const bound = !!status?.username;
   const label = !bound ? '仅保存在本机' : !account.user ? '未登录，内容保留在本机' : !status.sameAccount ? '内容属于其他账号' : !status.initialized ? '未开启' : account.offline || connectionError ? '离线 · 内容保存在本机' : !status.enabled ? '已暂停' : status.state;
+  const attention = account.offline || connectionError || status?.conflicts || (status?.initialized && !status.enabled);
+  const tone = attention ? 'offline' : label === '已同步' ? 'connected' : '';
   async function saveInterval(minutes: number) {
     if (intervalBusy) return;
     setIntervalBusy(true); setMessage('');
@@ -48,17 +50,17 @@ export function PrivateSyncSettings({ account, onPaused, onConnectionError }: { 
     catch (e) { if (ownerRef.current === scope) setMessage(String(e)); }
     finally { setIntervalBusy(false); }
   }
-  return <div className="sync-setting private-sync-settings"><div className="sync-row"><strong>多设备同步</strong><div className="sync-controls"><span role="status" className="sync-summary">{label}</span>
-    <div className="setting-buttons">
-      {account.privateSync && <label className="sync-interval" title="本机定时检查间隔，内容变更仍即时同步">间隔<select aria-label="同步检查间隔" disabled={!status || intervalBusy} value={status?.syncIntervalMinutes || 1} onChange={e => void saveInterval(Number(e.target.value))}>{[1, 3, 5].map(minutes => <option key={minutes} value={minutes}>{minutes}分钟</option>)}</select></label>}
-      {status?.enabled ? <Button disabled={busy} onClick={() => void run(() => call('pause_private_sync'))}>暂停同步</Button> : <Button disabled={busy || !status || !online || (bound && !status.sameAccount)} onClick={() => void run(() => readPanel<Preview>('preview_private_sync', value => { setPreview(value); setChoices({}); setPage(0); }))}>{status?.initialized ? '恢复同步' : '开启同步'}</Button>}
-      {status?.conflicts ? <Button disabled={busy} onClick={() => void run(() => readPanel<Conflict[]>('get_private_conflicts', value => { setPanelLibrary(status!.libraryId); setConflicts(value); }))}>处理冲突（{status.conflicts}）</Button> : null}
-      {status?.settingsPending ? <Button disabled={busy} onClick={() => void run(() => readPanel<SettingChange[]>('get_private_settings', value => { setPanelLibrary(status!.libraryId); setSettings(value); }))}>设置待确认（{status.settingsPending}）</Button> : null}
-    <HelpPopover name="同步详情" text>
+  return <div className="sync-setting private-sync-settings"><div className="sync-row"><strong>多设备同步<HelpPopover name="同步详情">
       {bound && <p>所属账号：{status.username}</p>}
       <p>最近同步：<time dateTime={status?.lastSuccessfulSyncAt != null ? new Date(status.lastSuccessfulSyncAt).toISOString() : undefined}>{syncTime(status?.lastSuccessfulSyncAt)}</time></p>
       <p>暂停后仍可查看和编辑，恢复后会同步期间的改动。</p>
-    </HelpPopover></div></div></div>
+    </HelpPopover></strong><div className="sync-controls"><span role="status" className={`account-status ${tone}`}>{label}</span>
+    <div className="setting-buttons">
+      {account.privateSync && <label className="sync-interval" title="本机定时检查间隔，内容变更仍即时同步">间隔<select aria-label="同步检查间隔" disabled={!status || intervalBusy} value={status?.syncIntervalMinutes || 1} onChange={e => void saveInterval(Number(e.target.value))}>{[1, 3, 5].map(minutes => <option key={minutes} value={minutes}>{minutes}分钟</option>)}</select></label>}
+      {status?.enabled ? <Button disabled={busy} onClick={() => void run(() => call('pause_private_sync'))}>暂停同步</Button> : <Button disabled={busy || !status || !online || (bound && !status.sameAccount)} onClick={() => void run(() => readPanel<Preview>('preview_private_sync', value => { setPreview(value); setChoices({}); setPage(0); }))}>{status?.initialized ? '恢复同步' : '开启同步'}</Button>}
+      {status?.conflicts ? <Button className="sync-attention" disabled={busy} onClick={() => void run(() => readPanel<Conflict[]>('get_private_conflicts', value => { setPanelLibrary(status!.libraryId); setConflicts(value); }))}>处理冲突（{status.conflicts}）</Button> : null}
+      {status?.settingsPending ? <Button className="sync-attention" disabled={busy} onClick={() => void run(() => readPanel<SettingChange[]>('get_private_settings', value => { setPanelLibrary(status!.libraryId); setSettings(value); }))}>设置待确认（{status.settingsPending}）</Button> : null}
+    </div></div></div>
     {account.user && account.privateSync === false && <p className="settings-hint">服务端需升级后才能同步个人话术。</p>}
     {preview && <AccountModal title={preview.restore ? '恢复后核对' : preview.resume ? '恢复同步' : '首次合并'} busy={busy} dirty={Object.values(choices).some(choice => choice !== 'server')} close={() => { void run(async () => { await call('cancel_private_sync_preview'); setPreview(null); setMessage(''); }); }} footer={requestClose => <><Button disabled={busy} onClick={requestClose}>取消</Button><Button variant="primary" disabled={busy || !online} onClick={() => void run(async () => { await call('confirm_private_sync', { request: { previewId: preview.id, choices } }); setPreview(null); })}>{busy ? '提交中…' : '确认同步'}</Button></>}><p>{preview.resume ? '保留离线改动，恢复同步。' : `${preview.categories} 个分类 · ${preview.phrases} 条话术 · ${preview.commonPhrases} 条常用短语`}</p>
       {preview.conflicts.length > 0 && <><p>相同记录请选择版本，默认使用服务器版。</p>{preview.conflicts.slice(page * 20, page * 20 + 20).map(item => <div className="private-choice" key={item.key}><strong>{item.setting ? names[item.key.slice(8)] || '个人设置' : item.label}</strong><p>本机：{item.local}</p><p>服务器：{item.server}</p><select aria-label={`合并 ${item.label}`} value={choices[item.key] || 'server'} onChange={e => setChoices(c => ({ ...c, [item.key]: e.target.value }))}><option value="server">使用服务器</option><option value="local">使用本机</option>{!item.setting && <option value="both">保留两份</option>}</select></div>)}{preview.conflicts.length > 20 && <div className="setting-buttons"><Button variant="ghost" disabled={page === 0} onClick={() => setPage(p => p - 1)}>上一页</Button><span>{page + 1} / {Math.ceil(preview.conflicts.length / 20)}</span><Button variant="ghost" disabled={(page + 1) * 20 >= preview.conflicts.length} onClick={() => setPage(p => p + 1)}>下一页</Button></div>}</>}

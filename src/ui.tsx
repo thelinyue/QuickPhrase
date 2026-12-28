@@ -92,7 +92,7 @@ const paths: Record<string, string> = {
   check: 'm4 10 4 4 8-8',
   copy: 'M7 7h10v11H7zM4 14H3V2h10v2',
   warning: 'M10 2 1.5 17h17L10 2ZM10 7v4m0 3h.01',
-  down: 'm5 8 5 5 5-5',
+  up: 'm5 12 5-5 5 5', down: 'm5 8 5 5 5-5',
   plus: 'M4 10h12M10 4v12',
   users: 'M12 17v-2a5 4 0 0 0-10 0v2M10 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M14 4q5 3 0 5M15 12q3 0 3 5',
   spark: 'M10 2Q10 10 18 10Q10 10 10 18Q10 10 2 10Q10 10 10 2Z',
@@ -173,13 +173,34 @@ export function nextPhraseBackground(
   return palette.filter(p => !neighbors.includes(p.color))
     .reduce((best, item) => (counts.get(item.color) || 0) < (counts.get(best.color) || 0) ? item : best).color;
 }
-/** 预设背景自带可读字色；旧的自定义组合继续使用原配色。 */
+function luminance(hex: string) {
+  const channels = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const [r, g, b] = channels.map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
+  return .2126 * r + .7152 * g + .0722 * b;
+}
+
+/** 只校正显示色，保留库中的原色和旧色块。深浅表面为悬停留余量，与原生候选一致。 */
+function titleInk(ink: string, dark: boolean, surface?: number) {
+  const channels = [1, 3, 5].map(i => parseInt(ink.slice(i, i + 2), 16));
+  const target = dark ? 255 : 0;
+  for (let step = 0; step <= 10; step++) {
+    const color = '#' + channels.map(value => Math.round((value * (10 - step) + target * step) / 10).toString(16).padStart(2, '0')).join('');
+    const light = luminance(color);
+    if (surface !== undefined) {
+      if ((Math.max(light, surface) + .05) / (Math.min(light, surface) + .05) >= 4.5) return color;
+    } else if (dark ? light >= .4 : light <= .13) return color;
+  }
+  return dark ? '#ffffff' : '#000000';
+}
+
 export function phraseTitleStyle(color?: string, defaultColor?: string, background?: string) {
   const ink = phraseTitleColor(color, defaultColor);
-  return {
-    color: phraseBackgroundColors.find(preset => preset.color === background?.toLowerCase())?.ink || ink || (background ? categoryTextColor(background) : undefined),
-    background: background || (ink && categoryTextColor(ink) === '#ffffff' ? 'var(--custom-ink-surface)' : undefined),
-  };
+  if (background) {
+    const preset = phraseBackgroundColors.find(item => item.color === background.toLowerCase());
+    const surface = luminance(background);
+    return { color: preset?.ink || titleInk(ink || categoryTextColor(background), surface < .179, surface), background };
+  }
+  return { color: ink ? `light-dark(${titleInk(ink, false)}, ${titleInk(ink, true)})` : undefined };
 }
 
 const titleInks = [

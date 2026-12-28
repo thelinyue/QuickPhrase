@@ -50,6 +50,7 @@ it('搜索定位到展开的问题，Esc 优先退出搜索，方向键选中后
   fireEvent.keyDown(search, { key: 'ArrowDown' });
   fireEvent.keyDown(search, { key: 'Enter' });
   expect(document.querySelector('details[open]')?.textContent).toContain('全局磨砂');
+  expect(document.activeElement).toBe(document.querySelector('details[open] summary'));
   expect(document.querySelector('details[open] mark')?.textContent).toBe('磨砂');
 });
 

@@ -74,21 +74,21 @@ it('旧版闪云关闭目录能力，忽略旧会话的传输通知', async () =
 });
 it('云文件选择保持ID和会话，不将ID冒充本地路径', async () => {
   const confirm = vi.fn(), close = vi.fn(); render(<CompanyFilePicker limit={1} onConfirm={confirm} close={close} />); await screen.findByText(file.name);
-  fireEvent.click(screen.getByRole('checkbox', { name: `选择 ${file.name}` })); fireEvent.click(screen.getByRole('button', { name: '添加文件' })); expect(confirm).toHaveBeenCalledWith([file], 1);
+  fireEvent.click(screen.getByRole('radio', { name: `选择 ${file.name}` })); fireEvent.click(screen.getByRole('button', { name: '添加文件' })); expect(confirm).toHaveBeenCalledWith([file], 1);
 });
 it('账号改变时丢弃先前目录响应', async () => {
   let resolve: (value: unknown) => void = () => {}; vi.mocked(call).mockImplementationOnce(() => new Promise(r => { resolve = r; }));
   const { rerender } = render(<CompanyFilesWindow />); status = { ...status, sessionEpoch: 2, companyFiles: false }; rerender(<CompanyFilesWindow />);
   await act(async () => resolve({ version: 1, files: [file], uploads: [] })); expect(screen.queryByText(file.name)).toBeNull();
 });
-it('搜索清空已选文件并遵守整条话术的附件上限', async () => {
+it('搜索保留已选文件并遵守整条话术的附件上限', async () => {
   const other: CompanyFile = { ...file, assetId: 'other', name: '说明.pdf' };
   vi.mocked(call).mockImplementation(async (_command, args) => ({ version: 1, files: args?.query === '说明' ? [other] : [file], uploads: [] }));
   const confirm = vi.fn(); render(<CompanyFilePicker limit={2} onConfirm={confirm} close={vi.fn()} />);
   await screen.findByText(file.name); fireEvent.click(screen.getByRole('checkbox', { name: `选择 ${file.name}` }));
   fireEvent.change(screen.getByRole('textbox', { name: '搜索云文件' }), { target: { value: '说明' } });
-  await screen.findByText(other.name); expect(screen.getByText('已选择 0/2')).toBeTruthy(); fireEvent.click(screen.getByRole('checkbox', { name: `选择 ${other.name}` })); expect(screen.getByText('已选择 1/2')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: '添加文件' })); expect(confirm).toHaveBeenCalledWith([other], 1);
+  await screen.findByText(other.name); expect(screen.getByText('已选择 1/2')).toBeTruthy(); fireEvent.click(screen.getByRole('checkbox', { name: `选择 ${other.name}` })); expect(screen.getByText('已选择 2/2')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '添加文件' })); expect(confirm).toHaveBeenCalledWith([file, other], 1);
 });
 it('账号切换清空文件选择，旧任务错误不进入新账号窗口', async () => {
   let reject: (value: unknown) => void = () => {};
@@ -98,7 +98,7 @@ it('账号切换清空文件选择，旧任务错误不进入新账号窗口', a
   status = { ...status, sessionEpoch: 2 }; rerender(<CompanyFilesWindow />);
   await act(async () => reject('旧账号下载失败')); expect(screen.queryByText('旧账号下载失败')).toBeNull();
   cleanup();
-  const picker = render(<CompanyFilePicker limit={1} onConfirm={vi.fn()} close={vi.fn()} />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('checkbox', { name: `选择 ${file.name}` }));
+  const picker = render(<CompanyFilePicker limit={1} onConfirm={vi.fn()} close={vi.fn()} />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('radio', { name: `选择 ${file.name}` }));
   status = { ...status, sessionEpoch: 3 }; picker.rerender(<CompanyFilePicker limit={1} onConfirm={vi.fn()} close={vi.fn()} />);
   expect(screen.getByRole('button', { name: '添加文件' }).hasAttribute('disabled')).toBe(true);
 });
@@ -146,28 +146,66 @@ it('旧版闪云保持管理员固定授权，并提示升级后配置用户名�
   expect(await screen.findByText('当前闪云版本不支持此项授权，请升级服务端。')).toBeTruthy(); expect(call).not.toHaveBeenCalledWith('team_admin', expect.anything());
 });
 
-it('授权逐行保存只提交三项权限和预期版本，离开草稿页需确认', async () => {
-  administrator(); permissionApi(() => [status.user!, employee]); render(<CompanyFilesWindow />); await screen.findByText(file.name);
-  fireEvent.click(screen.getByRole('button', { name: '权限管理' })); fireEvent.click(await screen.findByRole('checkbox', { name: '1002的上传权限' }));
-  vi.mocked(confirm).mockResolvedValueOnce(false); fireEvent.click(screen.getByRole('button', { name: '关闭权限管理' })); await waitFor(() => expect(confirm).toHaveBeenCalled()); expect(screen.getByRole('checkbox', { name: '1002的上传权限' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: '保存1002权限' })); await waitFor(() => expect(call).toHaveBeenCalledWith('team_admin', { action: 'update-user', id: employee.id, sessionEpoch: 1, request: { companyFilePermissions: { canUpload: true, canRecycle: false, canRestore: false, expectedVersion: 0 } } }));
-  expect(await screen.findByText('1002 的云文件权限已保存。')).toBeTruthy();
+it('勾选云文件权限立即提交，下一次使用回读版本，关闭无需确认', async () => {
+  administrator();
+  let version = 0;
+  permissionApi(() => [status.user!, { ...employee, companyFilePermissions: { ...permissions, canUpload: version === 1, version } }], async () => ++version);
+  render(<CompanyFilesWindow />);
+  await screen.findByText(file.name);
+  fireEvent.click(screen.getByRole('button', { name: '权限管理' }));
+  const dialog = within(screen.getByRole('dialog'));
+  const upload = await dialog.findByLabelText('1002的上传权限') as HTMLInputElement;
+  expect(dialog.queryByRole('columnheader', { name: '操作' })).toBeNull();
+  expect(dialog.queryByText(/待保存/)).toBeNull();
+  expect((dialog.getByLabelText('employee的上传权限') as HTMLInputElement).disabled).toBe(true);
+  for (const expectedVersion of [0, 1]) {
+    fireEvent.click(upload);
+    const canUpload = expectedVersion === 0;
+    expect(call).toHaveBeenCalledWith('team_admin', { action: 'update-user', id: employee.id, sessionEpoch: 1,
+      request: { companyFilePermissions: { canUpload, canRecycle: false, canRestore: false, expectedVersion } } });
+    await waitFor(() => expect(upload.disabled).toBe(false));
+    expect(upload.checked).toBe(canUpload);
+  }
+  fireEvent.click(dialog.getByRole('button', { name: '关闭弹窗' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(confirm).not.toHaveBeenCalled();
 });
 
-it('保存冲突读取最新授权，保留原草稿并提供采用最新', async () => {
-  administrator(); let saved = false;
-  permissionApi(() => [{ ...employee, companyFilePermissions: saved ? { ...permissions, canRestore: true, version: 1, loaded: true } : permissions }], async () => { saved = true; throw new Error('409:权限已变更'); });
-  render(<CompanyFilesWindow />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('button', { name: '权限管理' })); fireEvent.click(await screen.findByRole('checkbox', { name: '1002的上传权限' })); fireEvent.click(screen.getByRole('button', { name: '保存1002权限' }));
-  expect(await screen.findByText('权限已变更，草稿已保留')).toBeTruthy(); expect((screen.getByRole('checkbox', { name: '1002的上传权限' }) as HTMLInputElement).checked).toBe(true);
-  expect(screen.getByRole('button', { name: '保存1002权限' }).hasAttribute('disabled')).toBe(true); fireEvent.click(screen.getByRole('button', { name: '采用最新' })); expect((screen.getByRole('checkbox', { name: '1002的恢复权限' }) as HTMLInputElement).checked).toBe(true);
+it('版本冲突读取最新权限，撤回本次勾选且不自动覆盖', async () => {
+  administrator();
+  const save = vi.fn(async () => { throw new Error('409:权限已变更'); });
+  permissionApi(() => [{ ...employee, companyFilePermissions: save.mock.calls.length ? { ...permissions, canRestore: true, version: 1 } : permissions }], save);
+  render(<CompanyFilesWindow />);
+  await screen.findByText(file.name);
+  fireEvent.click(screen.getByRole('button', { name: '权限管理' }));
+  const upload = await screen.findByLabelText('1002的上传权限') as HTMLInputElement;
+  fireEvent.click(upload);
+  expect(await screen.findByText(/409:权限已变更/)).toBeTruthy();
+  await waitFor(() => expect(upload.checked).toBe(false));
+  expect((screen.getByLabelText('1002的恢复权限') as HTMLInputElement).checked).toBe(true);
+  expect(save).toHaveBeenCalledOnce();
 });
 
-it('窗口关闭先确认未保存授权，取消关闭保留草稿', async () => {
-  administrator(); permissionApi(() => [employee]); render(<CompanyFilesWindow />); await screen.findByText(file.name);
-  fireEvent.click(screen.getByRole('button', { name: '权限管理' })); fireEvent.click(await screen.findByRole('checkbox', { name: '1002的上传权限' }));
-  const event = { preventDefault: vi.fn() }, handler = windowEvents.onCloseRequested.mock.calls[0][0]; vi.mocked(confirm).mockResolvedValueOnce(false);
-  await act(async () => handler(event)); expect(event.preventDefault).toHaveBeenCalled(); expect(windowEvents.close).not.toHaveBeenCalled(); expect((screen.getByRole('checkbox', { name: '1002的上传权限' }) as HTMLInputElement).checked).toBe(true);
-  vi.mocked(confirm).mockResolvedValueOnce(true); await act(async () => handler(event)); expect(windowEvents.close).toHaveBeenCalled();
+it('权限请求期间防止重复提交和关闭，回执后可直接关闭', async () => {
+  administrator();
+  let finish!: () => void;
+  const save = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  permissionApi(() => [employee], save);
+  render(<CompanyFilesWindow />);
+  await screen.findByText(file.name);
+  fireEvent.click(screen.getByRole('button', { name: '权限管理' }));
+  const upload = await screen.findByLabelText('1002的上传权限') as HTMLInputElement;
+  fireEvent.click(upload);
+  expect(upload.checked).toBe(true);
+  expect(upload.disabled).toBe(true);
+  expect(save).toHaveBeenCalledOnce();
+  const event = { preventDefault: vi.fn() }, handler = windowEvents.onCloseRequested.mock.calls[0][0];
+  await act(async () => handler(event));
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  await act(async () => finish());
+  await act(async () => handler(event));
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(confirm).not.toHaveBeenCalled();
 });
 
 it('传输快照恢复任务，较旧快照不覆盖事件，清空保留运行和待核对上传', async () => {
@@ -177,8 +215,34 @@ it('传输快照恢复任务，较旧快照不覆盖事件，清空保留运行�
   render(<CompanyFilesWindow />); await screen.findByText(file.name); fireEvent.click(screen.getByRole('button', { name: '传输中心' })); fireEvent.change(screen.getByLabelText('传输方向'), { target: { value: 'upload' } }); await screen.findByText(finished.name);
   await act(async () => callbacks.get('company-transfer')?.({ payload: { ...running, done: 8, revision: 2 } })); expect(screen.getByText('80%')).toBeTruthy();
   await act(async () => callbacks.get('company-transfer')?.({ payload: running })); expect(screen.getByText('80%')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: '清空' })); await waitFor(() => expect(screen.queryByText(finished.name)).toBeNull()); expect(screen.getByText(unresolved.name)).toBeTruthy(); expect(screen.getByText(running.name)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '清空已结束' })); await waitFor(() => expect(screen.queryByText(finished.name)).toBeNull()); expect(screen.getByText(unresolved.name)).toBeTruthy(); expect(screen.getByText(running.name)).toBeTruthy();
   fireEvent.click(screen.getAllByRole('button', { name: '查询结果' })[0]); await waitFor(() => expect(call).toHaveBeenCalledWith('query_company_upload', { sessionEpoch: 1, id: 'pending' }));
+});
+
+it('清空已完成只提交当前方向与筛选命中的版本，保留失败重试和隐藏的自动缓存', async () => {
+  const done: CompanyTransfer = { sessionEpoch: 1, assetId: 'done', name: '完成.pdf', direction: 'download', done: 2, total: 2, status: '已完成', revision: 3 };
+  const failed = { ...done, assetId: 'failed', name: '失败.pdf', status: '下载失败' };
+  const automatic = { ...done, assetId: 'auto', name: '自动.pdf', automatic: true };
+  const upload = { ...done, direction: 'upload', name: '上传.pdf' };
+  vi.mocked(call).mockImplementation(async command => {
+    if (command === 'get_company_transfers') return [done, failed, automatic, upload];
+    if (command === 'clear_company_transfers') return [failed, automatic, upload];
+    return command === 'get_file_icon' ? '' : { version: 1, files: [file], uploads: [] };
+  });
+  render(<CompanyFilesWindow />);
+  fireEvent.click(await screen.findByText('传输中心'));
+  fireEvent.change(screen.getByLabelText('传输方向'), { target: { value: 'download' } });
+  fireEvent.change(screen.getByLabelText('传输状态'), { target: { value: 'completed' } });
+  await screen.findByText(done.name);
+  fireEvent.click(screen.getByText('清空已完成'));
+  await screen.findByText('暂无下载记录');
+  expect(call).toHaveBeenCalledWith('clear_company_transfers', { direction: 'download', sessionEpoch: 1, revisions: { done: 3 } });
+  fireEvent.change(screen.getByLabelText('传输状态'), { target: { value: 'pending' } });
+  expect(screen.getByText('重试失败下载')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('传输方向'), { target: { value: 'transfers' } });
+  fireEvent.click(screen.getByLabelText(/自动缓存/));
+  expect(screen.getByText(automatic.name)).toBeTruthy();
+  expect(screen.getByText(upload.name)).toBeTruthy();
 });
 
 it('批量下载在后台运行，仍能进入下载管理停止任务', async () => {
@@ -305,7 +369,9 @@ it('输入框保留编辑菜单，传输页空白不弹业务或默认菜单', a
 it('选择器新增入口使用下一步并只允许选择一个文件', async () => {
   const second = { ...file, assetId: 'second', name: '说明.pdf' }; vi.mocked(call).mockResolvedValue({ version: 1, files: [file, second], uploads: [] });
   const next = vi.fn(); render(<CompanyFilePicker limit={1} confirmLabel="下一步" onConfirm={next} close={vi.fn()} />); await screen.findByText(file.name);
-  fireEvent.click(screen.getByRole('checkbox', { name: `选择 ${file.name}` })); expect((screen.getByRole('checkbox', { name: `选择 ${second.name}` }) as HTMLInputElement).disabled).toBe(true);
+  expect(screen.queryByLabelText('选择当前页')).toBeNull();
+  fireEvent.click(screen.getByRole('radio', { name: '选择 ' + second.name }));
+  fireEvent.click(screen.getByText(file.name));
   fireEvent.click(screen.getByRole('button', { name: '下一步' })); expect(next).toHaveBeenCalledWith([file], 1); expect(openWindow).not.toHaveBeenCalled();
 });
 
@@ -419,4 +485,41 @@ it('组合筛选后生成一条多附件话术，传输中心返回保留文件�
   fireEvent.click(screen.getByRole('button', { name: '生成一条话术' }));
   fireEvent.click(screen.getByRole('button', { name: '下一步' }));
   await waitFor(() => expect(openWindow).toHaveBeenCalledWith('editor', '', '', 'cloud:1:id-4,id-2', '', '', ''));
+});
+
+it('云文件分页全选只补足剩余名额，保留其他页的选择', async () => {
+  const files = Array.from({ length: 11 }, (_, i) => ({ ...file, name: '附件' + i, assetId: String(i) }));
+  vi.mocked(call).mockResolvedValue({ files, uploads: [], version: 1 });
+  const submit = vi.fn();
+  render(<CompanyFilePicker limit={2} onConfirm={submit} close={vi.fn()} />);
+  await screen.findByText('附件0');
+  fireEvent.click(screen.getByText('下一页'));
+  fireEvent.click(screen.getByLabelText('选择 附件10'));
+  fireEvent.click(screen.getByText('上一页'));
+  fireEvent.click(screen.getByLabelText('选择当前页'));
+  fireEvent.click(screen.getByText('添加文件'));
+  expect(submit).toHaveBeenCalledWith([files[10], files[0]], 1);
+  fireEvent.click(screen.getByText('清空选择'));
+  expect(screen.getByText('已选择 0/2')).toBeTruthy();
+});
+
+it('选择云文件后筛选和排序只影响可见行，完整目录刷新撤下已删除文件', async () => {
+  const first = { ...file, assetId: 'first', name: '第一项.pdf', createdAt: 1 };
+  const second = { ...file, assetId: 'second', name: '第二项.pdf', createdAt: 2 };
+  let files = [first, second];
+  vi.mocked(call).mockImplementation(async (command, args) => command === 'get_company_files'
+    ? { version: 1, files: args?.query ? [second] : files, uploads: [] } : null);
+  render(<CompanyFilePicker limit={2} onConfirm={vi.fn()} close={vi.fn()} />);
+  fireEvent.click(await screen.findByText(first.name));
+  const search = screen.getByLabelText('搜索云文件');
+  fireEvent.change(search, { target: { value: '第二项' } });
+  await screen.findByText(second.name);
+  expect(screen.queryByText(first.name)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /上传时间/ }));
+  expect(screen.getByText('已选择 1/2')).toBeTruthy();
+  fireEvent.change(search, { target: { value: '' } });
+  expect(await screen.findByLabelText('选择 ' + first.name)).toHaveProperty('checked', true);
+  files = [second];
+  fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+  await screen.findByText('已选择 0/2');
 });
