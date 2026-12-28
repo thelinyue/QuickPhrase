@@ -16,5 +16,7 @@ svg { width: var(--icon-size); height: var(--icon-size); fill: none; stroke: cur
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 mark { background: var(--theme-match); color: var(--theme-match-ink); font-weight: 600; }
 
-/* WebView 会把可滚动正文放进 Tab 顺序；用浅底而非额外外框表示键盘位置。 */
-:focus-visible:not(button, input, select, textarea, a, [contenteditable="true"], [role="option"], [role="menu"]) { background-color: var(--theme-hover); }
+/* WebView 会把可滚动正文放进 Tab 顺序。磨砂窗口只强调滚动条，避免整个面板变灰。 */
+:focus-visible:not(button, input, select, textarea, a, [contenteditable="true"], [role="option"], [role="menu"], [role="listbox"], .category-tabs) {
+  background-color: var(--focus-surface, var(--theme-hover));
+}

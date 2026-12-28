@@ -8,7 +8,7 @@ import { useSearchHistory } from './SearchHistory';
 import { SearchResults, orderSearchResults } from './SearchResults';
 import { PhraseRow } from './PhraseRow';
 import { dismissPhrasePreview } from './PhrasePreview';
-import { expandPhrase, type CompactPhrase, searchDeliveryKey, searchHitKey, type DeliveryReport, type Library, type SearchHit, type CloudSearchHit } from './types';
+import { showDoubleLine, expandPhrase, type CompactPhrase, searchDeliveryKey, searchHitKey, type DeliveryReport, type Library, type SearchHit, type CloudSearchHit } from './types';
 
 interface Session { sessionId: string; libraryId: string; epoch: number; punctuation: boolean }
 /** 页面常驻但会话不常驻；每次呼出重挂搜索组件，旧关键词和异步响应随会话丢弃。 */
@@ -318,7 +318,7 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
     </div>
     <div id="quick-results" hidden={!expanded} className="quick-search-results" role="listbox" aria-label="搜索结果" aria-busy={!!query.trim() && pending} data-quick-search-results>
       <div className="quick-search-content">
-        {expanded && hits.length > 0 && <SearchResults onPhraseRange={setRange} selectedIndex={index} results={hits} renderRow={(hit, row) => {
+        {expanded && hits.length > 0 && <SearchResults doubleLine={showDoubleLine(library.settings)} onPhraseRange={setRange} selectedIndex={index} results={hits} renderRow={(hit, row) => {
           if (hit.kind !== 'phrase') {
             const title = 'file' in hit ? hit.file?.name : hit.title;
             const source = 'file' in hit ? hit.sourceLabel : hit.source;

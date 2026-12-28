@@ -1,5 +1,4 @@
-import { layoutWindow } from './window-session.mjs';
-import { waitForSessionClose, releaseStandby } from './window-session.mjs';
+import { layoutWindow, mainWindow, waitForSessionClose, releaseStandby } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -168,7 +167,8 @@ async function verifySharedControls() {
 try {
   for (let i = 0; i < 80; i++) { try { browser = await chromium.connectOverCDP('http://127.0.0.1:' + port); break; } catch { if (app.exitCode !== null) throw new Error('隔离客户端提前退出'); await delay(150); } }
   assert.ok(browser); context = browser.contexts()[0]; context.setDefaultTimeout(8000);
-  page = context.pages().find(p => !new URL(p.url()).hash); await page.locator('.main-window').waitFor(); await hook(page); views.add(page);
+  page = await mainWindow(context);
+  await page.locator('.main-window').waitFor(); await hook(page); views.add(page);
   const initial = await invoke('get_library'); assert.equal(initial.dataDir, path.join(evidence, 'data'));
   for (let i = 0; ; i++) {
     try { await patchSettings({ windowsTheme: false, dock: false, dockCommon: false, dockSearch: false, pinned: false, customHotkeys: false, searchHotkey: '8', windowHotkey: '9', commonHotkey: '0' }); break; }
@@ -309,7 +309,8 @@ try {
   await check('设置全部11栏目在系统及七种主题与默认及最小尺寸可达，长路径与长账号不溢出', async () => {
     const tabs = ['常用设置', '界面设置', '吸附设置', '搜索与发送', '快捷键', '账号与团队', 'AI 连接', '导入数据', '导出数据', '数据管理', '关于'];
     await settings.evaluate(() => window.__illustrationQA.settingsFixture = true);
-    for (const size of [{ width: 594, height: 620 }, { width: 480, height: 480 }]) {
+    const defaultSize = { width: 648, height: 680 };
+    for (const size of [defaultSize, { width: 480, height: 480 }]) {
       await settings.setViewportSize(size);
       for (const theme of ['windows', 'default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange']) {
         await patchSettings(theme === 'windows' ? { windowsTheme: true } : { windowsTheme: false, theme });
@@ -389,7 +390,7 @@ try {
     await help.press('Escape'); assert.equal(await help.getAttribute('aria-expanded'), 'false');
     assert.ok(await help.evaluate(el => el === document.activeElement));
     await settings.evaluate(() => window.__illustrationQA.settingsFixture = false);
-    await settings.setViewportSize({ width: 594, height: 620 }); await patchSettings({ theme: 'default' });
+    await settings.setViewportSize(defaultSize); await patchSettings({ theme: 'default' });
   });
   if (!process.argv.includes('--settings-only')) {
   await click(page.getByRole('button', { name: '主菜单', exact: true })); await click(page.getByRole('menuitem', { name: '回收站', exact: true }));
@@ -660,7 +661,7 @@ try {
       for (const [width, height] of [[330, 720], [300, 400]]) for (const showCommon of [true, false]) {
         await page.setViewportSize({ width, height }); await patchSettings({ showCommon, showSearch: true }); await search.waitFor();
         await page.waitForFunction(value => !!document.querySelector('.main-floating-tools .common-phrases') === value, showCommon);
-        await page.waitForFunction(() => Number.parseFloat(document.querySelector('.list-area').style.getPropertyValue('--floating-tools-height')) === document.querySelector('.main-floating-tools').offsetHeight);
+        await page.waitForFunction(() => Number.parseFloat(getComputedStyle(document.querySelector('.list-area')).getPropertyValue('--floating-tools-height')) === document.querySelector('.main-floating-tools').offsetHeight);
         const geometry = await page.evaluate(() => {
           const list = document.querySelector('.list-area'), bar = document.querySelector('#search-bar'), tools = document.querySelector('.main-floating-tools');
           const a = list.getBoundingClientRect(), b = bar.getBoundingClientRect(), c = tools.getBoundingClientRect();

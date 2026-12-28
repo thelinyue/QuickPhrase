@@ -11,6 +11,7 @@ import { call, openWindow, warmWindow, useTeams, useTeamView } from './api';
 import { Button, IconButton, CategoryColorGrid, CategoryPicker, FormDialog, Icon, PhraseBackgroundField, useEnterSubmit, type DialogSpec } from './ui';
 import { categoryStyle, nextGroupColor, type ColorPreview } from './categoryColors';
 import { CategoryNameInput } from './CategoryNameInput';
+import { CategorySplitter } from './CategorySplitter';
 import { PhraseRow } from './PhraseRow';
 import { SearchHistoryBar, useSearchHistory, type SearchUsage } from './SearchHistory';
 import { dismissPhrasePreview } from './PhrasePreview';
@@ -29,7 +30,7 @@ import { deliveryClick, useDeliveryButtons } from './useDeliveryButtons';
 import { usePhraseClicks } from './usePhraseClicks';
 import { usePhraseDrag } from './usePhraseDrag';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
-import { categoryLabel, deliverySuccess, contentKey, searchHitKey, searchDeliveryKey, labelOf, type CompanyView, type Category, type DeliveryReport, type Library, type LinkedFile, type Phrase, type SearchHit, type TargetContext, type TeamView } from './types';
+import { showDoubleLine, categoryLabel, deliverySuccess, contentKey, searchHitKey, searchDeliveryKey, labelOf, type CompanyView, type Category, type DeliveryReport, type Library, type LinkedFile, type Phrase, type SearchHit, type TargetContext, type TeamView } from './types';
 
 type MenuItem = { label: string; action: () => unknown; enabled?: boolean; nextPage?: boolean; danger?: boolean; editor?: boolean; setting?: never }
   | { label: string; setting: 'showCommon' | 'showSearch' } | null;
@@ -161,6 +162,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const busy = localBusy || nativeBusy;
   const settingsSave = useSettingsSave(privateLibrary.settings, privateLibrary.libraryId, privateLibrary.settingsRevision);
   const settings = settingsSave.settings;
+  const doubleLine = showDoubleLine(settings);
   const hasDockTarget = settings.dockWecom !== false || !!settings.dockDingTalk;
   const [materials, setMaterials] = useState(new Map<string, string>());
   useEffect(() => {
@@ -189,37 +191,59 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const listRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const cancelPhraseClicks = useRef<() => void>(() => {});
+  const categoryLayout = settings.categoryLayout ?? 'auto';
+  const leftCategories = categoryLayout === 'left';
+  const fixedFiles = kind === 'file' && categoryLayout === 'auto';
+  const wrapCategories = !leftCategories && (!fixedFiles || settings.fileCategoryHeight > 31);
+  const categorySize = fixedFiles ? { height: settings.fileCategoryHeight }
+    : categoryLayout === 'auto' ? { minHeight: settings.categoryHeight } : undefined;
+  const categoryBar = useRef<HTMLElement>(null);
   const dragEnabled = kind === 'phrase' && !teamId && !(historyActive && query.trim()) && !busy && !dialog;
   const drag = usePhraseDrag({
     library: privateLibrary, root, scope: JSON.stringify([noticeScope, teamId, root, kind]), enabled: dragEnabled,
-    collapsed, container: mainRef, list: listRef, refresh, success: notices.success, error: setMessage,
+    collapsed, container: mainRef, list: listRef, categoryBar, leftCategories, refresh, success: notices.success, error: setMessage,
     onStart: () => cancelPhraseClicks.current(),
   });
   const sorting = drag.dragging || drag.saving;
   const displayRoot = drag.previewRoot || root;
-  const categoryBar = useRef<HTMLElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const bar = categoryBar.current;
-    if (!bar || drag.dragging || typeof ResizeObserver === 'undefined') return;
+    if (!bar || drag.dragging) return;
     const reveal = () => bar.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    // 限行后切换分类时栏高通常不变，隐藏窗口也可能暂停观察回调。
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(reveal);
     observer.observe(bar);
     return () => observer.disconnect();
-  }, [kind, displayRoot, fileCategory, drag.dragging]);
-  const listAreaRef = useRef<HTMLDivElement>(null), floatingToolsRef = useRef<HTMLDivElement>(null);
+  }, [kind, displayRoot, fileCategory, categoryLayout, drag.dragging]);
+  const workspaceRef = useRef<HTMLDivElement>(null), floatingToolsRef = useRef<HTMLDivElement>(null);
+  const showingResults = settings.showSearch && historyActive && !!query.trim();
   useLayoutEffect(() => {
-    const area = listAreaRef.current, tools = floatingToolsRef.current;
+    const area = workspaceRef.current, tools = floatingToolsRef.current;
     if (!area) return;
+    const panel = area.querySelector<HTMLElement>('.search-panel');
     // 短语换行、窗口缩放和字号变化都会改变遮挡高度，滚动留白与浮层位置使用同一测量值。
-    const measure = () => area.style.setProperty('--floating-tools-height', `${tools?.offsetHeight || 0}px`);
+    const measure = () => {
+      area.style.setProperty('--floating-tools-height', `${tools?.offsetHeight || 0}px`);
+      area.style.setProperty('--search-panel-height', `${panel?.offsetHeight || 0}px`);
+    };
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
     if (tools) {
       observer?.observe(tools);
       observer?.observe(area);
+      if (panel) observer?.observe(panel);
     }
+    // 隐藏的 WebView 可能推迟 ResizeObserver，切换布局和窗口恢复时也要同步留白。
+    window.addEventListener('resize', measure);
+    document.addEventListener('visibilitychange', measure);
     measure();
-    return () => observer?.disconnect();
-  }, [settings.showCommon, settings.showSearch]);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+      document.removeEventListener('visibilitychange', measure);
+    };
+  }, [settings.showCommon, settings.showSearch, settings.commonHeight, categoryLayout, historyActive, showingResults]);
   useEffect(() => { scopeMemory.current.clear(); }, [teamStatus.server, teamStatus.user?.id]);
   const previousPrivateLibrary = useRef(privateLibrary.libraryId);
   useEffect(() => { if (previousPrivateLibrary.current === privateLibrary.libraryId) return; previousPrivateLibrary.current = privateLibrary.libraryId; setSelected(''); setQuery(''); setResults([]); setSearchSource(null); setRoot(''); scopeMemory.current.clear(); void call('sync_sequence_map', { ids: [], loading: true, generation: ++sequenceGeneration.current }); }, [privateLibrary.libraryId]);
@@ -819,7 +843,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     if (!target.closest('.content-row,.context-menu,dialog')) setSelected('');
   }} onContextMenuCapture={phraseClicks.cancel} onContextMenu={e => { if (!(e.target as Element).closest('input,textarea')) e.preventDefault(); }}>
     <header className="main-titlebar"><img className="app-symbol" src="/shanyu.png" alt="" draggable={false} data-tauri-drag-region /><UpdateBadge allowStartupPrompt={!busy && !dialog && !shortcutPhrase && !cloudTarget && !menu} /><span className="titlebar-spacer" data-tauri-drag-region /><div className="titlebar-actions"><IconButton className="dock-side-toggle" aria-label={settings.dockSide === 'left' ? '切换到右侧吸附' : '切换到左侧吸附'} title={settings.dockSide === 'left' ? '切换到右侧吸附' : '切换到左侧吸附'} disabled={settingsSave.busy('dockSide')} aria-busy={settingsSave.busy('dockSide')} onClick={() => void settingsSave.change({ dockSide: settings.dockSide === 'left' ? 'right' : 'left' })}><Icon name={settings.dockSide === 'left' ? 'dock-switch-right' : 'dock-switch-left'} /></IconButton><IconButton aria-label="吸附" title={!hasDockTarget ? '已暂停吸附，请在吸附设置中勾选软件' : settings.dock ? '关闭吸附 · ' + (targetStatus || '等待聊天窗口') : '开启聊天窗口吸附'} aria-pressed={hasDockTarget && settings.dock} disabled={!hasDockTarget || settingsSave.busy('dock')} aria-busy={settingsSave.busy('dock')} onClick={() => changeSettings('dock')}><Icon name={settings.dockSide === 'left' ? 'dock-left' : 'dock'} /></IconButton><IconButton aria-label="置顶" title={settings.pinned ? '取消置顶' : '置顶'} aria-pressed={settings.pinned} disabled={settingsSave.busy('pinned')} aria-busy={settingsSave.busy('pinned')} onClick={() => changeSettings('pinned')}><Icon name="pin" /></IconButton><IconButton aria-label="最小化" title="最小化" onClick={() => run(() => call('window_action', { action: 'minimize' }))}><Icon name="minus" /></IconButton></div></header>
-    <div className="main-search-content">
+    <div ref={workspaceRef} className="main-search-content" data-category-layout={categoryLayout}>
     <div className="scope-bar">
       <MainScopeTabs order={mainTabOrder(settings)} onChange={async order => {
         if (!await settingsSave.change({ mainTabOrder: order })) setMessage('入口排序保存失败，请重试。');
@@ -831,7 +855,9 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       {kind === 'phrase' && <div className="scope-actions"><IconButton size="compact" className="toggle-groups" aria-label={groupsExpanded ? '全部折叠' : '全部展开'} title={groupsExpanded ? '折叠当前一级分类下的全部二级分类' : '展开当前一级分类下的全部二级分类'} aria-expanded={groupsExpanded} disabled={!currentGroups.length || !!(teamId && !teamView)} onClick={toggleCurrentGroups}><Icon name={groupsExpanded ? 'collapse-all' : 'expand-all'} /></IconButton><IconButton id="top-menu" aria-label="一级分类菜单" onClick={topCategoryMenu}><Icon name="menu" /></IconButton></div>}
     </div>
     <div className="category-wrap">
-    <nav key={kind} ref={categoryBar} className={`category-tabs${kind === 'file' ? ' files-tabs' : ' auto-wrapping'}${kind === 'phrase' || settings.fileCategoryHeight > 31 ? ' wrapping' : ''}`} style={kind === 'phrase' ? { minHeight: settings.categoryHeight } : { height: settings.fileCategoryHeight }} aria-label="一级分类">
+    <nav key={kind} id="main-categories" ref={categoryBar} aria-label="一级分类"
+      className={`category-tabs${kind === 'file' ? ' files-tabs' : ''}${wrapCategories ? ' wrapping' : ''}${wrapCategories && !fixedFiles ? ' auto-wrapping' : ''}`}
+      style={categorySize}>
       {(kind === 'phrase' ? roots : fileCats).map(c => {
         const background = paintedColor(c);
         const active = (kind === 'phrase' ? displayRoot : fileCategory) === c.id;
@@ -848,10 +874,12 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       })}
       {awaitingTeam ? <CategorySkeleton phase={teamPhase} /> : <IconButton className="add-category" aria-label="新增一级分类" disabled={kind === 'phrase' && !scopeCanEdit} onClick={() => categoryDialog()}><Icon name="plus" /></IconButton>}
     </nav>
+    {leftCategories && <CategorySplitter value={settings.categorySidebarWidth}
+      save={width => void settingsSave.change({ categorySidebarWidth: width })} />}
     </div>
-    <div ref={listAreaRef} className={`list-area${settings.showSearch || settings.showCommon ? ' floating-tools-enabled' : ''}`}>
+    <div className={`list-area${settings.showSearch || settings.showCommon ? ' floating-tools-enabled' : ''}`}>
     {drag.draggingPhrases && displayRoot && <div className="ungrouped-drop-target" data-drop-ungrouped={displayRoot} data-drop={drag.mark('root', displayRoot)}><Icon name="folder" />未分组</div>}
-    <div ref={listRef} tabIndex={awaitingTeam ? -1 : 0} className="content-list" role={awaitingTeam ? undefined : 'listbox'} aria-label={kind === 'phrase' ? '话术列表' : '文件列表'} aria-multiselectable={awaitingTeam ? undefined : kind === 'file' || dragEnabled} onKeyDown={awaitingTeam ? undefined : listKey} onContextMenu={awaitingTeam ? undefined : listMenu}>
+    <div ref={listRef} tabIndex={awaitingTeam ? -1 : 0} className="content-list" data-double-line={kind === 'phrase' && doubleLine || undefined} role={awaitingTeam ? undefined : 'listbox'} aria-label={kind === 'phrase' ? '话术列表' : '文件列表'} aria-multiselectable={awaitingTeam ? undefined : kind === 'file' || dragEnabled} onKeyDown={awaitingTeam ? undefined : listKey} onContextMenu={awaitingTeam ? undefined : listMenu}>
       {awaitingTeam ? teamError
         ? <LoadingError message={teamError} retry={() => setTeamRetry(value => value + 1)} />
         : <PhraseSkeleton phase={teamPhase} label="正在加载共享话术…" />
@@ -862,7 +890,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
         </div>}
     </div>
     {settings.showSearch && historyActive && <div className="search-backdrop" aria-hidden="true" />}
-    {settings.showSearch && historyActive && query.trim() && <section className="search-panel" aria-label="搜索结果"><header><span>搜索结果{!searchPending && !searchFailed && <small className="search-result-count">{results.length}</small>}</span><IconButton aria-label="关闭搜索" onClick={clearSearch}><Icon name="close" /></IconButton></header><div id="search-results" role="listbox" aria-label="搜索结果" aria-busy={searchPending && !searchFailed}>{results.length ? <SearchResults selectedIndex={searchIndex} results={results} renderRow={(hit, i) => row(hit.phrase, hit.file, i, true, hit)} /> : <div className="no-results">{searchFailed ? '搜索失败，请重新输入关键词' : searchPending ? '正在搜索…' : '没有找到匹配的内容'}</div>}</div></section>}
+    {showingResults && <section className="search-panel" aria-label="搜索结果"><header><span>搜索结果{!searchPending && !searchFailed && <small className="search-result-count">{results.length}</small>}</span><IconButton aria-label="关闭搜索" onClick={clearSearch}><Icon name="close" /></IconButton></header><div id="search-results" role="listbox" aria-label="搜索结果" aria-busy={searchPending && !searchFailed}>{results.length ? <SearchResults doubleLine={doubleLine} selectedIndex={searchIndex} results={results} renderRow={(hit, i) => row(hit.phrase, hit.file, i, true, hit)} /> : <div className="no-results">{searchFailed ? '搜索失败，请重新输入关键词' : searchPending ? '正在搜索…' : '没有找到匹配的内容'}</div>}</div></section>}
     {(settings.showCommon || settings.showSearch) && <div ref={floatingToolsRef} className="main-floating-tools">
     {settings.showCommon && !(settings.showSearch && historyActive) && <CommonPhraseBar key={privateLibrary.libraryId} library={library} scope={noticeScope} busy={busy} onDeliver={(id, mode, triggerKey, target) => deliver(id, 'common', mode, triggerKey, undefined, target)} onError={setMessage} />}
     {settings.showSearch && historyActive && !query.trim() && <SearchHistoryBar presentation="main" items={history.items} clearing={history.clearing} onSelect={chooseHistory} onClear={() => run(history.confirmClear)} />}

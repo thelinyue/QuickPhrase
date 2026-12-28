@@ -73,6 +73,8 @@
 .dock-preview { display: grid; grid-template-columns: 68px minmax(0, 1fr); grid-template-rows: 148px auto; gap: var(--space-1) 0; }
 .dock-preview[data-side="right"] { grid-template-columns: minmax(0, 1fr) 68px; }
 .dock-preview-sidebar { grid-column: 1; grid-row: 1; border: 1px solid var(--blue); background: var(--theme-panel); }
+.dock-preview[data-custom-height] .dock-preview-sidebar { margin-block: 16px 22px; }
+.dock-preview[data-custom-height] .dock-preview-sidebar i { margin-block: 8px; }
 .dock-preview-chat { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; border: 1px solid var(--theme-line); background: var(--theme-panel); }
 .dock-preview-sidebar strong { display: block; padding: 5px 8px; font-weight: 400; color: #fff; background: var(--blue); }
 .dock-preview-chat strong { display: block; padding: 5px 8px; font-weight: 400; border-bottom: 1px solid var(--theme-line); }

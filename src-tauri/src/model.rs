@@ -213,6 +213,15 @@ pub enum MainTab {
     Shared,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CategoryLayout {
+    Auto,
+    OneRow,
+    TwoRows,
+    Left,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -234,6 +243,7 @@ pub struct Settings {
     pub show_numbers: bool,
     pub show_preview: bool,
     pub show_title: bool,
+    pub double_line_phrases: bool,
     pub show_search: bool,
     pub show_common: bool,
     pub dock_common: bool,
@@ -243,6 +253,7 @@ pub struct Settings {
     pub dock_wecom: bool,
     pub dock_ding_talk: bool,
     pub dock_side: String,
+    pub custom_dock_height: bool,
     pub search_mode: String,
     pub search_hotkey: String,
     pub quick_search_hotkey: String,
@@ -257,6 +268,8 @@ pub struct Settings {
     pub pinned: bool,
     /// 一级分类栏的显示设置不改变分类归属；旧设置与旧备份自动使用默认值。
     pub category_height: u16,
+    pub category_layout: CategoryLayout,
+    pub category_sidebar_width: u16,
     /// 话术双击仍可配置；常用短语始终单击插入。
     pub phrase_double_click: String,
     /// 仅兼容旧设置、备份和同步协议，不再控制交互或作为待应用偏好显示。
@@ -306,6 +319,7 @@ impl Default for Settings {
             show_numbers: true,
             show_preview: true,
             show_title: true,
+            double_line_phrases: false,
             show_search: true,
             show_common: true,
             dock_common: true,
@@ -315,6 +329,7 @@ impl Default for Settings {
             dock_wecom: true,
             dock_ding_talk: false,
             dock_side: "right".into(),
+            custom_dock_height: false,
             search_mode: "fuzzy".into(),
             search_hotkey: "Q".into(),
             quick_search_hotkey: "Slash".into(),
@@ -327,6 +342,8 @@ impl Default for Settings {
             sequence_bindings: std::array::from_fn(|i| format!("Ctrl+{}", (i + 1) % 10)),
             pinned: false,
             category_height: 31,
+            category_layout: CategoryLayout::Auto,
+            category_sidebar_width: 92,
             phrase_double_click: "insert".into(),
             common_single_click: "insert".into(),
             free_resize: true,
@@ -393,6 +410,9 @@ impl Settings {
         }
         if !(31..=200).contains(&self.category_height) {
             return Err("一级分类区域高度应为31—200像素。".into());
+        }
+        if !(64..=240).contains(&self.category_sidebar_width) {
+            return Err("左侧分类栏宽度应为64—240像素。".into());
         }
         if !(31..=200).contains(&self.file_category_height)
             || !(28..=300).contains(&self.common_height)

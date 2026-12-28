@@ -25,6 +25,17 @@ export function IconButton({ className = '', variant = 'ghost', ...props }: Butt
   return <Button {...props} variant={variant} className={`ui-icon-button${className ? ` ${className}` : ''}`} />;
 }
 
+/** 云文件和权限表头可随列宽换行，正文的滚动裁切线要跟随真实高度。 */
+export function measureTableHeader(header: HTMLTableSectionElement | null) {
+  const table = header?.closest('table');
+  if (!header || !table || typeof ResizeObserver === 'undefined') return;
+  const measure = () => table.style.setProperty('--heading-height', header.offsetHeight + 'px');
+  const observer = new ResizeObserver(measure);
+  observer.observe(header);
+  measure();
+  return () => observer.disconnect();
+}
+
 /** 说明进入所属原生弹窗的层级，坐标按客户区测量，避免窄窗裁切。
  * 同一文档只打开一份说明，Esc 在捕获阶段消费，避免连带关闭表单。 */
 export function HelpPopover({ name, children, text = false }: { name: string; children: ReactNode; text?: boolean }) {

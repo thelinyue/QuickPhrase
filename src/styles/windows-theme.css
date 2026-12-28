@@ -14,7 +14,6 @@
   --windows-tag: #f8f8f8;
   --windows-tag-ink: #474747;
   --windows-float: #fff;
-  --windows-group: #fafafa;
   --windows-scroll: #0003;
   --windows-control: #fff;
   --windows-acrylic-tint: #fff;
@@ -55,7 +54,6 @@
   --windows-tag: #2d2d2d;
   --windows-tag-ink: #ddd;
   --windows-float: #2b2b2b;
-  --windows-group: #272727;
   --windows-scroll: #ffffff40;
   --windows-control: #2d2d2d;
   --shadow-popover: 0 2px 9px #0004, 0 1px 2px #0002;
@@ -76,28 +74,27 @@
 }
 
 :root[data-theme="windows"] :is(.main-titlebar, .standard-titlebar, .shortcut-candidates-window > header, .recycle-action > header, .search-history-confirm > header) {
-  background: var(--windows-acrylic-tint);
+  background: transparent;
   color: var(--theme-text);
   border-color: var(--theme-line);
 }
 :root[data-theme="windows"] .main-titlebar :is(.main-brand, .titlebar-actions button) { color: var(--theme-text); }
 :root[data-theme="windows"] .main-titlebar .brand-version { color: var(--theme-muted); }
 :root[data-theme="windows"] :is(.main-titlebar, .standard-titlebar) button:is(:hover:not(:disabled), :focus-visible) { background: var(--theme-hover); }
-:root[data-theme="windows"] :is(.scope-bar .scope-name.active, .settings-sidebar nav button.active, .settings-sidebar nav button.active:hover, .settings-sidebar nav button.active:focus-visible) {
+:root[data-theme="windows"]:not([data-native-acrylic]) :is(.scope-bar .scope-name.active, .settings-sidebar nav button.active, .settings-sidebar nav button.active:hover, .settings-sidebar nav button.active:focus-visible) {
   background: var(--theme-selection);
   color: var(--theme-text);
 }
-:root[data-theme="windows"] .settings-sidebar { background: var(--windows-group); }
 :root[data-theme="windows"] .settings-options:has(> label > input[type="radio"]),
 :root[data-theme="windows"] .general-settings .interval-presets { padding: 3px; border-radius: 6px; }
 :root[data-theme="windows"] .settings-options label:has(input[type="radio"]) { color: var(--theme-text); }
-:root[data-theme="windows"] .settings-options label:hover:has(input[type="radio"]:enabled:not(:checked)) { background: var(--theme-hover); }
-:root[data-theme="windows"] .settings-options label:has(input[type="radio"]:checked) {
+:root[data-theme="windows"]:not([data-native-acrylic]) .settings-options label:hover:has(input[type="radio"]:enabled:not(:checked)) { background: var(--theme-hover); }
+:root[data-theme="windows"]:not([data-native-acrylic]) .settings-options label:has(input[type="radio"]:checked) {
   background: var(--windows-segment); font-weight: 500;
   box-shadow: 0 1px 2px #00000012;
 }
 /* WebView2 首次绘制圆角内阴影开销较大。内边线独立绘制，保留原有尺寸和整块点击区域。 */
-:root[data-theme="windows"] .settings-options label:has(input[type="radio"]:is(:checked, :focus-visible))::before {
+:root[data-theme="windows"]:not([data-native-acrylic]) .settings-options label:has(input[type="radio"]:is(:checked, :focus-visible))::before {
   content: ''; position: absolute; inset: 0; border: 1px solid var(--segment-line, var(--theme-line));
   border-radius: inherit; pointer-events: none;
 }
@@ -119,7 +116,7 @@
 :root[data-theme="windows"] .group-heading {
   background-color: var(--category-fill, var(--category-default));
 }
-:root[data-theme="windows"] .group-heading[data-default-color] { --category-default: var(--windows-group); }
+:root[data-theme="windows"] .group-heading[data-default-color] { --category-default: var(--windows-solid); }
 :root[data-theme="windows"] .group-heading[data-default-color]:not([data-drop]):hover { --category-default: var(--theme-hover); background-image: none; }
 :root[data-theme="windows"] .category-tabs button[data-default-color],
 :root[data-theme="windows"] .group-heading[data-default-color] { color: var(--theme-text); }
@@ -131,7 +128,7 @@
 :root[data-theme="windows"] .main-scope-tabs .team-dropdown { background: var(--windows-flyout); box-shadow: 0 4px 13px #0002, 0 1px 3px #0001; }
 
 :root[data-theme="windows"] :is(.ui-button--secondary, .ui-disclosure:not(.ui-disclosure--text)) { background: var(--windows-control); }
-:root[data-theme="windows"] :is(.ui-button--secondary, .ui-disclosure:not(.ui-disclosure--text)):hover:not(:disabled) { background: var(--control-hover, var(--theme-hover)); }
+:root[data-theme="windows"] :is(.ui-button--secondary, .ui-disclosure:not(.ui-disclosure--text)):hover:not(:disabled) { background: var(--theme-hover); }
 :root[data-theme="windows"] .ui-icon-button:where(.ui-button--ghost):not(.row-send,.ui-button--danger) { color: inherit; }
 :root[data-theme="windows"] :is(.ui-button, .ui-disclosure):focus-visible {
   filter: none;
@@ -144,7 +141,7 @@
 :root[data-theme="windows"] .ui-button--primary:focus-visible { box-shadow: inset 0 0 0 1px var(--theme-on-accent); }
 :root[data-theme="windows"] .ui-button:disabled { opacity: .58; }
 :root[data-theme="windows"] .common-phrase-list button:not([aria-selected="true"]) { background: var(--windows-control); border-color: var(--theme-line); }
-:root[data-theme="windows"] .common-phrase-list button:not([aria-selected="true"]):hover:not(:disabled) { background: var(--control-hover, var(--theme-hover)); }
+:root[data-theme="windows"] .common-phrase-list button:not([aria-selected="true"]):hover:not(:disabled) { background: var(--theme-hover); }
 :root[data-theme="windows"] .content-row:is(.selected,:hover,.forced-hover)[data-phrase-click] { background: var(--theme-hover); }
 :root[data-theme="windows"] :is(.main-footer, .main-scope-tabs, .main-scope-tabs .scope-name:not(.active)) { color: var(--windows-toolbar); }
 :root[data-theme="windows"] .row-preview { color: var(--windows-body); }
@@ -167,34 +164,27 @@
 :root[data-theme="windows"] .shortcut-fields :is(input,select) { background: var(--windows-control); }
 :root[data-theme="windows"] .shortcut-fields :is(input,select):focus-visible { background: var(--theme-hover); }
 :root[data-theme="windows"] :is(.main-floating-tools #search-bar, .common-phrases, .quick-search-bar > input) { border-radius: 8px; }
-/* 让滚动内容在浮层上缘淡出，避免半行文字从短语、搜索框之间露出。 */
-:root[data-theme="windows"] .main-floating-tools::before {
-  content: ''; position: absolute; inset: -12px -8px -8px; z-index: -1; pointer-events: none;
-  background: linear-gradient(transparent, var(--windows-solid) 12px);
-}
-:root[data-theme="windows"][data-native-acrylic] .main-floating-tools::before {
-  /* 只柔化浮层间隙，避免两层实色叠加把下方话术完全盖住。 */
-  background: color-mix(in srgb, var(--windows-solid) 42%, transparent);
-  backdrop-filter: blur(calc(6px + 8px * var(--glass-strength)));
-  mask-image: linear-gradient(transparent, black 12px);
+/* 用工具区实测高度截住正文，避免搜索框和短语栏为遮字而重复合成窗口底色。 */
+:root[data-theme="windows"] .floating-tools-enabled > .content-list {
+  height: calc(100% - var(--floating-tools-height, 0px) - 14px);
+  padding-bottom: 10px; scroll-padding-bottom: 10px;
 }
 :root[data-theme="windows"] .main-floating-tools #search-bar { padding-inline: 11px; border-color: var(--theme-control-line); }
 :root[data-theme="windows"] .main-floating-tools #search-bar > svg { display: none; }
-:root[data-theme="windows"] .main-floating-tools #search-bar:focus-within { border-color: var(--theme-accent); box-shadow: inset 0 -1px var(--theme-accent), var(--shadow-popover); }
+:root[data-theme="windows"] .main-floating-tools #search-bar:focus-within { border-color: var(--theme-accent); box-shadow: inset 0 -1px var(--theme-accent); }
 :root[data-theme="windows"] .quick-search-window { background: var(--theme-panel); }
-:root[data-theme="windows"] :is(.common-phrases.compact, .quick-search-bar > input) { background: var(--windows-float); }
+:root[data-theme="windows"] .common-phrases.compact { background: var(--windows-solid); }
 :root[data-theme="windows"] .quick-search-bar > input:focus-visible {
   background: var(--windows-control); border-color: var(--theme-line); border-bottom-color: var(--theme-accent);
   box-shadow: inset 0 -1px var(--theme-accent);
 }
-:root[data-theme="windows"] :is(.main-floating-tools .common-phrases, .main-floating-tools > .search-bar, .main-floating-tools > .main-search-history) {
-  /* 系统关闭透明效果时同时关闭列表内部模糊。 */
-  background: var(--windows-float);
-  backdrop-filter: none;
+:root[data-theme="windows"] :is(.main-floating-tools .common-phrases, .main-floating-tools > .search-bar, .main-floating-tools > .main-search-history, .main-search-content .list-area > .search-panel) {
+  background: transparent; backdrop-filter: none; box-shadow: none;
 }
-:root[data-theme="windows"][data-native-acrylic] :is(.main-floating-tools .common-phrases, .main-floating-tools > .search-bar, .main-floating-tools > .main-search-history) {
-  background: linear-gradient(135deg, color-mix(in srgb, var(--windows-float) calc(66% + var(--glass-offset)), transparent), color-mix(in srgb, var(--windows-float) calc(48% + var(--glass-offset)), transparent));
-  backdrop-filter: blur(calc(8px + 12px * var(--glass-strength)));
+:root[data-theme="windows"] .main-search-content .list-area > .search-backdrop { background: transparent; }
+:root[data-theme="windows"] .list-area:has(> .search-panel) > .content-list,
+:root[data-theme="windows"] [data-category-layout="left"]:has(.search-panel) > .category-wrap {
+  clip-path: inset(0 0 calc(var(--search-panel-height, 0px) + 8px));
 }
 :root[data-theme="windows"]:is([data-appearance="dark"], [data-appearance="system"][data-system-dark])
   :is(.category-tabs button[data-category-id], .group-heading, .category-color-trigger i, .category-swatches button) {
@@ -202,52 +192,40 @@
   --category-ink: var(--category-dark-ink, var(--theme-text));
 }
 
-/* 每个窗口只叠一层底色。DWM 已柔化桌面，避免各面板反复叠白。 */
-:root[data-theme="windows"] .phrase-preview-window { background: var(--windows-flyout); }
-:root[data-theme="windows"] .quick-search-results { background: var(--windows-solid); backdrop-filter: none; }
+/* Windows 负责模糊。整窗只铺一层由原生端计算的底色，首帧预读完成前用默认 60 档。 */
 :root[data-theme="windows"][data-native-acrylic] {
-  --glass-strength: .6;
-  /* 与自绘浮窗使用同一曲线。60% 时保留约 40% 的中性底，满档仍有 23%。 */
-  --windows-acrylic: color-mix(in srgb, var(--windows-acrylic-tint) calc(100% - 77% * sqrt(var(--glass-strength))), transparent);
-  --glass-offset: calc((.6 - var(--glass-strength)) * 20%);
-  --windows-control: rgb(255 255 255 / calc(42% + var(--glass-offset)));
-  --control-hover: rgb(255 255 255 / calc(65% + var(--glass-offset)));
-  --windows-pressed: rgb(255 255 255 / calc(28% + var(--glass-offset)));
+  --windows-acrylic: color-mix(in srgb, var(--windows-acrylic-tint) calc(100% * var(--glass-opacity, .72)), transparent);
+  --glass-ink: color-mix(in srgb, var(--theme-accent) 75%, var(--theme-text));
+  --windows-pressed: transparent;
   --theme-control-line: #0000001f;
   --line: #00000014;
   --theme-selection: #00000012;
   --theme-hover: #0000000d;
-  --segment-track: rgb(255 255 255 / calc(18% + var(--glass-offset)));
-  --segment-hover: rgb(255 255 255 / calc(35% + var(--glass-offset)));
-  --segment-down: #0000000f;
-  --windows-segment: rgb(255 255 255 / calc(68% + var(--glass-offset)));
-  --segment-selected-hover: rgb(255 255 255 / calc(78% + var(--glass-offset)));
-  --segment-line: var(--theme-control-line);
+  --selected-surface: transparent;
+  --selected-ink: var(--glass-ink);
+  --scope-selection: transparent;
+  --row-selection: transparent;
+  --focus-surface: transparent;
+}
+:root[data-theme="windows"][data-native-acrylic] :is(.settings-content, .editor-form, .guide-content, .management-content, .phrase-preview-body):focus-visible {
+  scrollbar-color: var(--theme-accent) transparent;
 }
 :root[data-theme="windows"][data-native-acrylic]:is([data-appearance="dark"], [data-appearance="system"][data-system-dark]) {
-  --glass-offset: calc((.6 - var(--glass-strength)) * 6%);
-  --windows-control: rgb(255 255 255 / calc(8% + var(--glass-offset)));
-  --control-hover: rgb(255 255 255 / calc(13% + var(--glass-offset)));
-  --windows-pressed: rgb(255 255 255 / calc(5% + var(--glass-offset)));
   --theme-control-line: #ffffff1f;
   --line: #ffffff1a;
   --theme-selection: #ffffff18;
   --theme-hover: #ffffff10;
-  --segment-track: rgb(255 255 255 / calc(5% + var(--glass-offset)));
-  --segment-hover: rgb(255 255 255 / calc(10% + var(--glass-offset)));
-  --segment-down: #ffffff0f;
-  --windows-segment: rgb(255 255 255 / calc(16% + var(--glass-offset)));
-  --segment-selected-hover: rgb(255 255 255 / calc(20% + var(--glass-offset)));
-  --segment-line: #ffffff24;
 }
-/* 所有 WebView 的内容层共享透明底和轻染面板。实色只用于系统选项、反色文字等明确需要遮挡的场景。 */
-:root[data-theme="windows"][data-native-acrylic] #root {
+/* 挂在 body 的 Portal 与 #root 内的面板共用同一套控件变量。 */
+:root[data-theme="windows"][data-native-acrylic] body {
+  --windows-control: transparent;
+  --windows-tag: transparent;
   --theme-group: var(--theme-panel);
   --theme-gold-soft: color-mix(in srgb, var(--theme-gold-text) 12%, transparent);
   --theme-success-soft: color-mix(in srgb, var(--theme-success) 12%, transparent);
   --theme-danger-soft: color-mix(in srgb, var(--theme-danger) 12%, transparent);
   --theme-surface: transparent;
-  --theme-panel: color-mix(in srgb, var(--theme-text) 3%, transparent);
+  --theme-panel: transparent;
   --theme-brand: transparent;
 }
 :root[data-theme="windows"][data-native-acrylic] :is(.client-window, .minimized-float, .loading-screen, .quick-search-window, .phrase-preview-window, .common-menu-window, .shortcut-candidates-window, .search-history-confirm, .shortcut-dialog) {
@@ -261,10 +239,7 @@
 }
 :root[data-theme="windows"][data-native-acrylic] :is(.company-toolbar, .recycle-source .scope-bar, .recycle-search input) { background: transparent; }
 :root[data-theme="windows"][data-native-acrylic] :is(.recycle-content, .user-card:not(:hover, .selected), .shortcut-examples figure, .variable-preview) {
-  background: var(--segment-track);
-}
-:root[data-theme="windows"][data-native-acrylic] .recycle-list button[aria-selected="true"] {
-  background: var(--theme-selection);
+  background: transparent;
 }
 :root[data-theme="windows"][data-native-acrylic] .recycle-window { --theme-muted: color-mix(in srgb, var(--theme-text) 82%, transparent); }
 :root[data-theme="windows"][data-native-acrylic] :is(
@@ -276,44 +251,54 @@
 :root[data-theme="windows"][data-native-acrylic] :is(.dock-preview-sidebar i, .dock-preview-messages i + i) {
   background: color-mix(in srgb, var(--theme-accent) 24%, transparent);
 }
-:root[data-theme="windows"][data-native-acrylic] .recycle-source .scope-name.active { background: var(--windows-segment); }
-:root[data-theme="windows"][data-native-acrylic] :is(.recycle-search:focus-within, .recycle-source .scope-name:enabled:hover) {
-  background: var(--control-hover);
-}
 :root[data-theme="windows"][data-native-acrylic] .recycle-search:focus-within { border-bottom-color: var(--theme-accent); }
 :root[data-theme="windows"][data-native-acrylic] :is(.cloud-selection .company-table-wrap, .company-list) {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--theme-text) 40%, transparent) transparent;
 }
-/* 整行吸顶并模糊滚到下方的文件名，避免每个表头单元格产生独立的磨砂接缝。 */
+/* 整行吸顶，表格正文与分组共用下方的滚动裁切。 */
 :root[data-theme="windows"][data-native-acrylic] :is(.cloud-selection .company-table thead, .company-list thead, .cloud-permissions thead) {
   position: sticky; top: 0; z-index: 1;
-  background: color-mix(in srgb, var(--theme-text) 3%, transparent);
-  backdrop-filter: blur(calc(10px + 10px * var(--glass-strength)));
 }
 :root[data-theme="windows"][data-native-acrylic] :is(.cloud-selection .company-table, .company-list, .cloud-permissions) th { position: static; background: transparent; }
-/* 分段组和普通按钮共享原生磨砂，只混合底色，字形及用户色样保持清晰。 */
+/* 分段、导航只在文字附近标记状态。选中与禁用可以同时出现，标记跟随禁用色。 */
 :root[data-theme="windows"][data-native-acrylic] :is(.settings-options:has(> label > input[type="radio"]), .interval-presets) {
-  background: var(--segment-track); border: 1px solid var(--theme-line); padding: 2px;
+  background: transparent; border: 1px solid var(--theme-line); padding: 2px;
 }
-:root[data-theme="windows"][data-native-acrylic] .cloud-segments {
-  background: var(--segment-track);
-  box-shadow: inset 0 0 0 1px var(--theme-line);
+:root[data-theme="windows"][data-native-acrylic] :is(.settings-sidebar nav button, .cloud-segments button, .association-sources button, .recycle-source .scope-name, .settings-options label:has(> input[type="radio"])) {
+  position: relative; background: transparent; color: var(--theme-text);
 }
-:root[data-theme="windows"][data-native-acrylic] .settings-options label:hover:has(input[type="radio"]:enabled:not(:checked)) { background: var(--segment-hover); }
-:root[data-theme="windows"][data-native-acrylic] .settings-options label:hover:has(input[type="radio"]:enabled:checked) { background: var(--segment-selected-hover); }
-:root[data-theme="windows"][data-native-acrylic] .settings-options label:active:has(input[type="radio"]:enabled:active) { background: var(--segment-down); }
-:root[data-theme="windows"][data-native-acrylic] .ui-button--primary:disabled { opacity: 1; background: var(--segment-track); border-color: var(--theme-line); color: var(--theme-muted); }
+:root[data-theme="windows"][data-native-acrylic] :is(.settings-sidebar nav button.active, .cloud-segments button[aria-selected="true"], .association-sources button.active, .recycle-source .scope-name.active, .settings-options label:has(> input[type="radio"]:checked)) {
+  color: var(--glass-ink); font-weight: 600;
+}
+:root[data-theme="windows"][data-native-acrylic] :where(.cloud-segments button[aria-selected="true"], .association-sources button.active, .recycle-source .scope-name.active, .settings-options label:has(> input[type="radio"]:checked))::after {
+  content: ''; position: absolute; pointer-events: none; left: calc(50% - 10px); bottom: 1px;
+  width: 20px; height: 2px; border-radius: 2px; background: var(--theme-accent);
+}
+:root[data-theme="windows"][data-native-acrylic] .settings-sidebar nav button.active::after {
+  content: ''; position: absolute; pointer-events: none; left: 0; top: calc(50% - 8px);
+  width: 3px; height: 16px; border-radius: 2px; background: var(--theme-accent);
+}
+:root[data-theme="windows"][data-native-acrylic] :is(.settings-sidebar nav button:not(.active), .cloud-segments button[aria-selected="false"], .association-sources button:not(.active), .recycle-source .scope-name:not(.active)):enabled:hover,
+:root[data-theme="windows"][data-native-acrylic] .settings-options label:hover:has(> input[type="radio"]:enabled:not(:checked)) {
+  background: transparent; color: var(--glass-ink); text-decoration: underline; text-underline-offset: 3px;
+}
+:root[data-theme="windows"][data-native-acrylic] :is(.settings-sidebar nav button:focus-visible, .settings-options label:has(> input[type="radio"]:focus-visible)) {
+  box-shadow: inset 0 0 0 2px var(--theme-accent);
+}
+:root[data-theme="windows"][data-native-acrylic] .ui-button--primary:disabled { opacity: 1; background: transparent; border-color: var(--theme-line); color: var(--theme-muted); }
 :root[data-theme="windows"][data-native-acrylic] .ui-button--primary:not(.ui-button--danger):enabled:hover:not(:active) { background: color-mix(in srgb, var(--theme-accent) 94%, white); }
-:root[data-theme="windows"][data-native-acrylic] .account-switch input:not(:checked) + i { background: var(--segment-track); }
-:root[data-theme="windows"][data-native-acrylic] .settings-sidebar nav button.active { background: var(--windows-segment); }
-:root[data-theme="windows"][data-native-acrylic] .settings-sidebar nav button.active:hover { background: var(--segment-selected-hover); }
-:root[data-theme="windows"][data-native-acrylic] :is(.ui-button--secondary, .ui-disclosure:not(.ui-disclosure--text)):active:not(:disabled) { background: var(--windows-pressed); }
-:root[data-theme="windows"][data-native-acrylic] :is(.ui-button:not(.ui-button--primary), select, input:not([type="radio"], [type="checkbox"]), textarea):disabled {
+:root[data-theme="windows"][data-native-acrylic] .account-switch input:not(:checked) + i { background: transparent; }
+:root[data-theme="windows"][data-native-acrylic] :is(.ui-button--secondary:enabled, .ui-disclosure:not(.ui-disclosure--text)):hover {
+  background: transparent; border-color: var(--theme-accent);
+}
+:root[data-theme="windows"][data-native-acrylic] .ui-button:not(.ui-button--primary, .ui-button--danger):enabled:active { color: var(--glass-ink); }
+:root[data-theme="windows"][data-native-acrylic] :is(.ui-button:not(.ui-button--primary), select, input:not([type="radio"], [type="checkbox"]), textarea):disabled,
+:root[data-theme="windows"][data-native-acrylic] .settings-options label:has(input[type="radio"]:disabled) {
   opacity: 1; color: var(--theme-muted);
 }
-:root[data-theme="windows"][data-native-acrylic] .settings-options label:has(input[type="radio"]:disabled) { opacity: 1; color: var(--theme-muted); }
-:root[data-theme="windows"][data-native-acrylic] :is(.segment-editor, .setting-value, .shortcut-sequence kbd, .search-history-items button:not(:hover,:focus-visible), .cloud-segments button[aria-selected="true"]) {
+:root[data-theme="windows"][data-native-acrylic] .settings-options label:has(input[type="radio"]:disabled:checked)::after { background: currentColor; }
+:root[data-theme="windows"][data-native-acrylic] :is(.segment-editor, .setting-value, .shortcut-sequence kbd, .search-history-items button:not(:hover,:focus-visible)) {
   background: var(--windows-control);
 }
 :root[data-theme="windows"][data-native-acrylic] :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="file"], .search-bar input, .recycle-search input), select, textarea) {
@@ -321,14 +306,15 @@
   border-bottom-color: color-mix(in srgb, var(--theme-text) 38%, transparent);
 }
 :root[data-theme="windows"][data-native-acrylic] :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="file"], .search-bar input, .recycle-search input), select, textarea):is(:hover,:focus-visible):enabled {
-  background-color: var(--control-hover);
+  background-color: transparent; border-color: var(--theme-accent);
 }
 :root[data-theme="windows"][data-native-acrylic] :is(input, select, textarea):focus-visible { border-bottom-color: var(--theme-accent); }
 :root[data-theme="windows"][data-native-acrylic] option { background: var(--windows-solid); color: var(--theme-text); }
 :root[data-theme="windows"][data-native-acrylic] :is(dialog:not(.shortcut-dialog, :has(> .dialog-window-close)), .context-menu, .help-popover, .category-color-popover, .team-dropdown, .management-more-menu, .user-membership-menu, .cloud-module-more > div, .company-menu-popup, .company-drop-overlay, .window-close-error, .feedback, .dock-notice, .footer-notice-detail, .common-menu-error, .editor-file-menu, .search-history:not(.main-search-history)),
 :root[data-theme="windows"][data-native-acrylic] dialog:not(.shortcut-dialog):has(> .dialog-window-close)::before {
-  background: color-mix(in srgb, var(--windows-flyout) calc(86% + var(--glass-offset)), transparent);
-  backdrop-filter: blur(calc(12px + 10px * var(--glass-strength)));
+  /* 窗内浮层还要遮挡下方文字。只在这一层做模糊，覆盖率随全局材质变化。 */
+  background: color-mix(in srgb, var(--windows-flyout) calc(50% + 50% * var(--glass-opacity, .72)), transparent);
+  backdrop-filter: blur(16px);
 }
 /* 滤镜会让 fixed 关闭热区相对弹窗定位。将磨砂放在独立底层，让热区始终对齐宿主标题栏。 */
 :root[data-theme="windows"][data-native-acrylic] dialog:not(.shortcut-dialog):has(> .dialog-window-close) { background: transparent; }
@@ -338,30 +324,57 @@
 :root[data-theme="windows"][data-native-acrylic] .main-window :is(.main-titlebar, .scope-bar, .category-wrap, .category-tabs, .content-list, .main-footer) {
   background: transparent;
 }
-:root[data-theme="windows"][data-native-acrylic] .search-group-title {
-  background: var(--windows-acrylic-tint);
-}
 :root[data-theme="windows"][data-native-acrylic] .media-block button { background: var(--windows-flyout); }
-:root[data-theme="windows"][data-native-acrylic] .minimized-float:is(:hover, .pressed) { background: var(--windows-segment); }
-/* 吸顶分组柔化滚过的文字。根据分类色的饱和度调整覆盖率，保留文字对比度。 */
-:root[data-theme="windows"][data-native-acrylic] .group-heading:not([data-default-color]) {
-  background-color: color-mix(in srgb, var(--category-fill, var(--category-default)) var(--category-coverage, 100%), transparent);
-  backdrop-filter: blur(calc(6px + 10px * var(--glass-strength)));
+:root[data-theme="windows"][data-native-acrylic] .minimized-float:is(:hover, .pressed, :active) { background: var(--windows-acrylic); color: var(--glass-ink); }
+:root[data-theme="windows"]:not([data-native-acrylic]) .category-tabs button[data-category-id].active[data-default-color] {
+  background-color: var(--theme-selection); color: var(--theme-text);
 }
-:root[data-theme="windows"][data-native-acrylic] .category-tabs button[data-default-color]:not(.active) { --category-coverage: 100%; --category-default: var(--windows-control); }
-:root[data-theme="windows"][data-native-acrylic] .category-tabs button[data-default-color]:not(.active,[data-drop]):hover { --category-default: var(--control-hover); }
-/* 吸顶后遮住滚动到标题下的正文，直接使用主题底色调出默认分组颜色。 */
-:root[data-theme="windows"][data-native-acrylic] .group-heading[data-default-color] { --category-default: color-mix(in srgb, var(--theme-text) 6%, var(--windows-acrylic-tint)); }
-:root[data-theme="windows"][data-native-acrylic] .group-heading[data-default-color]:not([data-drop]):hover { --category-default: color-mix(in srgb, var(--theme-text) 10%, var(--windows-acrylic-tint)); }
-:root[data-theme="windows"] .category-tabs button[data-category-id].active[data-default-color] {
-  background-color: var(--category-tab-selection, var(--theme-selection)); color: var(--theme-text);
+/* 横排和左栏采用相同的文字反馈。自定义分类色、拖放位置标记仍由分类控件绘制。 */
+:root[data-theme="windows"][data-native-acrylic] .main-window .main-search-content :is(.category-tabs button[data-category-id][data-default-color], .scope-bar .scope-name) {
+  background: transparent; color: var(--theme-text);
 }
-:root[data-theme="windows"][data-native-acrylic] .category-tabs {
-  --category-tab-selection: color-mix(in srgb, var(--theme-text) 18%, var(--windows-control));
+:root[data-theme="windows"][data-native-acrylic] .main-window .main-search-content :is(.category-tabs button[data-default-color].active, .scope-name.active, .team-split.active .scope-name) {
+  color: var(--glass-ink); font-weight: 600;
 }
-:root[data-theme="windows"][data-native-acrylic] .main-window .search-panel {
-  background: color-mix(in srgb, var(--windows-solid) 72%, transparent);
-  backdrop-filter: blur(calc(10px + 10px * var(--glass-strength)));
+:root[data-theme="windows"][data-native-acrylic] .main-window .main-search-content :is(.category-tabs button[data-default-color], .scope-name):enabled:is(:hover, :focus-visible):not([data-drop]) {
+  background: transparent; color: var(--glass-ink); text-decoration: underline; text-underline-offset: 3px;
+}
+:root[data-theme="windows"][data-native-acrylic] .main-window .category-tabs button[data-default-color]:focus-visible:not([data-drop]) { box-shadow: none; }
+:root[data-theme="windows"][data-native-acrylic] .main-window .main-search-content .scope-name:disabled { color: var(--theme-muted); }
+:root[data-theme="windows"][data-native-acrylic] :is(.content-row.selected, .content-row:hover, .content-row.forced-hover):not([data-drop]),
+:root[data-theme="windows"][data-native-acrylic] .file-row.selected .row-title {
+  background: transparent;
+}
+:root[data-theme="windows"][data-native-acrylic] :is(.content-row.selected:not([data-action]), .file-row.selected .row-title) { --theme-send: var(--glass-ink); color: var(--glass-ink); }
+:root[data-theme="windows"][data-native-acrylic] :is(.common-phrase-list, .quick-search-history) button[aria-selected="true"] {
+  border-color: var(--theme-accent); font-weight: 600;
+}
+:root[data-theme="windows"][data-native-acrylic] :is(.common-phrase-list, .quick-search-history) button:enabled:hover { background: transparent; border-color: var(--theme-accent); }
+:root[data-theme="windows"][data-native-acrylic] .short-wrap:has([data-common]:focus-visible)::before { background: var(--windows-flyout); }
+/* 没有复选框的列表用短标记区分已选行，始终保留键盘焦点反馈和正文原色。 */
+:root[data-theme="windows"][data-native-acrylic] :is(.content-row.selected:not([data-drop]), .command-list-row.selected, .common-sort-list button[aria-selected="true"], .shortcut-candidates-list button[aria-selected="true"], .recycle-list button[aria-selected="true"], .clipboard-input [role="option"][aria-selected="true"]) {
+  background: linear-gradient(var(--theme-accent),var(--theme-accent)) 3px center / 3px 16px no-repeat;
+}
+:root[data-theme="windows"][data-native-acrylic] :is(.company-table, .company-list) tr.selected td:first-child {
+  box-shadow: inset 3px 0 var(--theme-accent);
+}
+/* 正文滚过吸顶标题下缘时按滚动距离裁掉，标题和空白处透出同一层窗口底色。 */
+@keyframes clip-under-heading {
+  from { clip-path: inset(0); }
+  to { clip-path: inset(100% 0 0); }
+}
+@supports (animation-range: exit-crossing) {
+  :root[data-theme="windows"][data-native-acrylic] .group-heading[data-default-color] { --category-default: transparent; }
+  :root[data-theme="windows"][data-native-acrylic] .search-result-group { --heading-height: 24px; }
+  :root[data-theme="windows"][data-native-acrylic] :is(.main-window:not(.dragging-order) .phrase-group, #search-results .search-result-group) > .group-rows,
+  :root[data-theme="windows"][data-native-acrylic] :is(.cloud-selection .company-table, .company-list table, .cloud-permissions table) > tbody {
+    animation: clip-under-heading linear both;
+    animation-timeline: view(block var(--heading-height, 28px) 0px);
+    animation-range: exit-crossing;
+  }
+}
+@supports not (animation-range: exit-crossing) {
+  :root[data-theme="windows"][data-native-acrylic] :is(.main-window .group-heading[data-default-color], .search-group-title, .cloud-selection thead, .company-list thead, .cloud-permissions thead) { background: var(--windows-solid); }
 }
 :root[data-theme="windows"][data-native-acrylic] .common-phrase-list button:not([aria-selected="true"], :hover) {
   background: var(--windows-control);
@@ -372,7 +385,6 @@
 :root[data-theme="windows"][data-native-acrylic] .segment-editor:focus-within { border-bottom-color: var(--theme-accent); }
 :root[data-theme="windows"][data-native-acrylic] .variable-dialog::backdrop {
   background: color-mix(in srgb, var(--modal-backdrop) 32%, transparent);
-  backdrop-filter: blur(calc(2px + 3px * var(--glass-strength)));
 }
 :root[data-theme="windows"][data-native-acrylic] #root:has(.shortcut-dialog[open]) { clip-path: var(--windows-dialog-cutout, none); }
 

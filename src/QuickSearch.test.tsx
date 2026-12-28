@@ -31,8 +31,8 @@ beforeEach(() => {
   vi.mocked(call).mockImplementation(async name => name === 'get_quick_search_session' ? { sessionId: 'session', libraryId: 'local', epoch: 1, punctuation: true } : name === 'get_search_history' ? ['历史词'] : name === 'search_scoped_content' ? hits : name === 'deliver_quick_search' ? { status: 'submitted' } : null);
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
-async function search() {
-  render(<QuickSearch library={library} sessionId="session" />);
+async function search(source = library) {
+  render(<QuickSearch library={source} sessionId="session" />);
   const input = screen.getByRole('textbox', { name: '搜索话术' });
   await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(false));
   fireEvent.change(input, { target: { value: '正文' } });
@@ -435,11 +435,12 @@ it('默认只查本机话术，明确选择跨库后文件定位、知识和命�
     if (name === 'search_scoped_content' && args?.scope === 'quick-all') return [...hits, { id: 'asset', kind: 'file', file: { name: '明细' } }];
     return original(name, args);
   });
-  const input = await search();
+  const input = await search({ ...library, settings: { ...library.settings, doubleLinePhrases: true } });
   expect(vi.mocked(call).mock.calls.some(([name]) => name === 'search_cloud_catalog')).toBe(false);
   fireEvent.change(screen.getByLabelText('搜索范围'), {target: {value: 'all'}});
   await screen.findByText('帮助');
   expect(resultRows()).toHaveLength(5);
+  expect(resultRows().map(row => !!row.closest('[data-double-line]'))).toEqual([true, true, false, false, false]);
   fireEvent.click(screen.getByText('明细'));
   await waitFor(() => expect(call).toHaveBeenCalledWith('open_linked_file', { id: 'asset', reveal: true }));
   await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(false));

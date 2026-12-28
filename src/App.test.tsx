@@ -29,6 +29,24 @@ const library: Library = {
 const mapping = () => { const args = vi.mocked(call).mock.calls.filter(([name]) => name === 'sync_sequence_map').at(-1)?.[1]; return args ? { ids: args.ids, loading: args.loading } : undefined; };
 const view = () => render(<MainWindow library={library} refresh={vi.fn(async () => {})} />);
 
+it('左侧一级分类按上下顺序调整，分隔条改宽后文件页沿用同一宽度', async () => {
+  const settings = { ...library.settings, categoryLayout: 'left' as const, categorySidebarWidth: 92 };
+  vi.mocked(call).mockImplementation(async (command, args) => command === 'patch_settings'
+    ? { settings: { ...settings, ...args?.patch as object }, revision: 1 } : null);
+  render(<MainWindow library={{ ...library, settings }} refresh={vi.fn(async () => {})} />);
+  const bar = screen.getByRole('navigation', { name: '一级分类' });
+  expect(bar.style.minHeight).toBe('');
+  fireEvent.keyDown(within(bar).getByText('常用'), { key: 'ArrowDown', altKey: true });
+  await waitFor(() => expect(call).toHaveBeenCalledWith('reorder_categories', expect.objectContaining({ ids: ['other', 'common'] })));
+  const splitter = screen.getByRole('separator', { name: '调整分类栏宽度' });
+  fireEvent.keyDown(splitter, { key: 'Home' });
+  await waitFor(() => expect(call).toHaveBeenCalledWith('patch_settings', expect.objectContaining({ patch: { categorySidebarWidth: 64 } })));
+  fireEvent.click(screen.getByRole('button', { name: '文件', pressed: false }));
+  expect(await screen.findByRole('listbox', { name: '文件列表' })).toBeTruthy();
+  expect(screen.getByRole('separator').getAttribute('aria-valuenow')).toBe('64');
+  expect(screen.getByRole('navigation', { name: '一级分类' }).style.height).toBe('');
+});
+
 it('一级标签和二级标题原地改名，失焦和 Esc 取消，输入法确认不提交', async () => {
   view();
   fireEvent.contextMenu(screen.getByRole('button', { name: '常用' }));

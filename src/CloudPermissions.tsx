@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { call } from './api';
 import { DataSkeleton } from './Loading';
 import { useModalClose } from './close';
-import { Button, IconButton, DialogHeader, DialogWindowClose, Icon } from './ui';
+import { Button, IconButton, DialogHeader, DialogWindowClose, Icon, measureTableHeader } from './ui';
 import type { CloudCommandPermissions, CompanyFilePermissions, TeamStatus, TeamUser } from './types';
 
 const filesDefault: CompanyFilePermissions = { canUpload: false, canRecycle: false, canRestore: false, version: 0, uploadVersion: 0 };
@@ -56,7 +56,7 @@ export function CloudPermissions({ status, version, close }: { status: TeamStatu
     {!capability && <p role="alert" className="validation-error">当前闪云版本不支持此项授权，请升级服务端。</p>}
     {message && <p role="status">{message}</p>}
     {(error || modal.error) && <p role="alert" className="validation-error">{error || modal.error}</p>}
-    <div className="cloud-permissions-table"><table><thead><tr><th>账号／昵称</th><th>状态</th>{module === 'files' ? <><th>上传文件</th><th>删除文件</th><th>恢复文件</th></> : <><th>使用命令</th><th>维护命令</th></>}<th>操作</th></tr></thead><tbody>{capability && filtered.map(user => {
+    <div className="cloud-permissions-table"><table><thead ref={measureTableHeader}><tr><th>账号／昵称</th><th>状态</th>{module === 'files' ? <><th>上传文件</th><th>删除文件</th><th>恢复文件</th></> : <><th>使用命令</th><th>维护命令</th></>}<th>操作</th></tr></thead><tbody>{capability && filtered.map(user => {
       const base = module === 'files' ? user.companyFilePermissions || filesDefault : user.cloudCommandPermissions || commandsDefault;
       const draft = drafts[user.id]?.[module], p = draft || base, conflict = !!draft && draft.version !== base.version;
       const keys = module === 'files' ? ['canUpload','canRecycle','canRestore'] as const : ['canUse','canManage'] as const;

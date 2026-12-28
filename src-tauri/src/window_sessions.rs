@@ -156,8 +156,9 @@ pub(crate) fn settings_builder(
         .no_redirection_bitmap(true)
         .background_color(tauri::window::Color(0, 0, 0, 0))
         .title("设置 · 闪语")
-        .inner_size(594.0, 620.0)
+        .inner_size(648.0, 680.0)
         .min_inner_size(480.0, 480.0)
+        .prevent_overflow()
         .decorations(false)
         .center()
         .general_autofill_enabled(false)
@@ -190,6 +191,9 @@ pub fn finish_window_session(
         .map_err(|error| format!("窗口隐藏失败：{error}"))?;
     sessions.0.lock().unwrap().insert(label.to_owned(), None);
     let app = window.app_handle().clone();
+    if label == "settings" {
+        state.native.preview_blur(&app, None);
+    }
     sessions.release_except(&app, label);
     let delay = Duration::from_secs(if label == "editor" { 90 } else { 60 });
     power(&window, true, false);

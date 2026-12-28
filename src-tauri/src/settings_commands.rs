@@ -41,6 +41,8 @@ pub struct SettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_title: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub double_line_phrases: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub show_search: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_common: Option<bool>,
@@ -58,6 +60,8 @@ pub struct SettingsPatch {
     pub dock_ding_talk: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dock_side: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_dock_height: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,6 +86,10 @@ pub struct SettingsPatch {
     pub pinned: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category_height: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_layout: Option<CategoryLayout>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_sidebar_width: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phrase_double_click: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -241,6 +249,40 @@ pub fn patch_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dock_and_category_layout_upgrade_and_patch_locally() {
+        let old: Settings = serde_json::from_str(r#"{"categoryHeight":87}"#).unwrap();
+        assert!(!old.custom_dock_height);
+        assert!(!old.double_line_phrases);
+        assert_eq!(old.category_layout, CategoryLayout::Auto);
+        assert_eq!(old.category_sidebar_width, 92);
+        for key in [
+            "customDockHeight",
+            "categoryLayout",
+            "categorySidebarWidth",
+            "doubleLinePhrases",
+        ] {
+            assert!(!private_local::is_setting(key));
+        }
+        let patch: SettingsPatch = serde_json::from_str(
+            r#"{"customDockHeight":true,"categoryLayout":"left","categorySidebarWidth":115,"doubleLinePhrases":true}"#,
+        )
+        .unwrap();
+        let next = patch.merge(&old).unwrap();
+        assert!(next.custom_dock_height);
+        assert!(next.double_line_phrases);
+        assert_eq!(next.category_layout, CategoryLayout::Left);
+        assert_eq!(next.category_height, 87);
+        assert_eq!(next.category_sidebar_width, 115);
+        for width in [63, 64, 240, 241] {
+            let patch = SettingsPatch {
+                category_sidebar_width: Some(width),
+                ..Default::default()
+            };
+            assert_eq!(patch.merge(&next).is_ok(), (64..=240).contains(&width));
+        }
+        assert!(serde_json::from_str::<SettingsPatch>(r#"{"categoryLayout":"other"}"#).is_err());
+    }
     #[test]
     fn main_blur_defaults_and_bounds() {
         let old: Settings = serde_json::from_str("{}").unwrap();

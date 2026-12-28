@@ -22,11 +22,24 @@ export async function releaseStandby(context, label) {
   await closed;
 }
 
+// CDP 刚连接时，预览等窗口也可能停在没有 hash 的 about:blank。
+export async function mainWindow(context) {
+  for (let i = 0; i < 50; i++) {
+    const main = context.pages().find(page => {
+      const url = new URL(page.url());
+      return url.protocol !== 'about:' && !url.hash;
+    });
+    if (main) return main;
+    await delay(100);
+  }
+  throw new Error('未找到主窗口 WebView');
+}
+
 // 纯布局专项没有聊天宿主，显式创建所需的隐藏测试页面。原生交互专项走实际窗口。
 export async function layoutWindow(context, label) {
   const find = () => context.pages().find(page => new URL(page.url()).hash === '#' + label);
   if (find()) return find();
-  const main = context.pages().find(page => !new URL(page.url()).hash);
+  const main = await mainWindow(context);
   await main.evaluate(label => window.__TAURI_INTERNALS__.invoke('plugin:webview|create_webview_window', {
     options: { label, url: `index.html#${label}`, title: '布局验收', width: 600, height: 160, decorations: false, visible: false, focus: false, skipTaskbar: true },
   }), label);

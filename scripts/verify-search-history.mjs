@@ -1,4 +1,4 @@
-import { layoutWindow } from './window-session.mjs';
+import { layoutWindow, mainWindow } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -60,8 +60,8 @@ async function start() {
   }
   assert.ok(browser, 'WebView2 调试连接超时');
   const context = browser.contexts()[0]; context.setDefaultTimeout(7000);
-  page = context.pages().find(p => !new URL(p.url()).hash);
-  assert.ok(page); await page.locator('.main-window').waitFor();
+  page = await mainWindow(context);
+  await page.locator('.main-window').waitFor();
   dock = await layoutWindow(context, 'common-dock');
   assert.ok(dock); await dock.locator('.common-dock').waitFor();
   await hook(page); await hook(dock);
@@ -442,6 +442,32 @@ async function mainChecks() {
     await page.setViewportSize(viewport);
     await invoke('save_settings', { libraryId, settings: initial.settings });
   });
+  await check('双行话术在左栏和搜索结果中上下对齐，切换显示模式后恢复行高', async () => {
+    const { settings } = await invoke('get_library');
+    const view = { ...settings, categoryLayout: 'left', doubleLinePhrases: true, showTitle: true, showPreview: true, fontSize: 14 };
+    await invoke('save_settings', { libraryId, settings: view });
+    const list = page.locator('.content-list[data-double-line]');
+    await list.waitFor();
+    await setInput(page, '保修');
+    const results = page.locator('#search-results .search-result-group[data-double-line]');
+    for (const container of [list, results]) {
+      const row = container.locator('.content-row').first();
+      await row.waitFor();
+      assert.deepEqual(await row.evaluate(el => {
+        const rect = selector => el.querySelector(selector).getBoundingClientRect();
+        const title = rect('.row-title'), preview = rect('.row-preview');
+        return [el.offsetHeight, el.querySelector('.row-send').offsetHeight, title.left === preview.left, title.bottom <= preview.top];
+      }), [48, 48, true, true]);
+    }
+    await setInput(page, '');
+    await invoke('patch_settings', { patch: { showTitle: false } });
+    await list.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('.content-list .content-row').first().evaluate(el => el.offsetHeight), 26);
+    await invoke('patch_settings', { patch: { showTitle: true } });
+    await list.waitFor();
+    await invoke('save_settings', { libraryId, settings });
+    await list.waitFor({ state: 'detached' });
+  });
 }
 
 try {
@@ -474,6 +500,16 @@ with c:
       for (const query of ['性能', 'XINGNENGJISHUSHOUCE', 'xn jssc', 'UPSsb2026']) {
         const sample = await page.evaluate(async query => { const start = performance.now(); const hits = await window.__TAURI_INTERNALS__.invoke('search_scoped_content', { query, scope: 'private', teamId: null }); return { ms: performance.now() - start, count: hits.length }; }, query);
         assert.equal(sample.count, count); timings.push({ records: count, query, ...sample });
+      }
+      if (mainOnly && count === 1000) {
+        await invoke('patch_settings', { patch: { doubleLinePhrases: true, fontSize: 14 } });
+        await setInput(page, '性能');
+        const group = page.locator('#search-results [data-double-line] [data-row-count="1000"]');
+        await group.waitFor();
+        assert.equal(await group.evaluate(el => el.offsetHeight), 1000 * 48);
+        await page.locator('#search-results').evaluate(el => { el.scrollTop = el.scrollHeight; });
+        await group.locator('[data-row-index="999"]').waitFor();
+        await invoke('patch_settings', { patch: { doubleLinePhrases: false, fontSize: current.settings.fontSize } });
       }
       if (count === 10000) {
         // 同时覆盖全量命中与窄查询。测量本机 IPC 往返，输入防抖及绘制另计。

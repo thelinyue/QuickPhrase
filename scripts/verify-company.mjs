@@ -106,6 +106,9 @@ async function pickerWindow() {
     return {
       toolbar: style('.company-toolbar').backgroundColor,
       cell: style('th').backgroundColor,
+      heading: style('thead').backgroundColor,
+      height: parseFloat(style('tbody').getPropertyValue('--heading-height')),
+      actual: document.querySelector('.cloud-selection thead').offsetHeight,
       blur: style('thead').backdropFilter,
       scroll: style('.company-table-wrap').scrollbarColor,
     };
@@ -113,7 +116,9 @@ async function pickerWindow() {
   if (glass) {
     assert.equal(glass.toolbar, 'rgba(0, 0, 0, 0)');
     assert.equal(glass.cell, glass.toolbar);
-    assert.match(glass.blur, /blur/);
+    assert.equal(glass.heading, glass.toolbar);
+    assert.equal(glass.height, glass.actual);
+    assert.equal(glass.blur, 'none');
     assert.ok(glass.scroll.endsWith('rgba(0, 0, 0, 0)'));
   }
   return picker;

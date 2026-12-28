@@ -104,10 +104,19 @@
 .group-edit { background: transparent; color: var(--theme-muted); border: 0; width: 26px; height: 28px; display: grid; place-items: center; padding: 0; }
 .group-heading:not(:hover):not(:focus-within) .group-edit { opacity: 0; }
 .content-list:has(.group-heading) { scroll-padding-top: 28px; }
+/* 焦点只提示键盘将要操作的行，避免整片列表变色。 */
+.content-list:focus-visible:not(:has(.selected)) [data-row-index="0"] .row-index { color: var(--theme-accent); font-weight: 600; }
+.content-list:focus-visible .selected .row-slot { background: var(--theme-selection); border-radius: var(--theme-radius); }
 .dragging-order .group-heading { position: relative; }
 .group-edit svg { width: 16px; height: 16px; }
 /* 原生投递按 .row-send 的实测矩形命中。序号、折翼和反馈叠在同一位置，只切换绘制。 */
 .content-list, #search-results, .quick-search-results { --list-row-height: max(26px, calc(var(--phrase-size) + 12px)); }
+/* 虚拟列表按分组行高计算占位。缺标题或正文时居中显示已有内容，仍保留相同的点击高度。 */
+.content-list[data-double-line], .search-result-group[data-double-line] {
+  --title-height: calc(var(--phrase-size) + 7px);
+  --preview-height: calc(var(--phrase-size) + 5px);
+  --list-row-height: calc(var(--title-height) + var(--preview-height) + 8px);
+}
 .content-row { display: flex; height: var(--list-row-height); align-items: center; margin-inline: 5px; padding-right: 6px; border-radius: var(--theme-radius); white-space: nowrap; position: relative; cursor: default; }
 .main-window .content-list .content-row { margin-inline: 0; padding-inline: var(--phrase-list-inset) 11px; border-radius: 0; }
 .content-row.selected:where(:not([data-phrase-click])) { background: var(--row-selection); color: var(--selected-ink); --theme-send: var(--selected-ink); }
@@ -300,6 +309,73 @@
 .category-tabs.auto-wrapping::after { content: ''; flex-grow: 1000; margin-inline-start: -5px; }
 .category-tabs.auto-wrapping { height: auto; max-height: 200px; }
 .category-tabs.wrapping button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* 标签 26px、行间距 2px、上下内边距及边框共 5px。限行只设上限，分类少时让出空行。 */
+[data-category-layout="oneRow"] .category-tabs { max-height: 31px; }
+[data-category-layout="twoRows"] .category-tabs { max-height: 59px; }
+:is([data-category-layout="oneRow"], [data-category-layout="twoRows"]) .category-tabs {
+  scroll-snap-type: y mandatory; scroll-padding-top: 2px; scrollbar-width: thin;
+}
+:is([data-category-layout="oneRow"], [data-category-layout="twoRows"]) .category-tabs > * { scroll-snap-align: start; }
+.dragging-order .category-tabs.wrapping { scroll-snap-type: none; }
+
+/* 左栏只占列表上方的可用高度。搜索结果、常用短语和搜索框仍按整窗宽度定位。 */
+.main-search-content[data-category-layout="left"] {
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto;
+  --category-width: clamp(64px, var(--category-preferred-width, 92px), 100% - 200px);
+  --category-hover-surface: color-mix(in srgb, var(--theme-accent) 9%, transparent);
+  --category-selected-surface: color-mix(in srgb, var(--theme-accent) 18%, transparent);
+}
+[data-category-layout="left"] > :is(.category-wrap, .list-area) { grid-area: 2 / 1; }
+[data-category-layout="left"] > .category-wrap {
+  width: var(--category-width); z-index: 2; margin-bottom: var(--category-bottom, 0px);
+}
+[data-category-layout="left"]:has(.floating-tools-enabled) { --category-bottom: calc(var(--floating-tools-height, 0px) + 14px); }
+[data-category-layout="left"] .content-list { margin-inline-start: var(--category-width); }
+[data-category-layout="left"] .category-tabs {
+  flex-direction: column; align-items: stretch; height: 100%; gap: 3px; padding: 2px 6px;
+  overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 2px;
+}
+/* 用色块高度区分选中态，保留原配色及文字基线。键盘焦点沿用标签的底色反馈。 */
+[data-category-layout="left"] .category-tabs button[data-category-id] {
+  text-align: start; padding: 0 5px; clip-path: inset(2px 0 round var(--theme-radius));
+}
+[data-category-layout="left"] .category-tabs button[data-category-id]:is(.active, [data-drop]) {
+  clip-path: inset(0 round var(--theme-radius));
+}
+[data-category-layout="left"] .category-tabs button[data-category-id]:focus-visible:not([data-drop]) { box-shadow: none; }
+/* 两栏共用主窗底色，默认分组通过标题文字区分层级。 */
+.main-window [data-category-layout="left"] .category-tabs button[data-default-color]:not(.active) {
+  background: transparent; color: var(--theme-text);
+}
+.main-window [data-category-layout="left"] .category-tabs button[data-default-color]:is(:hover, :focus-visible):not(.active, [data-drop]) {
+  background: var(--category-hover-surface);
+}
+.main-window .main-search-content[data-category-layout="left"] .scope-bar .scope-name.active,
+.main-window [data-category-layout="left"] .category-tabs button[data-category-id][data-default-color].active {
+  background: var(--category-selected-surface); color: var(--theme-text);
+}
+.main-window [data-category-layout="left"] .content-list .group-heading[data-default-color] {
+  background: var(--theme-surface);
+  color: color-mix(in srgb, var(--theme-accent) 58%, var(--theme-text));
+}
+.main-window [data-category-layout="left"] .content-list .group-heading[data-default-color]:hover { color: var(--theme-accent); }
+[data-category-layout="left"] .content-row:not(.selected) .row-copy > .row-shortcut { background: transparent; }
+[data-category-layout="left"] .main-floating-tools { --shadow-popover: 0 0 transparent; }
+[data-category-layout="left"] .category-tabs .add-category { width: 100%; }
+[data-category-layout="left"] .category-rename-tab .category-name-input { width: 100%; }
+[data-category-layout="left"] .category-tabs [data-drop="before"] { box-shadow: inset 0 2px var(--theme-accent); }
+[data-category-layout="left"] .category-tabs [data-drop="after"] { box-shadow: inset 0 -2px var(--theme-accent); }
+[data-category-layout="left"] .skeleton-categories { flex-direction: column; }
+.category-splitter {
+  position: absolute; inset: 0 -3px 0 auto; width: 9px; display: grid; justify-items: center;
+  touch-action: none; cursor: col-resize;
+}
+.main-window .category-splitter:focus-visible { background: transparent; }
+.category-splitter:is(:hover, :focus-visible, [data-resizing])::after {
+  content: ''; align-self: center; width: 3px; height: 24px; border-radius: 2px;
+  background: color-mix(in srgb, var(--theme-text) 26%, transparent);
+}
+.category-splitter:is(:focus-visible, [data-resizing])::after { background: color-mix(in srgb, var(--theme-text) 46%, transparent); }
 .main-titlebar .titlebar-spacer { min-width: 20px; height: 100%; }
 .main-footer .stop-delivery { width: 40px; color: var(--theme-danger); background: var(--theme-danger-soft); }
 .preview-table { max-height: 240px; overflow: auto; }
@@ -385,6 +461,20 @@ button[role="option"]:focus-visible:not([aria-selected="true"]) { background: va
 
 /* 文字区缩小时优先保留标题和摘要，快捷键仍可在悬停预览中查看。 */
 .row-copy { container-type: inline-size; }
+[data-double-line] .row-copy:has(.row-title):has(.row-preview:not(:empty)) {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: var(--title-height) var(--preview-height);
+}
+[data-double-line] .row-copy .row-title {
+  max-width: 100%; margin: 0; justify-self: start; line-height: var(--title-height); font-weight: 500;
+}
+[data-double-line] .row-copy:has(.row-title) .row-preview:not(:empty) {
+  grid-area: 2 / 1 / 3 / -1; padding-inline-start: var(--phrase-title-padding, 5px);
+  font-size: max(10px, calc(var(--phrase-size) - 1px)); line-height: var(--preview-height);
+}
+[data-double-line] .content-row:not(.selected) .row-copy:has(.row-title) .row-preview { color: var(--theme-muted); }
+[data-double-line] .row-copy .row-shortcut { grid-area: 1 / 2; max-width: 90px; }
+[data-double-line] .content-row:has(.row-title):has(.row-preview:not(:empty)) .row-index { transform: translateY(calc(var(--preview-height) / -2)); }
 @container (max-width: 192px) {
   .row-copy > .row-shortcut { display: none; }
   .row-copy > .row-title { margin-right: 4px; }

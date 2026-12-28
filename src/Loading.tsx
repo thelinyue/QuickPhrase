@@ -1,14 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { call, closeWindow } from './api';
 import { useEditorEscape } from './close';
 import { mainTabLabels, mainTabOrder } from './MainScopeTabs';
 import { initialSettingsTab, SettingsSidebar } from './SettingsSidebar';
-import type { Settings } from './types';
+import { showDoubleLine, type Settings } from './types';
 import { Button, Icon, IconButton, Titlebar } from './ui';
 
 export type WindowLayout = Pick<Settings,
-  'theme' | 'windowsTheme' | 'appearance' | 'mainBlur' | 'fontSize' | 'categoryHeight' |
-  'showSearch' | 'showCommon' | 'mainTabOrder' | 'filesFirst' | 'teamsFirst'
+  'theme' | 'windowsTheme' | 'appearance' | 'mainBlur' | 'fontSize' | 'categoryHeight' | 'categoryLayout' | 'categorySidebarWidth' |
+  'showSearch' | 'showCommon' | 'mainTabOrder' | 'filesFirst' | 'teamsFirst' | 'doubleLinePhrases' | 'showTitle' | 'showPreview'
 >;
 
 const steps = [[2000, 'slow'], [800, 'pulse'], [150, 'static']] as const;
@@ -97,17 +97,19 @@ export function PhraseSkeleton({ phase, label }: { phase: Phase; label: string }
 
 export function MainSkeleton({ phase, layout }: { phase: Phase; layout: WindowLayout }) {
   const [error, setError] = useState('');
+  const auto = !layout.categoryLayout || layout.categoryLayout === 'auto';
   return <section className="client-window main-window">
     <header className="main-titlebar"><img className="app-symbol" src="/shanyu.png" alt="" draggable={false} data-tauri-drag-region />
       <strong data-tauri-drag-region>闪语</strong>
       <span className="titlebar-spacer" data-tauri-drag-region />
       <div className="titlebar-actions"><IconButton aria-label="最小化" onClick={() => void call('window_action', { action: 'minimize' }).catch(e => setError(String(e)))}><Icon name="minus" /></IconButton></div>
     </header>
-    <div className="main-search-content">
+    <div className="main-search-content" data-category-layout={layout.categoryLayout}
+      style={{ '--category-preferred-width': (layout.categorySidebarWidth ?? 92) + 'px' } as CSSProperties}>
       <div className="scope-bar" inert><div className="main-scope-tabs">{mainTabOrder(layout).map(tab =>
         <Button key={tab} variant="ghost" className={tab === 'personal' ? 'scope-name active' : 'scope-name'}>{mainTabLabels[tab]}</Button>)}</div></div>
-      <div className="category-tabs" style={{ height: layout.categoryHeight }}><CategorySkeleton phase={phase} /></div>
-      <div className="list-area"><div className="content-list">
+      <div className="category-wrap"><div className="category-tabs" style={auto ? { height: layout.categoryHeight } : undefined}><CategorySkeleton phase={phase} /></div></div>
+      <div className="list-area"><div className="content-list" data-double-line={showDoubleLine(layout) || undefined}>
         <PhraseSkeleton phase={phase} label="正在读取本地话术…" />
       </div></div>
       {(layout.showCommon || layout.showSearch) && <div className="main-floating-tools skeleton-tools skeleton" aria-hidden="true" data-phase={phase}>

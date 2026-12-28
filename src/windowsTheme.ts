@@ -33,29 +33,43 @@ interface WindowAppearance {
   fontSize?: number;
 }
 
-// 预热、常规窗口和轻量浮窗共用首帧设置，避免主题已切换但仍按默认强度绘制。
-export function applyWindowAppearance(layout: WindowAppearance, level = layout.mainBlur) {
+interface WindowGlass { level: number; opacity: number }
+let currentGlass: WindowGlass | undefined;
+
+// 原生层同时提供滑块值和底色覆盖率。预热、复用和页面切换均沿用窗口级订阅。
+function applyGlass({ level, opacity }: WindowGlass) {
   const root = document.documentElement;
-  if (level != null) {
-    root.style.setProperty('--glass-strength', String(level / 100));
-    root.toggleAttribute('data-blur-off', level === 0);
+  currentGlass = { level, opacity };
+  root.style.setProperty('--glass-strength', String(level / 100));
+  root.style.setProperty('--glass-opacity', String(opacity));
+  root.toggleAttribute('data-blur-off', level === 0);
+}
+
+async function preloadAppearance() {
+  await listen<WindowGlass>('window-glass', ({ payload }) => applyGlass(payload)).catch(() => {});
+  const layout = await invoke<WindowAppearance & { glass: WindowGlass }>('get_window_layout');
+  // 订阅后发生的拖动优先于返回较晚的预读结果。
+  if (!currentGlass) applyGlass(layout.glass);
+  if (!document.documentElement.dataset.theme) applyWindowAppearance(layout);
+}
+
+// 预热、常规窗口和轻量浮窗共用首帧设置，避免主题已切换但仍按默认强度绘制。
+function applyWindowAppearance(layout: WindowAppearance) {
+  const root = document.documentElement;
+  if (!currentGlass && layout.mainBlur != null) {
+    root.style.setProperty('--glass-strength', String(layout.mainBlur / 100));
+    root.toggleAttribute('data-blur-off', layout.mainBlur === 0);
   }
   root.dataset.appearance = layout.appearance || 'light';
   root.dataset.theme = layout.windowsTheme ? 'windows' : layout.theme || 'default';
   root.style.setProperty('--phrase-size', String(layout.fontSize || 14) + 'px');
 }
 
-/** 拖动时各窗口共用临时值，保存或取消后切回本机设置。 */
 export function useWindowAppearance(layout?: WindowAppearance | null) {
-  const [preview, setPreview] = useState<number | null>(null);
-  useEffect(() => {
-    const off = listen<number | null>('blur-preview', ({ payload }) => setPreview(payload));
-    return () => { void off.then(stop => stop()); };
-  }, []);
   useLayoutEffect(() => {
     // 复用窗口取数时沿用上一次材质。
-    if (layout) applyWindowAppearance(layout, preview ?? layout.mainBlur);
-  }, [preview, layout?.theme, layout?.windowsTheme, layout?.appearance, layout?.mainBlur, layout?.fontSize]);
+    if (layout) applyWindowAppearance(layout);
+  }, [layout?.theme, layout?.windowsTheme, layout?.appearance, layout?.mainBlur, layout?.fontSize]);
 }
 
 /** 轻量窗口没有 useLibrary，只订阅外观更新。切库后重新读取设备布局。 */
@@ -109,6 +123,7 @@ export async function prepareFirstFrame() {
 
 /** 同一窗口的复用、聚焦和重复属性写入共享已有材质。系统配置变更才强制刷新。 */
 export function startWindowsTheme() {
+  void preloadAppearance().catch(() => {});
   const root = document.documentElement;
   const forcedColors = matchMedia('(forced-colors: active)');
   let key = '';

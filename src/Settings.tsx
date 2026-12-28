@@ -65,16 +65,23 @@ function BlurSlider({ value, save }: { value: number; save: (next: number) => Pr
   const draft = useRef<number | undefined>(undefined);
   const current = preview ?? value;
   // 拖动只更新各窗口材质，松手、切页或关闭时再写入设备设置。
-  const send = (level: number | null) => emit('blur-preview', level).catch(() => {});
-  useEffect(() => () => { if (draft.current !== undefined) void send(null); }, []);
+  const frame = useRef<number | undefined>(undefined);
+  const revision = useRef(0);
+  const send = (level: number | null) => call('preview_window_blur', { level }).catch(() => {});
+  useEffect(() => () => {
+    if (frame.current !== undefined) cancelAnimationFrame(frame.current);
+    if (draft.current !== undefined) void send(null);
+  }, []);
   async function commit() {
     const level = draft.current;
     if (level === undefined) return true;
+    const request = revision.current;
+    if (frame.current !== undefined) cancelAnimationFrame(frame.current);
+    frame.current = undefined;
     draft.current = undefined;
     setPreview(undefined);
-    const ok = await save(level);
-    if (draft.current === undefined) await send(null);
-    return ok;
+    try { return await save(level); }
+    finally { if (request === revision.current) await send(null); }
   }
   useSettingsCommit(commit);
   return <>
@@ -83,9 +90,13 @@ function BlurSlider({ value, save }: { value: number; save: (next: number) => Pr
         data-setting="mainBlur" value={current} onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
         onChange={e => {
           const level = e.currentTarget.valueAsNumber;
+          ++revision.current;
           draft.current = level;
           setPreview(level);
-          void send(level);
+          if (frame.current === undefined) frame.current = requestAnimationFrame(() => {
+            frame.current = undefined;
+            if (draft.current !== undefined) void send(draft.current);
+          });
         }} onLostPointerCapture={() => void commit()} onKeyUp={() => void commit()} onBlur={() => void commit()} />
       <output>{current ? current + '%' : '关闭'}</output>
     </div>
@@ -122,7 +133,7 @@ function DockIllustration({ settings }: { settings: Settings }) {
     </figcaption>
     {report && <div className="dock-report">{report}<Button variant="text" onClick={copyReport}>复制诊断信息</Button></div>}
     {feedback && <p role="status">{feedback}</p>}
-    <div className="dock-preview" data-side={settings.dockSide} role="img" aria-label={`闪语位于聊天窗口${side}${bottom ? `，底部显示${bottom}` : '，底部面板已关闭'}`}>
+    <div className="dock-preview" data-side={settings.dockSide} data-custom-height={settings.customDockHeight || undefined} role="img" aria-label={`闪语位于聊天窗口${side}${bottom ? `，底部显示${bottom}` : '，底部面板已关闭'}`}>
       <div className="dock-preview-sidebar" aria-hidden="true"><strong>闪语</strong><i /><i /><i /><i /></div>
       <div className="dock-preview-chat" aria-hidden="true"><strong>聊天窗口</strong><div className="dock-preview-messages"><i /><i /></div><span>输入框</span></div>
       {bottom && <div className="dock-preview-bottom" aria-hidden="true">{settings.dockCommon && <div className="dock-preview-common">常用短语</div>}</div>}
@@ -198,7 +209,8 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     if (!root) return;
     const key = location?.target;
     const control = key && (root.querySelector<HTMLElement>(`[data-setting="${key}"]`)
-      || (key === 'mainBlur' && root.querySelector<HTMLElement>('[data-setting="theme"]')));
+      || (key === 'mainBlur' && root.querySelector<HTMLElement>('[data-setting="theme"]'))
+      || (['categoryHeight', 'fileCategoryHeight'].includes(key) && root.querySelector<HTMLElement>('[data-setting="categoryLayout"]')));
     if (!control) {
       root.scrollTop = scrollPositions.current.get(tab) || 0;
       return;
@@ -339,7 +351,10 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
       {toggle ? <i aria-hidden="true" /> : text}
     </label>;
   };
-  const radio = (key: keyof Settings, value: string | number | boolean, text: ReactNode, disabled = false) => <label><input type="radio" name={key} value={String(value)} data-setting={key} checked={(key === 'appearance' ? settings.appearance || 'light' : settings[key]) === value} disabled={busy(key) || disabled} onChange={() => void change({ [key]: value })} />{text}</label>;
+  const radio = (key: keyof Settings, value: string | number | boolean, text: ReactNode, disabled = false) => {
+    const current = settings[key] ?? (key === 'appearance' ? 'light' : key === 'customDockHeight' || key === 'doubleLinePhrases' ? false : undefined);
+    return <label><input type="radio" name={key} value={String(value)} data-setting={key} checked={current === value} disabled={busy(key) || disabled} onChange={() => void change({ [key]: value })} />{text}</label>;
+  };
   const number = (key: keyof Settings, label: string, min: number, max: number) => <SettingInput data-setting={key} label={label} type="number" min={min} max={max} value={String(settings[key])} validate={text => !text || !Number.isInteger(Number(text)) || Number(text) < min || Number(text) > max ? `${label}应为${min}—${max}的整数。` : ''} save={text => change({ [key]: Number(text) })} />;
   async function clear(kind: string) { try { await call('clear_cache', { kind }); setCache(await call<number>('cache_info')); notices.success('缓存已清理'); } catch (e) { setMessage(String(e)); } }
   /** 确认窗口固定本次内容主键；其他窗口新增或删除后由后端拒绝旧列表，避免误删未确认内容。 */
@@ -422,14 +437,29 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     </Row>
     <Row label="新增话术">{checkbox('autoPhraseBackground', '自动设置标题背景色', '新增话术自动设置标题背景色')}</Row>
     <Row label="话术显示模式">{([[true, true, '显示标题和内容'], [true, false, '只显示标题'], [false, true, '只显示内容']] as const).map(([showTitle, showPreview, text]) => <label key={text}><input type="radio" name="display-mode" checked={settings.showTitle === showTitle && settings.showPreview === showPreview} data-setting="showTitle" disabled={busy('showTitle', 'showPreview')} onChange={() => void change({ showTitle, showPreview })} />{text}</label>)}</Row>
+    <Row label="标题与内容排列">
+      {radio('doubleLinePhrases', false, '单行显示', !settings.showTitle || !settings.showPreview)}
+      {radio('doubleLinePhrases', true, '双行显示', !settings.showTitle || !settings.showPreview)}
+    </Row>
     <Row label="二级分类下的话术">{radio('expand', true, '默认展开')}{radio('expand', false, '默认收起')}</Row>
-    </section><section className="settings-section"><h2 className="settings-section-title">区域高度<HelpPopover name="区域高度说明"><p>分类区域自动换行，超出高度可滚动查看。底部短语超出所选行数时可滚动。</p></HelpPopover></h2>
-    <Row label="话术分类（像素）">{number('categoryHeight', '一级分类区域高度', 31, 200)}</Row>
-    <Row label="文件分类（像素）">{number('fileCategoryHeight', '文件分类区域高度', 31, 200)}</Row>
+    </section><section className="settings-section"><h2 className="settings-section-title">分类与短语<HelpPopover name="区域高度说明"><p>个人话术、共享话术和文件共用一级分类布局。顶部自动模式下，话术分类按最小高度换行，文件分类按指定高度显示。</p><p>限制行数后可滚动查看更多分类。左侧布局可拖动两栏交界处调宽，双击恢复默认宽度。</p></HelpPopover></h2>
+    <Row label="一级分类布局"><select aria-label="一级分类布局" data-setting="categoryLayout" value={settings.categoryLayout ?? 'auto'} disabled={busy('categoryLayout')}
+      onChange={e => void change({ categoryLayout: e.target.value as Settings['categoryLayout'] })}>
+      <option value="auto">顶部自动</option><option value="oneRow">顶部最多一行</option>
+      <option value="twoRows">顶部最多两行</option><option value="left">左侧纵向排列</option>
+    </select></Row>
+    {(!settings.categoryLayout || settings.categoryLayout === 'auto') && <>
+      <Row label="话术分类（像素）">{number('categoryHeight', '一级分类区域高度', 31, 200)}</Row>
+      <Row label="文件分类（像素）">{number('fileCategoryHeight', '文件分类区域高度', 31, 200)}</Row>
+    </>}
     <Row label="主窗口短语行数"><select aria-label="主窗口短语最多显示行数" value={settings.commonHeight < 70 ? 1 : 2} disabled={busy('commonHeight')} onChange={e => void change({ commonHeight: e.target.value === '1' ? 40 : 70 })}><option value="1">最多一行</option><option value="2">最多两行</option></select></Row>
     <Row label="底部短语行数">{radio('dockCommonRows', 1, '一行')}{radio('dockCommonRows', 2, '两行')}{radio('dockCommonRows', 3, '三行')}{radio('dockCommonRows', 0, '自适应')}</Row></section>
   </div>;
   else if (tab === '吸附设置') content = <><Row label="跟随位置">{radio('dockSide', 'left', '聊天窗口左侧')}{radio('dockSide', 'right', '聊天窗口右侧')}</Row><Row label="侧栏吸附">{checkbox('dock', '开启吸附')}</Row>
+    <Row label={<>侧栏高度<HelpPopover name="侧栏高度说明"><p>自定义时拖动上下边缘调整高度，拖动标题栏上下移动。闪语会记住高度和位置，并继续贴靠聊天窗口。</p></HelpPopover></>}
+      hint={settings.customDockHeight && settings.freeResize === false ? '请在「界面设置」开启「支持窗口自由拉宽拉窄」后拖动边缘。' : undefined}>
+      {radio('customDockHeight', false, '跟随聊天窗口')}{radio('customDockHeight', true, '自定义高度')}
+    </Row>
     <Row label="吸附软件" hint={settings.dockWecom === false && !settings.dockDingTalk ? '已暂停吸附，勾选软件后恢复。' : undefined}>{checkbox('dockWecom', '企业微信')}{checkbox('dockDingTalk', '钉钉')}</Row>
     <DockIllustration settings={settings} /></>;
   else if (tab === '导入数据' || tab === '导出数据') content = <DataTransfer key={`${tab}:${transferTeam}:${transferCategory}`} mode={tab === '导入数据' ? 'import' : 'export'} library={library} initialTeamId={transferTeam} initialCategoryId={transferCategory} />;

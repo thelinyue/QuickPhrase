@@ -130,7 +130,51 @@ try {
     });
   }
   await control('restore');
-  await check('吸附禁止拖动和调整高度，只允许调整宽度，取消后恢复自由调整', async () => {
+  await check('自定义侧栏高度可拖动上下边缘和标题栏，限位后切换左右及恢复跟随', async () => {
+    await save({ dock: true, dockSide: 'right', freeResize: true, customDockHeight: true });
+    await control('click', { x: 750, y: 200 });
+    const initial = await poll(async () => {
+      const s = await inspect(), m = main(s);
+      return m.visible && m.frame.left === s.windows[0].frame.right && m;
+    }, '自定义高度吸附就绪');
+    const adjust = async (fromX, fromY, dx, dy) => {
+      await control('drag', { handle: handles.main, fromX, fromY, x: fromX + dx, y: fromY + dy });
+      await delay(180);
+      const s = await inspect(), m = main(s);
+      assert.equal(m.frame.left, s.windows[0].frame.right);
+      assert.ok(m.frame.top >= m.work.top && m.frame.bottom <= m.work.bottom);
+      return m;
+    };
+    const x = Math.round((initial.rect.left + initial.rect.right) / 2);
+    const taller = await adjust(x, initial.rect.bottom - 2, 0, 60);
+    assert.ok(taller.frame.bottom > initial.frame.bottom + 30);
+    assert.equal(taller.frame.top, initial.frame.top);
+    const raised = await adjust(x, taller.rect.top + 2, 0, -40);
+    assert.ok(raised.frame.top < taller.frame.top - 20);
+    assert.equal(raised.frame.bottom, taller.frame.bottom);
+    const b = await page.locator('.main-titlebar .titlebar-spacer').boundingBox();
+    const moved = await adjust(Math.round(raised.client.x + (b.x + b.width / 2) * raised.dpi / 96),
+      Math.round(raised.client.y + (b.y + b.height / 2) * raised.dpi / 96), 55, 60);
+    assert.ok(moved.frame.top > raised.frame.top + 30);
+    const limited = await adjust(x, moved.rect.bottom - 2, 0, moved.monitor.bottom - moved.rect.bottom);
+    assert.equal(limited.frame.bottom, moved.work.bottom);
+    await save({ dockSide: 'left' });
+    const left = await poll(async () => {
+      const s = await inspect(), m = main(s);
+      return m.frame.right === s.windows[0].frame.left && m;
+    }, '切换到左侧');
+    assert.deepEqual([left.frame.top, left.frame.bottom], [limited.frame.top, limited.frame.bottom]);
+    await save({ customDockHeight: false });
+    await poll(async () => {
+      const s = await inspect(), m = main(s);
+      return m.frame.top === s.windows[0].frame.top && m.frame.bottom === s.windows[0].frame.bottom;
+    }, '恢复跟随高度');
+    await save({ customDockHeight: true });
+    await poll(async () => main(await inspect()).frame.top === left.frame.top, '找回自定义侧栏位置');
+    snapshots.push({ name: 'custom-height', initial, taller, raised, moved, limited, left });
+    await save({ dock: false, customDockHeight: false });
+  });
+  await check('默认吸附禁止拖动和调整高度，只允许调整宽度，取消后恢复自由调整', async () => {
     for (const dockSide of ['right', 'left']) {
       await save({ dock: true, edgeAutoHide: false, freeResize: true, dockSide });
       await control('click', { x: 750, y: 200 });

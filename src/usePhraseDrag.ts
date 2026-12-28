@@ -27,6 +27,7 @@ function insert(original: string[], ids: string[], drop: Extract<Drop, { id: str
 export function usePhraseDrag(options: {
   library: Library; root: string; scope: string; enabled: boolean; collapsed: Set<string>;
   container: RefObject<HTMLElement | null>; list: RefObject<HTMLDivElement | null>;
+  categoryBar: RefObject<HTMLElement | null>; leftCategories: boolean;
   refresh: () => Promise<void>; success: (message: string) => void; error: (message: string) => void;
   onStart: () => void;
 }) {
@@ -137,8 +138,9 @@ export function usePhraseDrag(options: {
 
   function key(kind: Kind, id: string, event: KeyboardEvent<HTMLElement>) {
     if (!latest.current.enabled || committing.current || event.nativeEvent.isComposing) return;
-    const previous = kind === 'root' ? 'ArrowLeft' : 'ArrowUp';
-    const next = kind === 'root' ? 'ArrowRight' : 'ArrowDown';
+    const horizontal = kind === 'root' && !latest.current.leftCategories;
+    const previous = horizontal ? 'ArrowLeft' : 'ArrowUp';
+    const next = horizontal ? 'ArrowRight' : 'ArrowDown';
     if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === previous || event.key === next)) {
       event.preventDefault();
       event.stopPropagation();
@@ -179,7 +181,7 @@ export function usePhraseDrag(options: {
     const update = (active: Gesture) => {
       const { x, y } = active.point;
       const hit = document.elementFromPoint(x, y);
-      const drop = findDrop(active.source, hit, active.point, latest.current.library);
+      const drop = findDrop(active.source, hit, active.point, latest.current);
       const nextHover = active.source.kind === 'phrase' ? hit?.closest<HTMLElement>('[data-drag-root]')?.dataset.dragRoot || '' : '';
       if (nextHover !== hoverRoot) {
         clearTimeout(hoverTimer);
@@ -204,14 +206,17 @@ export function usePhraseDrag(options: {
       const active = gesture.current;
       if (!active?.dragging) return;
       update(active);
-      const { list, container } = latest.current;
-      const element = list.current;
-      if (active.source.kind === 'root' || !element) return;
-      const { left, top, right, bottom } = element.getBoundingClientRect();
-      const visibleBottom = Math.min(bottom, container.current?.querySelector('.main-floating-tools')?.getBoundingClientRect().top ?? bottom);
+      const { list, container, categoryBar } = latest.current;
       const { x, y } = active.point;
+      // 限行和左栏都可能有屏外落点，拖动分类或话术时滚动鼠标所在的区域。
+      const bar = categoryBar.current;
+      const inBar = active.source.kind !== 'group' && bar?.contains(document.elementFromPoint(x, y));
+      const element = inBar ? bar : list.current;
+      if (!element || (!inBar && active.source.kind === 'root')) return;
+      const { left, top, right, bottom } = element.getBoundingClientRect();
+      const visibleBottom = inBar ? bottom : Math.min(bottom, container.current?.querySelector('.main-floating-tools')?.getBoundingClientRect().top ?? bottom);
       if (x < left || x >= right || y < top || y >= visibleBottom) return;
-      const edge = Math.min(34, (visibleBottom - top) / 2);
+      const edge = Math.min(34, (visibleBottom - top) / (inBar ? 4 : 2));
       const depth = Math.max(0, edge - Math.min(y - top, visibleBottom - y));
       if (!depth) return;
       const delta = Math.max(1, Math.round(12 * (depth / edge) ** 2)) * (y - top < visibleBottom - y ? -1 : 1);
@@ -242,7 +247,7 @@ export function usePhraseDrag(options: {
       const active = gesture.current;
       if (!active || active.pointerId !== event.pointerId) return;
       const point = { x: event.clientX, y: event.clientY };
-      const drop = active.dragging ? findDrop(active.source, document.elementFromPoint(point.x, point.y), point, latest.current.library) : null;
+      const drop = active.dragging ? findDrop(active.source, document.elementFromPoint(point.x, point.y), point, latest.current) : null;
       stop();
       if (drop) void saveRef.current(active.source, drop);
     };
@@ -306,7 +311,7 @@ function destination(library: Library, drop: Extract<Drop, { place: 'move' }>) {
   return [root && categoryLabel(root, library.categories), group ? categoryLabel(group, library.categories) : '未分组'].filter(Boolean).join(' / ');
 }
 
-function findDrop(source: Source, hit: Element | null, point: Point, library: Library): Drop | null {
+function findDrop(source: Source, hit: Element | null, point: Point, { library, leftCategories }: { library: Library; leftCategories: boolean }): Drop | null {
   if (!hit) return null;
   const orderTarget = (node: HTMLElement | null | undefined, id: string | undefined, horizontal = false): Drop | null => {
     if (!node || !id || !source.original.includes(id) || source.ids.includes(id)) return null;
@@ -316,7 +321,7 @@ function findDrop(source: Source, hit: Element | null, point: Point, library: Li
   };
   const root = hit.closest<HTMLElement>('[data-drag-root]');
   const group = hit.closest<HTMLElement>('[data-drag-group]');
-  if (source.kind === 'root') return orderTarget(root, root?.dataset.dragRoot, true);
+  if (source.kind === 'root') return orderTarget(root, root?.dataset.dragRoot, !leftCategories);
   if (source.kind === 'group') return orderTarget(group, group?.dataset.dragGroup);
   const row = hit.closest<HTMLElement>('[data-drag-phrase]');
   const ungrouped = hit.closest<HTMLElement>('[data-drop-ungrouped]')?.dataset.dropUngrouped;

@@ -12,8 +12,8 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Controls::{
-                BeginBufferedPaint, BufferedPaintInit, BufferedPaintUnInit, EndBufferedPaint,
-                GetBufferedPaintBits, BPBF_TOPDOWNDIB,
+                BeginBufferedPaint, BufferedPaintInit, BufferedPaintSetAlpha, BufferedPaintUnInit,
+                EndBufferedPaint, GetBufferedPaintBits, BPBF_TOPDOWNDIB,
             },
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::*,
@@ -220,13 +220,10 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
     let dpi = GetDpiForWindow(window).max(96) as i32;
     let px = |v: i32| (v * dpi + 48) / 96;
     let width = rect.right * 96 / dpi;
-    let settings = state.native.settings.read().unwrap().clone();
+    let mut settings = state.native.settings.read().unwrap().clone();
+    let glass = state.native.glass(settings.main_blur);
+    settings.main_blur = glass.level;
     let dark = dark_mode(settings.appearance);
-    // 与 WebView 的正文及选中状态共用明暗规则，品牌色不进入文字配色。
-    let selected = 0x445160;
-    let foreground = if dark { 0xffffff } else { 0x000000 };
-    let muted = if dark { 0xc8c8c8 } else { 0x505050 };
-    let surface = if dark { 0x191919 } else { 0xffffff };
     update_material(window, &settings, dark);
     let mut dc = target;
     let mut buffer = 0;
@@ -252,12 +249,31 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
         FillRect(dc, &area, brush);
         let _ = DeleteObject(brush.into());
     };
-    let background = if floating && buffer == 0 {
-        selected
+    let high_contrast = buffer == 0 && crate::windows_theme::high_contrast();
+    let system_rgb = |index| GetSysColor(index).swap_bytes() >> 8;
+    let (foreground, muted) = if high_contrast {
+        let text = system_rgb(COLOR_WINDOWTEXT);
+        (text, text)
+    } else if dark {
+        (0xffffff, 0xc8c8c8)
     } else {
-        surface
+        (0x000000, 0x505050)
+    };
+    let branded_float = floating && !settings.windows_theme && !high_contrast;
+    let background = if high_contrast {
+        system_rgb(COLOR_WINDOW)
+    } else if branded_float {
+        0x445160
+    } else if !dark {
+        0xffffff
+    } else if settings.windows_theme && buffer == 0 {
+        0x202020
+    } else {
+        0x191919
     };
     fill(rect, background);
+    // 给底层留一个独立标记。GDI 写入的文字、图标即使与底色同色也要保持清晰。
+    let marked = buffer != 0 && BufferedPaintSetAlpha(buffer, None, 1).is_ok();
     let font = CreateFontW(
         -px(13),
         0,
@@ -317,11 +333,21 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
             0,
             width,
             34,
-            if buffer == 0 { 0xffffff } else { foreground },
+            if branded_float { 0xffffff } else { foreground },
         );
     } else {
         ROWS.with_borrow(|rows| {
             if let Some(rows) = rows {
+                let (selected, selected_text) =
+                    if high_contrast {
+                        (system_rgb(COLOR_HIGHLIGHT), system_rgb(COLOR_HIGHLIGHTTEXT))
+                    } else if buffer != 0 {
+                        let [r, g, b] = crate::windows_theme::system_accent(dark)
+                            .unwrap_or(if dark { [96, 205, 255] } else { [0, 103, 192] });
+                        (u32::from_be_bytes([0, r, g, b]), foreground)
+                    } else {
+                        (0x445160, 0xffffff)
+                    };
                 text(
                     &format!("{}    {} 条候选", rows.shortcut, rows.items.len()),
                     10,
@@ -341,15 +367,22 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
                     let top = 30 + 42 * (index - rows.first) as i32;
                     let active = index == rows.selected;
                     if active {
-                        fill(
+                        let marker = if buffer != 0 {
+                            RECT {
+                                left: px(3),
+                                right: px(6),
+                                top: px(top + 11),
+                                bottom: px(top + 31),
+                            }
+                        } else {
                             RECT {
                                 left: 0,
                                 right: rect.right,
                                 top: px(top),
                                 bottom: px(top + 42),
-                            },
-                            selected,
-                        );
+                            }
+                        };
+                        fill(marker, selected);
                     }
                     if index < 10 {
                         text(
@@ -358,7 +391,7 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
                             top,
                             28,
                             42,
-                            if active { 0xffffff } else { foreground },
+                            if active { selected_text } else { foreground },
                         );
                     }
                     let title_color = if custom.is_empty() {
@@ -366,15 +399,21 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
                     } else {
                         custom
                     };
-                    let rgb = if active {
-                        0xffffff
+                    let rgb = if active && buffer == 0 {
+                        selected_text
+                    } else if high_contrast {
+                        foreground
                     } else {
                         u32::from_str_radix(title_color.trim_start_matches('#'), 16)
                             .ok()
                             .filter(|&c| c != 0xff5100)
                             .unwrap_or(foreground)
                     };
-                    let body_color = if active { 0xedf1f5 } else { muted };
+                    let body_color = if active && buffer == 0 {
+                        selected_text
+                    } else {
+                        muted
+                    };
                     if title.is_empty() || body.is_empty() {
                         text(
                             if title.is_empty() { body } else { title },
@@ -403,8 +442,7 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
     let _ = SelectObject(dc, old);
     let _ = DeleteObject(font.into());
     if buffer != 0 {
-        // GDI 不写有效的 alpha。只对纯底色预乘透明度，保留图标、文字和选中行。
-        let alpha = (255.0 * (1.0 - 0.77 * (f32::from(settings.main_blur) / 100.0).sqrt())) as u8;
+        let alpha = (255.0 * glass.opacity).round() as u8;
         for y in 0..rect.bottom {
             let row = std::slice::from_raw_parts_mut(
                 bits.add(y as usize * stride as usize),
@@ -412,12 +450,13 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
             );
             for pixel in row {
                 let rgb = u32::from_be_bytes([0, pixel.rgbRed, pixel.rgbGreen, pixel.rgbBlue]);
-                pixel.rgbReserved = 255;
-                if rgb == background {
+                if rgb == background && (!marked || pixel.rgbReserved == 1) {
                     pixel.rgbReserved = alpha;
                     for channel in [&mut pixel.rgbRed, &mut pixel.rgbGreen, &mut pixel.rgbBlue] {
-                        *channel = (u16::from(*channel) * u16::from(alpha) / 255) as u8;
+                        *channel = ((u16::from(*channel) * u16::from(alpha) + 127) / 255) as u8;
                     }
+                } else {
+                    pixel.rgbReserved = 255;
                 }
             }
         }
@@ -428,7 +467,13 @@ unsafe fn paint(window: HWND, state: &AppState, floating: bool) {
 }
 
 unsafe extern "system" fn proc(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if matches!(msg, WM_SETTINGCHANGE | WM_DWMCOMPOSITIONCHANGED) {
+    if matches!(
+        msg,
+        WM_SETTINGCHANGE
+            | WM_THEMECHANGED
+            | WM_DWMCOLORIZATIONCOLORCHANGED
+            | WM_DWMCOMPOSITIONCHANGED
+    ) {
         SetWindowLongPtrW(window, GWLP_USERDATA, -1);
         let _ = InvalidateRect(Some(window), None, false);
     }

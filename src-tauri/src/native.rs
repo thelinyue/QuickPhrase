@@ -207,6 +207,8 @@ pub struct NativeState {
     pub(crate) session_watch: Mutex<Option<(u64, i64, u32)>>,
     pub(crate) delivery_focus: Mutex<Option<(u64, u32, TargetContext)>>,
     pub settings: RwLock<Settings>,
+    // 拖动期间只影响窗口材质，预览值不能进入持久化设置和同步数据。
+    blur_preview: Mutex<Option<u8>>,
     pub(crate) main_frame_ready: AtomicBool,
     // 低级键盘回调只克隆引用，候选正文由同一不可变快照持有。
     pub bindings: RwLock<Arc<ShortcutBindings>>,
@@ -255,6 +257,39 @@ enum Control {
     HideFloat,
 }
 impl NativeState {
+    pub(crate) fn glass(&self, saved: u8) -> crate::windows_theme::Glass {
+        crate::windows_theme::Glass::new(self.blur_preview.lock().unwrap().unwrap_or(saved))
+    }
+
+    fn broadcast_glass(&self, app: &AppHandle) {
+        let glass = self.glass(self.settings.read().unwrap().main_blur);
+        let _ = app.emit("window-glass", glass);
+    }
+
+    pub(crate) fn preview_blur(&self, app: &AppHandle, level: Option<u8>) {
+        let previous = std::mem::replace(&mut *self.blur_preview.lock().unwrap(), level);
+        if previous != level {
+            self.repaint_popups();
+            self.broadcast_glass(app);
+        }
+    }
+
+    fn repaint_popups(&self) {
+        #[cfg(windows)]
+        for handle in [self.float_window.get(), self.candidate_window.get()]
+            .into_iter()
+            .flatten()
+        {
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(
+                    Some(platform::hwnd(*handle)),
+                    None,
+                    false,
+                );
+            }
+        }
+    }
+
     pub(crate) fn filling_at(&self, window: i64) -> bool {
         window != 0 && self.variable_window.load(Ordering::Acquire) == window
     }
@@ -274,6 +309,7 @@ impl NativeState {
             variable_window: Default::default(),
             delivery_focus: Mutex::new(None),
             settings: RwLock::new(settings),
+            blur_preview: Mutex::default(),
             main_frame_ready: AtomicBool::new(false),
             bindings: RwLock::default(),
             candidates: Mutex::new(candidates::CandidateState::default()),
@@ -571,6 +607,11 @@ impl NativeState {
                 return Err(format!("窗口拉宽设置失败：{error}"));
             }
         }
+        if previous.main_blur != settings.main_blur {
+            if let Some(app) = self.app.get() {
+                self.broadcast_glass(app);
+            }
+        }
         Ok(())
     }
     fn configure_background(&self, settings: &Settings) -> Result<()> {
@@ -762,6 +803,10 @@ mod platform {
     // 仅表示主窗口已经进入目标吸附；开关开启但独立显示时仍可自由拖动。
     // 子类回调只读原子状态，不等待跟随线程或设置锁，避免系统移动消息相互阻塞。
     static MAIN_DOCKED: AtomicBool = AtomicBool::new(false);
+    static CUSTOM_DOCK_HEIGHT: AtomicBool = AtomicBool::new(false);
+    // 原生移动循环中让系统持有矩形，松手后再由跟随线程读取最终结果，避免轮询抢回旧位置。
+    static DOCK_DRAGGING: AtomicBool = AtomicBool::new(false);
+    static DOCK_ADJUSTED: AtomicBool = AtomicBool::new(false);
     pub fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
     }
@@ -1016,8 +1061,45 @@ mod platform {
             }
         }
     }
+    unsafe fn dock_work_area(rect: &RECT) -> Option<RECT> {
+        let monitor = MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        GetMonitorInfoW(monitor, &mut info)
+            .as_bool()
+            .then_some(info.rcWork)
+    }
+
+    /// 只允许标题栏上下移动。上下边拖到任务栏时固定对边，按可见边框而非含阴影的外框限位。
+    unsafe fn constrain_dock_drag(window: HWND, rect: &mut RECT, moving: bool) {
+        let mut outer = RECT::default();
+        if GetWindowRect(window, &mut outer).is_err() {
+            return;
+        }
+        if moving {
+            rect.left = outer.left;
+            rect.right = outer.right;
+        }
+        let (Ok(frame), Some(work)) = (Dock::frame(window), dock_work_area(&outer)) else {
+            return;
+        };
+        let limits = super::docking::window_bounds_for_frame(&work, &outer, &frame);
+        if moving {
+            let height = rect.bottom - rect.top;
+            rect.top = rect
+                .top
+                .clamp(limits.top, (limits.bottom - height).max(limits.top));
+            rect.bottom = rect.top + height;
+        } else {
+            rect.top = rect.top.max(limits.top);
+            rect.bottom = rect.bottom.min(limits.bottom);
+        }
+    }
+
     /// Alt 导航键由 RegisterHotKey 消费，窗口仍可能收到 Alt 松键并进入隐式系统菜单状态。
-    /// 主窗口实际吸附时禁止系统移动和纵向调整；角落按对应左右边处理，仍可调整宽度。
+    /// 跟随高度时禁止系统移动和纵向调整；自定义高度只在用户实际拖动时记录纵向位置。
     /// 独立模式及其他窗口沿用原系统操作；Alt+空格、Alt+F4等显式菜单操作继续放行。
     /// 此子类只安装在主窗口和短语横条的所属 UI 线程，窗口销毁时移除，不修改全局键盘状态。
     unsafe extern "system" fn navigation_system_menu(
@@ -1033,7 +1115,8 @@ mod platform {
             return LRESULT(0);
         }
         let docked = main_window != 0 && MAIN_DOCKED.load(Ordering::Acquire);
-        if docked && message == WM_SYSCOMMAND {
+        let custom = docked && CUSTOM_DOCK_HEIGHT.load(Ordering::Acquire);
+        if docked && !custom && message == WM_SYSCOMMAND {
             let command = w.0 & 0xFFF0;
             if command == SC_MOVE as usize
                 || (command == SC_SIZE as usize && !matches!(w.0 & 0xF, 1 | 2))
@@ -1045,7 +1128,20 @@ mod platform {
             let _ = RemoveWindowSubclass(window, Some(navigation_system_menu), id);
         }
         let result = DefSubclassProc(window, message, w, l);
-        if docked && message == WM_NCHITTEST {
+        if custom && (message == WM_MOVING || (message == WM_SIZING && !matches!(w.0, 1 | 2))) {
+            // WM_MOVING / WM_SIZING 的 lParam 为系统提供的可写外框。
+            if let Some(rect) = (l.0 as *mut RECT).as_mut() {
+                DOCK_DRAGGING.store(true, Ordering::Release);
+                constrain_dock_drag(window, rect, message == WM_MOVING);
+                return LRESULT(1);
+            }
+        }
+        if main_window != 0 && message == WM_EXITSIZEMOVE && DOCK_DRAGGING.load(Ordering::Acquire) {
+            DOCK_ADJUSTED.store(custom, Ordering::Release);
+            DOCK_DRAGGING.store(false, Ordering::Release);
+            wake_monitor();
+        }
+        if docked && !custom && message == WM_NCHITTEST {
             return LRESULT(match result.0 as u32 {
                 HTTOP | HTBOTTOM => HTCLIENT,
                 HTTOPLEFT | HTBOTTOMLEFT => HTLEFT,
@@ -1757,16 +1853,7 @@ mod platform {
                                 dock.reconnect(&state, GetForegroundWindow(), &previous, &next);
                             }
                             *state.settings.write().unwrap() = next;
-                            for handle in [state.float_window.get(), state.candidate_window.get()]
-                                .into_iter()
-                                .flatten()
-                            {
-                                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(
-                                    Some(hwnd(*handle)),
-                                    None,
-                                    false,
-                                );
-                            }
+                            state.repaint_popups();
                             if hotkeys_changed {
                                 *state.error.lock().unwrap() = None;
                             }
@@ -1886,7 +1973,7 @@ mod platform {
                     *previous = binding;
                 }
                 if dock.original_rect.is_some() {
-                    // 启动即吸附时高度由目标决定；已恢复的逻辑宽度仍沿用，不能和跟随定位争抢高度。
+                    // 启动即吸附时由侧栏高度模式决定纵向尺寸，只沿用已恢复的逻辑宽度。
                     state.window_size.lock().unwrap().restore_pending = false;
                 }
                 state.remember_main_size(false);
@@ -1921,7 +2008,7 @@ mod platform {
     }
 
     /// 企业微信识别仅出现在吸附模块。位置使用物理像素，内容尺寸按各面板自身 DPI 换算。
-    /// 目标与面板可分处不同显示器；始终固定贴在外侧，不按工作区回挪或裁小。
+    /// 目标与面板可分处不同显示器；始终固定贴在外侧，自定义高度只调整纵向位置。
     #[derive(Default)]
     struct Dock {
         target: Option<HWND>,
@@ -2492,6 +2579,8 @@ mod platform {
             if !settings.dock_active() || mode == DisplayMode::Standalone {
                 self.main_follow.cancel();
                 MAIN_DOCKED.store(false, Ordering::Release);
+                DOCK_DRAGGING.store(false, Ordering::Release);
+                DOCK_ADJUSTED.store(false, Ordering::Release);
                 if !show && !self.edge.clear(state, main) {
                     return;
                 }
@@ -2551,6 +2640,12 @@ mod platform {
             let Ok(r) = self.target_frame(target) else {
                 return;
             };
+            CUSTOM_DOCK_HEIGHT.store(settings.custom_dock_height, Ordering::Release);
+            if DOCK_DRAGGING.load(Ordering::Acquire) {
+                self.main_follow.cancel();
+                return;
+            }
+            let adjusted = DOCK_ADJUSTED.swap(false, Ordering::AcqRel);
             let mut m = RECT::default();
             if GetWindowRect(main, &mut m).is_err() {
                 return;
@@ -2581,14 +2676,33 @@ mod platform {
             let resizing = GetGUIThreadInfo(GetWindowThreadProcessId(main, None), &mut gui).is_ok()
                 && gui.flags.0 & GUI_INMOVESIZE.0 != 0;
             let dpi = GetDpiForWindow(main).max(96);
-            self.width
-                .observe(m.right - m.left, dpi, settings.free_resize && resizing);
+            self.width.observe(
+                m.right - m.left,
+                dpi,
+                settings.free_resize && (resizing || adjusted),
+            );
             // 逻辑外框宽度与侧栏自身的界面缩放一致；目标窗口 DPI 可能固定，或目标与侧栏分处不同屏幕。
             // DPI 通知完成后下一轮自动校正，边框补偿和跟随定位不反写用户宽度。
             let width = (self.width.physical(dpi)
                 - ((m.right - m.left) - (frame.right - frame.left)))
                 .max(1);
-            let bounds = super::docking::sidebar_bounds(&r, width, settings.dock_side == "left");
+            let mut bounds =
+                super::docking::sidebar_bounds(&r, width, settings.dock_side == "left");
+            if settings.custom_dock_height {
+                // 以即将贴靠的侧栏选择工作区，避免目标最大化时错误地使用主屏高度。
+                if let Some(work) = dock_work_area(&bounds) {
+                    let mut size = state.window_size.lock().unwrap();
+                    if adjusted || size.dock.is_none() {
+                        let initial = if adjusted { frame } else { bounds };
+                        size.set_dock(crate::window_size::DockPlacement::from_frame(
+                            initial, work, dpi,
+                        ));
+                    }
+                    if let Some(placement) = size.dock {
+                        placement.apply(&mut bounds, work, dpi);
+                    }
+                }
+            }
             // 吸附期间层级由目标决定，独立窗口的置顶选择留到恢复时应用。
             self.main_follow.update(
                 state,

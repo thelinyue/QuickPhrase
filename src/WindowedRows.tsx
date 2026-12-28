@@ -61,10 +61,10 @@ export function WindowedRows({ offset, count, total, renderRow, onRange }: {
     });
   }, [windowed, count, offset, total]);
 
-  if (!windowed) return Array.from({ length: count }, (_, i) => renderRow(offset + i));
+  if (!windowed) return <div className="group-rows">{Array.from({ length: count }, (_, i) => renderRow(offset + i))}</div>;
   const rows = [];
   for (let i = range.start; i < Math.min(range.end, count); i++) rows.push(renderRow(offset + i));
-  return <div ref={group} data-row-start={offset} data-row-count={count}
+  return <div ref={group} className="group-rows" data-row-start={offset} data-row-count={count}
     style={{ height: `calc(${count} * var(--list-row-height))`, paddingTop: `calc(${Math.min(range.start, count)} * var(--list-row-height))`, overflowAnchor: 'none' }}>
     {rows}
   </div>;

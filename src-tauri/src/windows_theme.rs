@@ -1,3 +1,29 @@
+/// WebView 和自绘浮窗只消费同一份底色覆盖率。Windows 自行决定桌面的模糊半径。
+#[derive(Clone, Copy, serde::Serialize)]
+pub(crate) struct Glass {
+    pub level: u8,
+    pub opacity: f32,
+}
+
+impl Glass {
+    pub(crate) fn new(level: u8) -> Self {
+        Self {
+            level,
+            opacity: 1.0 - 0.28 * (f32::from(level) / 60.0).sqrt(),
+        }
+    }
+}
+
+#[test]
+fn glass_default_and_range() {
+    assert_eq!(Glass::new(0).opacity, 1.0);
+    assert_eq!(Glass::new(60).opacity, 0.72);
+    assert!((Glass::new(100).opacity - 0.6385).abs() < 0.001);
+    for level in 1..=100 {
+        assert!(Glass::new(level).opacity < Glass::new(level - 1).opacity);
+    }
+}
+
 #[derive(Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WindowsTheme {
@@ -82,7 +108,7 @@ pub(crate) async fn apply_windows_theme(
 }
 
 #[cfg(windows)]
-pub(crate) use native::{observe, set_acrylic};
+pub(crate) use native::{high_contrast, observe, set_acrylic, system_accent};
 
 /// 预加载窗口可能从未被激活，在显示之前就准备桌面材质。
 #[cfg(windows)]
@@ -217,13 +243,11 @@ mod native {
         }
     }
 
-    fn check_acrylic() -> Result<(), BlurIssue> {
+    pub(crate) fn high_contrast() -> bool {
         let mut high_contrast = HIGHCONTRASTW {
             cbSize: size_of::<HIGHCONTRASTW>() as u32,
             ..Default::default()
         };
-        let mut transparency = 1u32;
-        let mut size = size_of::<u32>() as u32;
         unsafe {
             let _ = SystemParametersInfoW(
                 SPI_GETHIGHCONTRAST,
@@ -231,6 +255,17 @@ mod native {
                 Some((&raw mut high_contrast).cast()),
                 SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
             );
+        }
+        high_contrast.dwFlags.0 & HCF_HIGHCONTRASTON.0 != 0
+    }
+
+    fn check_acrylic() -> Result<(), BlurIssue> {
+        if high_contrast() {
+            return Err(BlurIssue::HighContrast);
+        }
+        let mut transparency = 1u32;
+        let mut size = size_of::<u32>() as u32;
+        unsafe {
             let _ = RegGetValueW(
                 HKEY_CURRENT_USER,
                 w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
@@ -241,13 +276,22 @@ mod native {
                 Some(&mut size),
             );
         }
-        if high_contrast.dwFlags.0 & HCF_HIGHCONTRASTON.0 != 0 {
-            return Err(BlurIssue::HighContrast);
-        }
         if transparency == 0 {
             return Err(BlurIssue::TransparencyOff);
         }
         Ok(())
+    }
+
+    pub(crate) fn system_accent(dark: bool) -> Option<[u8; 3]> {
+        let settings = UISettings::new().ok()?;
+        let color = settings
+            .GetColorValue(if dark {
+                UIColorType::AccentLight2
+            } else {
+                UIColorType::AccentDark1
+            })
+            .ok()?;
+        Some([color.R, color.G, color.B])
     }
 
     pub(super) fn apply(
@@ -256,19 +300,7 @@ mod native {
         dark: bool,
         allow_acrylic: bool,
     ) -> WindowsTheme {
-        let system_color = enabled
-            .then(|| {
-                let settings = UISettings::new().ok()?;
-                let color = settings
-                    .GetColorValue(if dark {
-                        UIColorType::AccentLight2
-                    } else {
-                        UIColorType::AccentDark1
-                    })
-                    .ok()?;
-                Some([color.R, color.G, color.B])
-            })
-            .flatten();
+        let system_color = if enabled { system_accent(dark) } else { None };
         let accent = system_color.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"));
         let accent_ink = system_color.map(|rgb| {
             let [r, g, b] = rgb.map(|channel| {
@@ -333,11 +365,11 @@ mod native {
                 size_of_val(&immersive) as u32,
             );
         }
-        // 新系统用 DWM backdrop，旧系统由 window-vibrancy 选择兼容合成接口。
+        // 旧版合成接口要求非零 alpha。仅给最小值，避免在全局底色之外二次染色。
         let tint = if dark {
-            (24, 24, 24, 60)
+            (25, 25, 25, 1)
         } else {
-            (255, 255, 255, 60)
+            (255, 255, 255, 1)
         };
         let status = if enabled {
             check_acrylic().and_then(|()| {

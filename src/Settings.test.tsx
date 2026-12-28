@@ -23,6 +23,46 @@ const library: Library = { categories: [], phrases: ['P1', 'P2'].map(id => ({ id
 const deletions = () => vi.mocked(call).mock.calls.filter(([command]) => command === 'delete_local_content');
 const submit = () => fireEvent.submit(screen.getByRole('dialog').querySelector('form')!);
 
+it('旧设置默认单行，只显示标题或内容时保留双行偏好', async () => {
+  const settings = { ...library.settings, showTitle: true, showPreview: true };
+  render(<SettingsWindow library={{ ...library, settings }} initialTab="界面设置" />);
+  const single = screen.getByLabelText('单行显示') as HTMLInputElement;
+  const double = screen.getByLabelText('双行显示') as HTMLInputElement;
+  expect(single.checked).toBe(true);
+  fireEvent.click(double);
+  await waitFor(() => expect(savedSettings.doubleLinePhrases).toBe(true));
+  for (const mode of ['只显示标题', '只显示内容']) {
+    fireEvent.click(screen.getByLabelText(mode));
+    await waitFor(() => expect(double.disabled).toBe(true));
+    expect(single.disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('显示标题和内容'));
+    await waitFor(() => expect(double.disabled).toBe(false));
+    expect(double.checked).toBe(true);
+  }
+  fireEvent.click(single);
+  await waitFor(() => expect(savedSettings.doubleLinePhrases).toBe(false));
+});
+
+it('旧设置沿用顶部布局，限行和左侧模式保留原高度，吸附高度可来回切换', async () => {
+  const settings = { ...library.settings, categoryHeight: 87, fileCategoryHeight: 31, freeResize: true };
+  render(<SettingsWindow library={{ ...library, settings }} initialTab="界面设置" />);
+  const layout = screen.getByLabelText('一级分类布局') as HTMLSelectElement;
+  expect(layout.value).toBe('auto');
+  for (const value of ['oneRow', 'twoRows', 'left', 'auto']) {
+    fireEvent.change(layout, { target: { value } });
+    await waitFor(() => expect(savedSettings.categoryLayout).toBe(value));
+    expect(!!screen.queryByLabelText('一级分类区域高度')).toBe(value === 'auto');
+  }
+  expect((screen.getByLabelText('一级分类区域高度') as HTMLInputElement).value).toBe('87');
+  fireEvent.click(screen.getByRole('button', { name: '吸附设置' }));
+  const follow = await screen.findByLabelText('跟随聊天窗口') as HTMLInputElement;
+  expect(follow.checked).toBe(true);
+  fireEvent.click(screen.getByLabelText('自定义高度'));
+  await waitFor(() => expect(savedSettings.customDockHeight).toBe(true));
+  fireEvent.click(follow);
+  await waitFor(() => expect(savedSettings.customDockHeight).toBe(false));
+});
+
 it('设置只在页内导航，回收站不再出现在侧栏和设置搜索中', () => {
   render(<SettingsWindow library={library} initialTab="常用设置" />);
   expect(screen.queryByRole('button', { name: '回收站' })).toBeNull();
@@ -525,6 +565,24 @@ it('双软件吸附沿用常用设置的发送按键，只保存本次修改的�
   expect(savedSettings.enter).toBe('ctrl-enter');
   expect(screen.queryByText(/发送按键/)).toBeNull();
   expect(savedSettings.dockWecom).toBe(true);
+});
+
+it('全局磨砂拖动只预览，松手保存失败时撤销预览并恢复原值', async () => {
+  const settings = { ...library.settings, windowsTheme: true, mainBlur: 60 };
+  vi.mocked(call).mockImplementation(async command => {
+    if (command === 'patch_settings') throw new Error('保存设置失败');
+    return null;
+  });
+  render(<SettingsWindow library={{ ...library, settings }} initialTab="界面设置" />);
+  const slider = screen.getByRole('slider', { name: '全局磨砂' }) as HTMLInputElement;
+  fireEvent.change(slider, { target: { value: '30' } });
+  await waitFor(() => expect(call).toHaveBeenCalledWith('preview_window_blur', { level: 30 }));
+  expect(vi.mocked(call).mock.calls.some(([command]) => command === 'patch_settings')).toBe(false);
+  fireEvent.lostPointerCapture(slider);
+  await waitFor(() => expect(call).toHaveBeenCalledWith('preview_window_blur', { level: null }));
+  expect(vi.mocked(call).mock.calls.filter(([command]) => command === 'patch_settings')).toHaveLength(1);
+  expect(slider.value).toBe('60');
+  expect(await screen.findByText(/保存设置失败/)).toBeTruthy();
 });
 
 it('设置搜索支持同义词、定位高亮，返回时恢复原滚动位置', async () => {

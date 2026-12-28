@@ -27,13 +27,30 @@ impl Size {
     }
 }
 
+/// 自定义吸附使用可见边框相对工作区的逻辑坐标。跨屏临时裁切只影响显示，不能覆盖原值。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DockPlacement {
+    pub top: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct WindowRecord {
+    // 保留旧版及安装器直接读写的顶层 width、height。
+    #[serde(flatten)]
+    size: Size,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dock: Option<DockPlacement>,
+}
+
 /// 拖动结束后等待尺寸稳定再落盘；退出时直接保存最新观测值，避免升级关闭丢掉最后一次调整。
 #[derive(Default)]
 pub struct WindowSize {
     path: Option<PathBuf>,
     pub current: Option<Size>,
     pub restore_pending: bool,
-    saved: Option<Size>,
+    pub dock: Option<DockPlacement>,
+    saved: Option<WindowRecord>,
     changed: Option<Instant>,
 }
 impl WindowSize {
@@ -47,39 +64,54 @@ impl WindowSize {
         };
         // 安装器迁移旧版尺寸时使用 Windows UTF-8 文件，兼容可选的 BOM。
         let text = text.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&text);
-        let size: Size =
+        let record: WindowRecord =
             serde_json::from_slice(text).map_err(|_| "窗口大小记录损坏，将使用默认大小。")?;
-        if !size.valid() {
+        if !record.size.valid() {
             return Err("窗口大小记录无效，将使用默认大小。".into());
         }
-        self.current = Some(size);
+        self.current = Some(record.size);
+        self.dock = record
+            .dock
+            .filter(|dock| dock.top >= 0.0 && dock.height > 0.0);
         self.restore_pending = true;
-        self.saved = Some(size);
-        Ok(Some(size))
+        self.saved = Some(record);
+        Ok(self.current)
+    }
+    pub fn set_dock(&mut self, dock: DockPlacement) {
+        if self.dock != Some(dock) {
+            self.dock = Some(dock);
+            self.changed = Some(Instant::now());
+        }
+    }
+    fn record(&self) -> Option<WindowRecord> {
+        self.current.map(|size| WindowRecord {
+            size,
+            dock: self.dock,
+        })
     }
     pub fn observe(&mut self, size: Size, now: Instant) -> bool {
         if self.current != Some(size) {
             self.current = Some(size);
             self.changed = Some(now);
         }
-        self.saved != self.current
+        self.saved != self.record()
             && self
                 .changed
                 .is_some_and(|changed| now.duration_since(changed) >= Duration::from_millis(250))
     }
     pub fn persist(&mut self) -> Result<()> {
-        let (Some(path), Some(size)) = (&self.path, self.current) else {
+        let (Some(path), Some(record)) = (&self.path, self.record()) else {
             return Ok(());
         };
-        if self.saved == Some(size) {
+        if self.saved == Some(record) {
             return Ok(());
         }
         // 同一尺寸失败只提示一次；后续调整仍可重试，避免磁盘故障时每轮跟随都刷屏。
-        self.saved = Some(size);
+        self.saved = Some(record);
         let write = || -> std::result::Result<(), Box<dyn std::error::Error>> {
             std::fs::create_dir_all(path.parent().ok_or("窗口大小保存目录无效")?)?;
             let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-            file.write_all(&serde_json::to_vec(&size)?)?;
+            file.write_all(&serde_json::to_vec(&record)?)?;
             file.persist(path)?;
             Ok(())
         };
@@ -120,6 +152,29 @@ mod tests {
         );
         assert!(Size::from_physical(0, 0, 96).is_none());
         assert!(Size::from_physical(-1, 400, 96).is_none());
+    }
+    #[test]
+    fn dock_position_survives_vertical_move_and_normal_size_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = WindowSize::default();
+        state.load(dir.path().into()).unwrap();
+        let size = Size::from_physical(450, 900, 144).unwrap();
+        state.observe(size, Instant::now());
+        state.persist().unwrap();
+        let dock = DockPlacement {
+            top: 46.0,
+            height: 620.0,
+        };
+        state.set_dock(dock);
+        assert!(state.observe(size, Instant::now() + Duration::from_millis(250)));
+        state.persist().unwrap();
+        let mut loaded = WindowSize::default();
+        assert_eq!(loaded.load(dir.path().into()).unwrap(), Some(size));
+        assert_eq!(loaded.dock, Some(dock));
+        loaded.observe(Size::from_physical(304, 410, 96).unwrap(), Instant::now());
+        loaded.persist().unwrap();
+        state.load(dir.path().into()).unwrap();
+        assert_eq!(state.dock, Some(dock));
     }
     #[test]
     fn installer_seed_and_invalid_record_are_handled() {

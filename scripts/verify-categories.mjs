@@ -1,5 +1,4 @@
-import { layoutWindow } from './window-session.mjs';
-import { sessionClosed } from './window-session.mjs';
+import { layoutWindow, mainWindow, sessionClosed } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -108,15 +107,7 @@ try {
   }
   assert.ok(browser);
   const context = browser.contexts()[0]; context.setDefaultTimeout(7000);
-  // 连接 CDP 时，其他原生 WebView 可能还停在 about:blank。
-  for (let i = 0; i < 50 && !page; i++) {
-    page = context.pages().find(p => {
-      const url = new URL(p.url());
-      return url.protocol !== 'about:' && !url.hash;
-    });
-    if (!page) await delay(100);
-  }
-  assert.ok(page, '未找到主窗口 WebView');
+  page = await mainWindow(context);
   // 隐藏 WebView 可能暂停色彩过渡，按系统减少动态效果的路径检查选中颜色。
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.locator('.main-window').waitFor(); await hook(page);
@@ -353,6 +344,8 @@ try {
     }
     const rowTarget = await phrase('跨分组松手落点', phraseRoot, other);
     const targetRow = `[data-drag-phrase="${rowTarget}"]`;
+    // 新行在来源分组之前，等列表更新后再读取拖动起点。
+    await page.locator(targetRow).waitFor();
     const deliveriesBefore = await page.evaluate(() => window.__categoryQA.commands.filter(command => command === 'deliver_content').length);
     await startDrag(page.locator(row));
     await dragOver(targetRow, 0.55, 0.5, `[data-drag-group="${other}"]`);
@@ -1089,14 +1082,15 @@ try {
         };
         return {
           window: alpha('.main-window'),
-          surfaces: ['.main-titlebar', '.scope-bar', '.category-wrap', '.category-tabs', '.content-list', '.main-footer'].map(selector => alpha(selector)),
-          underlay: alpha('.main-floating-tools', '::before'),
+          surfaces: ['.main-titlebar', '.scope-bar', '.category-wrap', '.category-tabs', '.content-list', '.main-footer', '#search-bar'].map(selector => alpha(selector)),
+          underlay: getComputedStyle(document.querySelector('.main-floating-tools'), '::before').content,
           filter: getComputedStyle(document.querySelector('#search-bar')).backdropFilter,
         };
       });
-      assert.ok(glass.window > 0 && glass.window < 0.9);
+      assert.ok(Math.abs(glass.window - 0.72) < 1 / 255, '全局磨砂默认档需保留 72% 底色');
       assert.ok(glass.surfaces.every(opacity => opacity === 0));
-      assert.ok(glass.underlay < 0.5 && glass.filter.includes('blur('));
+      assert.equal(glass.underlay, 'none');
+      assert.equal(glass.filter, 'none');
       await click(settings.getByRole('button', { name: '界面设置', exact: true }));
       const slider = settings.getByRole('slider', { name: '全局磨砂' });
       for (const [key, level] of [['Home', 0], ['End', 100]]) {
@@ -1106,24 +1100,37 @@ try {
           const library = await window.__TAURI_INTERNALS__.invoke('get_library');
           return library.settings.mainBlur === level && root.hasAttribute('data-native-acrylic') === (level > 0);
         }, level, { polling: 100 });
-        await settings.waitForFunction(level => {
+        for (const view of [page, settings, dock]) await view.waitForFunction(level => {
           const root = document.documentElement;
           return root.hasAttribute('data-native-acrylic') === (level > 0) &&
             Number(root.style.getPropertyValue('--glass-strength')) === level / 100;
-        }, level);
+        }, level, { polling: 50 });
+        if (level) {
+          const paints = await Promise.all([page, settings, dock].map(view => view.evaluate(() => {
+            const base = getComputedStyle(document.querySelector('.client-window')).backgroundColor;
+            const panels = document.querySelectorAll('.settings-sidebar, .settings-content, .common-phrases, .search-bar, .standard-titlebar');
+            return { base, fills: Array.from(panels, el => getComputedStyle(el).backgroundColor) };
+          })));
+          for (const { base, fills } of paints) {
+            assert.equal(base, paints[0].base);
+            assert.ok(fills.every(color => color === 'rgba(0, 0, 0, 0)'), '窗口内部区域重复叠色');
+          }
+        }
       }
       await check('磨砂分段控件透明，模拟系统限制、开启入口和重试恢复', async () => {
         const material = await settings.evaluate(() => {
           const label = document.querySelector('.settings-options label:has(input[type="radio"]:checked)');
-          const ctx = document.createElement('canvas').getContext('2d');
-          return [label.parentElement, label].map(el => {
-            ctx.clearRect(0, 0, 1, 1);
-            ctx.fillStyle = getComputedStyle(el).backgroundColor;
-            ctx.fillRect(0, 0, 1, 1);
-            return ctx.getImageData(0, 0, 1, 1).data[3];
+          const nav = document.querySelector('.settings-sidebar nav button.active');
+          return [label.parentElement, label, nav].map(el => {
+            const style = getComputedStyle(el), marker = getComputedStyle(el, '::after');
+            return { background: style.backgroundColor, shadow: style.boxShadow, marker: [marker.width, marker.height], color: marker.backgroundColor };
           });
         });
-        assert.ok(material[0] > 0 && material[0] < material[1] && material[1] < 255);
+        for (const item of material) assert.equal(item.background, 'rgba(0, 0, 0, 0)', '选中项与普通项共用窗口底色');
+        assert.equal(material[1].shadow, 'none');
+        assert.deepEqual(material[1].marker, ['20px', '2px']);
+        assert.deepEqual(material[2].marker, ['3px', '16px']);
+        for (const item of material.slice(1)) assert.notEqual(item.color, 'rgba(0, 0, 0, 0)');
         for (const [issue, message] of [['transparencyOff', 'Windows 透明效果已关闭'], ['highContrast', '当前对比度主题限制了透明效果'], ['unsupported', '当前 Windows 版本暂不支持磨砂效果'], ['failed', '磨砂效果加载失败']]) {
           await settings.evaluate(issue => {
             window.__categoryQA.blurIssue = issue;
@@ -1151,10 +1158,11 @@ try {
       await active.waitFor({ state: 'attached', timeout: 3000 });
       const [tab, scopeStyle] = await Promise.all([appearance(active), appearance(scope)]);
       assert.equal(tab.ink, scopeStyle.ink);
-      assert.equal(tab.weight, '400');
+      assert.equal(tab.weight, tab.acrylic ? '600' : '400');
       assert.equal(tab.textStroke, '0px');
       assert.equal(tab.stroke, '0px');
-      if (!tab.acrylic) assert.equal(tab.fill, scopeStyle.fill);
+      assert.equal(tab.fill, scopeStyle.fill);
+      if (tab.acrylic) assert.equal(tab.fill, 'rgba(0, 0, 0, 0)');
     };
     await invoke('save_settings', { settings: { ...current, windowsTheme: true, appearance: 'light', fileCategoryColor: '' } });
     await waitMain(() => !!document.querySelector('.category-tabs button.active[data-default-color]'));
@@ -1177,6 +1185,11 @@ try {
     await invoke('save_settings', { settings: { ...current, windowsTheme: true, appearance: 'dark', fileCategoryColor: '' } });
     await waitMain(() => !!document.querySelector('.category-tabs button.active[data-default-color]'));
     await checkDefaultSelection();
+    if (native.acrylic) {
+      const controls = await settings.locator('.settings-sidebar input, select[data-setting="theme"]').evaluateAll(nodes =>
+        nodes.map(node => getComputedStyle(node).backgroundColor));
+      assert.deepEqual(controls, ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'], '深色搜索和主题控件应透出窗口底色');
+    }
     await captureMain('windows-system-dark.png');
     await settings.screenshot({ path: path.join(evidence, 'windows-settings-dark.png') });
     const fallback = await invoke('apply_windows_theme', { enabled: true, dark: true, allowAcrylic: false });
@@ -1221,19 +1234,116 @@ try {
       assert.equal(await tab(neutral).getAttribute('aria-current'), null);
       assert.deepEqual(blueActive.size, blueIdle.size);
       assert.deepEqual(neutralActive.size, neutralIdle.size);
+      const acrylic = await page.evaluate(() => document.documentElement.hasAttribute('data-native-acrylic'));
       for (const [active, idle] of [[blueActive, blueIdle], [neutralActive, neutralIdle]]) {
         assert.equal(idle.inset - active.inset, 3);
         for (const state of [active, idle]) {
-          assert.equal(state.weight, '400');
+          assert.equal(state.weight, acrylic && state === neutralActive ? '600' : '400');
           assert.equal(state.textStroke, '0px');
           assert.equal(state.stroke, '0px');
         }
       }
       assert.equal(blueActive.fill, blueIdle.fill);
       assert.equal(blueActive.ink, blueIdle.ink);
-      assert.notEqual(neutralActive.fill, neutralIdle.fill);
+      if (acrylic) {
+        assert.equal(neutralActive.fill, 'rgba(0, 0, 0, 0)');
+        assert.equal(neutralActive.fill, neutralIdle.fill);
+        assert.notEqual(neutralActive.ink, neutralIdle.ink);
+      } else assert.notEqual(neutralActive.fill, neutralIdle.fill);
       await captureMain('category-selection-' + appearance + '.png');
     }
+    await invoke('save_settings', { settings: previous });
+  });
+  await check('一级分类限一行或两行，左栏跨主题拖宽、窄窗回缩及纵向排序', async () => {
+    const { settings: previous } = await invoke('get_library');
+    for (let i = 1; i <= 15; i++) await category('售后与技术支持' + i);
+    const patch = patch => invoke('patch_settings', { patch });
+    const bar = page.locator('.category-tabs');
+    await page.setViewportSize({ width: 300, height: 400 });
+    await bar.getByTitle('售后与技术支持15', { exact: true }).waitFor();
+    for (const [categoryLayout, limit] of [['oneRow', 31], ['twoRows', 59]]) {
+      await patch({ categoryLayout, categoryHeight: 200, showCommon: true, showSearch: true });
+      await waitMain(() => document.querySelector('.category-tabs').scrollHeight > 200);
+      await page.waitForFunction(h => document.querySelector('.category-tabs').offsetHeight === h, limit);
+      const last = bar.getByTitle('售后与技术支持15', { exact: true });
+      await click(last);
+      await waitMain(() => document.querySelector('.category-tabs .active')?.title === '售后与技术支持15');
+      const selected = await last.boundingBox(), viewport = await bar.boundingBox();
+      assert.ok(selected.y >= viewport.y && selected.y + selected.height <= viewport.y + viewport.height, '选中分类应完整可见');
+      await captureMain('categories-' + categoryLayout + '.png');
+    }
+    await patch({ categoryLayout: 'left', categorySidebarWidth: 150, appearance: 'light', mainBlur: 60 });
+    const separator = page.getByRole('separator', { name: '调整分类栏宽度' });
+    await separator.waitFor();
+    const first = bar.locator('[data-drag-root]').first();
+    await click(first);
+    await waitMain(() => document.querySelector('.category-tabs').scrollTop <= 2);
+    for (const theme of ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange', 'windows']) {
+      await patch({ theme: theme === 'windows' ? 'default' : theme, windowsTheme: theme === 'windows' });
+      await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+      const sizes = await page.evaluate(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const bar = rect('.category-tabs'), list = rect('.content-list'), tools = rect('.main-floating-tools');
+        return { barRight: bar.right, barBottom: bar.bottom, listLeft: list.left, listWidth: list.width,
+          toolsTop: tools.top, toolsWidth: tools.width, width: innerWidth, scrollWidth: document.documentElement.scrollWidth };
+      });
+      assert.ok(sizes.barRight === sizes.listLeft && sizes.listWidth >= 200 && sizes.barBottom <= sizes.toolsTop &&
+        sizes.toolsWidth === sizes.width - 16 && sizes.scrollWidth === sizes.width, theme + ' 窄窗分栏 ' + JSON.stringify(sizes));
+      assert.equal(await first.evaluate(el => getComputedStyle(el).boxShadow), 'none', '选中分类应无描边');
+    }
+    await page.locator('.content-list').focus();
+    // CDP 只截取 WebView 前景。透明背景上的滤镜也会再次合成底色，三项都需检查。
+    if (await page.evaluate(() => document.documentElement.hasAttribute('data-native-acrylic'))) {
+      const surfaces = await page.evaluate(() => {
+        const elements = document.querySelectorAll('.category-tabs, .content-list, .group-heading[data-default-color], .main-floating-tools :is(.common-phrases, .search-bar)');
+        return Array.from(elements, el => {
+          const style = getComputedStyle(el);
+          return [el.className, style.backgroundColor, style.backgroundImage, style.backdropFilter];
+        });
+      });
+      for (const [name, ...layers] of surfaces) assert.deepEqual(layers, ['rgba(0, 0, 0, 0)', 'none', 'none'], name);
+      await captureMain('categories-left-acrylic.png');
+    }
+    await patch({ mainBlur: 0 });
+    await waitMain(() => !document.documentElement.hasAttribute('data-native-acrylic'));
+    assert.equal(await page.locator('.content-list').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)', '列表聚焦时不能铺满灰底');
+    await captureMain('categories-left-narrow.png');
+    await page.setViewportSize({ width: 440, height: 580 });
+    await waitMain(() => document.querySelector('.category-wrap').offsetWidth === 150);
+    const split = await separator.boundingBox();
+    await page.mouse.move(split.x + split.width / 2, split.y + 60);
+    await page.mouse.down();
+    await page.mouse.move(split.x + split.width / 2 - 36, split.y + 60, { steps: 4 });
+    await page.mouse.up();
+    await waitMain(() => document.querySelector('.category-wrap').offsetWidth === 114);
+    await page.waitForFunction(async () => (await window.__TAURI_INTERNALS__.invoke('get_library')).settings.categorySidebarWidth === 114, undefined, { polling: 50 });
+    await page.mouse.move(300, 230);
+    await waitMain(() => {
+      const handle = document.querySelector('.category-splitter');
+      return ['::before', '::after'].every(part => getComputedStyle(handle, part).content === 'none');
+    });
+    await captureMain('categories-left.png');
+    const savedSplit = await separator.boundingBox();
+    await page.mouse.move(savedSplit.x + 4, savedSplit.y + 60);
+    await page.mouse.down();
+    await page.mouse.move(savedSplit.x + 45, savedSplit.y + 60);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await waitMain(() => document.querySelector('.category-wrap').offsetWidth === 114);
+    const second = bar.locator('[data-drag-root]').nth(1);
+    const secondId = await second.getAttribute('data-drag-root');
+    await startDrag(second);
+    const box = await first.boundingBox();
+    await page.mouse.move(box.x + box.width * .75, box.y + box.height * .35, { steps: 4 });
+    // 隐藏 WebView 可暂停绘制拖动指示线。松手时使用实际坐标计算落点，核对最终顺序。
+    await page.mouse.up();
+    await page.waitForFunction(id => document.querySelector('[data-drag-root]').dataset.dragRoot === id, secondId, { polling: 50 });
+    await click(page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true }));
+    await page.locator('.files-tabs').waitFor();
+    assert.equal((await bar.boundingBox()).width, 114);
+    const reset = await separator.boundingBox();
+    await page.mouse.dblclick(reset.x + reset.width / 2, reset.y + 60);
+    await waitMain(() => document.querySelector('.category-wrap').offsetWidth === 92);
     await invoke('save_settings', { settings: previous });
   });
   const commands = await page.evaluate(() => window.__categoryQA.commands);

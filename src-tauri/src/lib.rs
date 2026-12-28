@@ -2190,7 +2190,20 @@ fn change_data_directory(
     app.request_restart();
     Ok(())
 }
-/// 慢启动时只取已生效的外观，避免首帧排在读库锁之后，也不向占位界面传递业务内容。
+#[tauri::command]
+fn preview_window_blur(
+    window: tauri::Window,
+    state: State<AppState>,
+    level: Option<u8>,
+) -> Result<()> {
+    if window.label() != "settings" || level.is_some_and(|value| value > 100) {
+        return Err("请在界面设置中调整全局磨砂，范围为 0 到 100。".into());
+    }
+    state.native.preview_blur(window.app_handle(), level);
+    Ok(())
+}
+
+/// 首帧只取本机外观，避免排在读库锁之后，也不向占位界面传递业务内容。
 #[tauri::command]
 fn get_window_layout(state: State<AppState>) -> serde_json::Value {
     let settings = state.native.settings.read().unwrap();
@@ -2199,8 +2212,14 @@ fn get_window_layout(state: State<AppState>) -> serde_json::Value {
         "windowsTheme": settings.windows_theme,
         "appearance": settings.appearance,
         "mainBlur": settings.main_blur,
+        "glass": state.native.glass(settings.main_blur),
         "fontSize": settings.font_size,
+        "showTitle": settings.show_title,
+        "showPreview": settings.show_preview,
+        "doubleLinePhrases": settings.double_line_phrases,
         "categoryHeight": settings.category_height,
+        "categoryLayout": settings.category_layout,
+        "categorySidebarWidth": settings.category_sidebar_width,
         "showSearch": settings.show_search,
         "showCommon": settings.show_common,
         "mainTabOrder": settings.main_tab_order,
@@ -2352,7 +2371,8 @@ pub fn run() {
                         _webview.try_state::<AppState>(),
                         _webview.get_webview_window(_webview.label()),
                     ) {
-                        let settings = state.native.settings.read().unwrap().clone();
+                        let mut settings = state.native.settings.read().unwrap().clone();
+                        settings.main_blur = state.native.glass(settings.main_blur).level;
                         windows_theme::prepare(&window, &settings);
                     }
                 }
@@ -2571,6 +2591,9 @@ pub fn run() {
                 sessions.destroyed(window.label());
             }
             if let Some(state) = window.try_state::<AppState>() {
+                if window.label() == "settings" && matches!(event, tauri::WindowEvent::Destroyed) {
+                    state.native.preview_blur(window.app_handle(), None);
+                }
                 if matches!(event, tauri::WindowEvent::Focused(false)) {
                     if let Ok(handle) = window.hwnd() {
                         // 原生失焦立即释放本窗口的输入标记，不清除另一窗口刚取得的输入锁。
@@ -2753,6 +2776,7 @@ pub fn run() {
                 set_shortcut_input,
                 sync_sequence_map,
                 get_window_layout,
+                preview_window_blur,
                 hide_minimized_float,
                 get_shortcut_candidates,
                 select_shortcut_candidate,

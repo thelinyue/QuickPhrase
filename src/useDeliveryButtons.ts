@@ -51,7 +51,7 @@ export function useDeliveryButtons(scope: string) {
     const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
     const resize = new ResizeObserver(schedule), changes = new MutationObserver(schedule);
     resize.observe(document.body);
-    changes.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'open', 'data-delivery-key', 'data-can-reorder', 'data-material'] });
+    changes.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'open', 'data-category-layout', 'data-double-line', 'data-delivery-key', 'data-can-reorder', 'data-material'] });
     document.addEventListener('scroll', schedule, true);
     window.addEventListener('resize', schedule);
     const off = listen<NativeClick>('delivery-click', ({payload}) => {

@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
 
 use super::{platform::hwnd, NativeState};
+use crate::window_size::DockPlacement;
 
 #[derive(Clone, Copy)]
 pub(super) struct FollowPosition {
@@ -230,7 +231,7 @@ pub fn window_bounds_for_frame(
     }
 }
 
-/// 侧栏始终贴在目标的指定外侧，上下对齐且保留用户宽度。
+/// 默认侧栏贴在目标的指定外侧，上下对齐且保留用户宽度。
 /// 不按工作区回挪或隐藏；超出屏幕或被任务栏遮挡时仍保持几何，避免覆盖目标内容。
 pub fn sidebar_bounds(
     target: &windows::Win32::Foundation::RECT,
@@ -248,6 +249,26 @@ pub fn sidebar_bounds(
         top: target.top,
         right: x + width,
         bottom: target.bottom,
+    }
+}
+
+impl DockPlacement {
+    pub fn from_frame(frame: RECT, work: RECT, dpi: u32) -> Self {
+        let scale = 96.0 / f64::from(dpi.max(96));
+        Self {
+            top: f64::from((frame.top - work.top).max(0)) * scale,
+            height: f64::from(frame.bottom - frame.top) * scale,
+        }
+    }
+
+    /// 横坐标由聊天窗口决定；纵坐标以侧栏显示器为基准，屏幕变小时只临时收进工作区。
+    pub fn apply(self, frame: &mut RECT, work: RECT, dpi: u32) {
+        let scale = f64::from(dpi.max(96)) / 96.0;
+        let available = (work.bottom - work.top).max(1);
+        let height = ((self.height.max(400.0) * scale).round() as i32).min(available);
+        let offset = ((self.top * scale).round() as i32).clamp(0, available - height);
+        frame.top = work.top + offset;
+        frame.bottom = frame.top + height;
     }
 }
 
@@ -647,6 +668,62 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn custom_height_uses_sidebar_work_area_and_survives_dpi_and_clipping() {
+        let work = RECT {
+            left: -1280,
+            top: -160,
+            right: 0,
+            bottom: 800,
+        };
+        let frame = RECT {
+            left: -330,
+            top: -100,
+            right: 0,
+            bottom: 540,
+        };
+        let placement = DockPlacement::from_frame(frame, work, 96);
+        let mut bounds = sidebar_bounds(
+            &RECT {
+                left: 0,
+                top: 80,
+                right: 1920,
+                bottom: 1160,
+            },
+            330,
+            true,
+        );
+        placement.apply(&mut bounds, work, 96);
+        assert_eq!(bounds, frame);
+        let mut right = sidebar_bounds(&frame, 495, false);
+        let tall = RECT {
+            top: 20,
+            bottom: 1300,
+            ..work
+        };
+        placement.apply(&mut right, tall, 144);
+        assert_eq!(
+            (right.left, right.right, right.top, right.bottom),
+            (0, 495, 110, 1070)
+        );
+        placement.apply(
+            &mut right,
+            RECT {
+                bottom: 600,
+                ..work
+            },
+            144,
+        );
+        assert_eq!((right.top, right.bottom), (-160, 600));
+        placement.apply(&mut right, tall, 144);
+        assert_eq!((right.top, right.bottom), (110, 1070));
+        let short = DockPlacement {
+            top: 950.0,
+            height: 120.0,
+        };
+        short.apply(&mut bounds, work, 96);
+        assert_eq!((bounds.top, bounds.bottom), (400, 800));
     }
     #[test]
     fn vertical_drag_and_resize_keep_sidebar_top_and_bottom_aligned() {
