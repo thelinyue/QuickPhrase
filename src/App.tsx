@@ -185,7 +185,6 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     return () => { disposed = true; void off.then(stop => stop()); };
   }, [noticeScope]);
   const [leftSide, setLeftSide] = useState(false);
-  const [strip, setStrip] = useState<[boolean, boolean] | null>(null);
   const [targetStatus, setTargetStatus] = useState('');
   const followEnabled = hasDockTarget && settings.dock;
   const panelSide = followEnabled ? settings.dockSide : leftSide ? 'left' : 'right';
@@ -426,7 +425,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     void listen<string>('search-history-focus', e => { if (e.payload === libraryRef.current.libraryId) { setQuery(''); setFocusSearch(true); } }).then(un => disposed ? un() : unlisteners.push(un));
     // Windows 切换前台窗口时 WebView 可能仍报告 DOM 有焦点，以原生窗口失焦补齐收起并清除话术选中态。
     void listen('tauri://blur', () => { setHistoryActive(false); setSelected(''); phraseClicks.blur(); }, { target: { kind: 'Window', label: 'main' } }).then(un => disposed ? un() : unlisteners.push(un));
-    on<[boolean, [boolean, boolean] | null]>('standalone-layout', ([left, edge]) => { setLeftSide(left); setStrip(edge); });
+    on<boolean>('standalone-layout', setLeftSide);
     const clearRow = () => {
       setOperationRow(row => row?.state === 'working' ? row : undefined);
       setIssue(previous => previous?.status === 'failed' && !previous.id ? undefined : previous);
@@ -910,7 +909,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     }
     if (event.key === 'Enter' && enterSubmit()) { event.preventDefault(); const item = visible.find(item => item.id === selected) || visible[0]; if (item) { phraseClicks.cancel(); void deliver(item.id, item.kind, 'insert', 13); } }
   }
-  return <section ref={mainRef} className={`client-window main-window${drag.dragging ? ' dragging-order' : ''}`} data-dock-side={panelSide} data-strip={strip ? (strip[0] ? 'left' : 'right') : undefined} data-strip-hover={strip?.[1]} onFocusCapture={e => {
+  return <section ref={mainRef} className={`client-window main-window${drag.dragging ? ' dragging-order' : ''}`} data-dock-side={panelSide} onFocusCapture={e => {
     setHistoryActive(!!e.target.closest(searchInteractionSelector));
     setSearchSendFocused(e.target.matches('#search-results .row-send'));
   }} onBlurCapture={e => {

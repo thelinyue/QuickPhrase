@@ -17,7 +17,7 @@ let app, host, browser, page, handles = {}, nonce = 0, crossMonitorVerified = fa
 const read = async () => { try { return JSON.parse(await fs.readFile(output, 'utf8')); } catch { return null; } };
 const poll = async (fn, label) => { for (let i = 0; i < 160; i++) { const value = await fn(); if (value) return value; await delay(35); } throw new Error('等待超时：' + label); };
 const control = async (command, args = {}) => {
-  const request = { command, nonce: ++nonce, handles: Object.values(handles), ...args };
+  const request = { command, nonce: ++nonce, stripPid: app?.pid, handles: Object.values(handles), ...args };
   const temporary = controls + '.tmp'; await fs.writeFile(temporary, JSON.stringify(request));
   for (let i = 0; ; i++) { try { await fs.rename(temporary, controls); break; } catch (e) { if (i > 20 || !['EACCES', 'EPERM', 'EBUSY'].includes(e.code)) throw e; await delay(20); } }
   return poll(async () => { const s = await read(); if (s?.nonce === request.nonce && ['pointer', 'drag'].includes(command)) assert.equal(s.pointerError, 0, '系统鼠标操作失败'); return s?.nonce === request.nonce && s; }, command);
@@ -34,9 +34,12 @@ const atEdge = async side => {
   const m = main(await inspect());
   await control('pointer', { x: side === 'right' ? m.work.right - 1 : m.work.left + 1, y: m.rect.top + 10 });
 };
+const edgeStrip = state => state.windows.find(w => w.className === 'QuickPhraseEdgeStrip');
 const hidden = async side => poll(async () => {
-  const m = main(await inspect()); const strip = Math.round(2 * m.dpi / 96);
-  return Math.abs((side === 'right' ? m.work.right - m.clip.left : m.clip.right - m.work.left) - strip) <= 1 && m;
+  const state = await inspect(), m = main(state), bar = edgeStrip(state);
+  if (m.visible || !bar?.visible || !bar.topmost || !bar.noActivate || !bar.toolWindow) return false;
+  const aligned = side === 'right' ? bar.rect.right === m.work.right : bar.rect.left === m.work.left;
+  return aligned && bar.rect.right - bar.rect.left === Math.round(2 * m.dpi / 96) && { ...m, bar };
 }, side + '收起');
 const expanded = async side => poll(async () => {
   const m = main(await inspect()); return m.visible && !m.iconic && !m.clipped && Math.abs(side === 'right' ? m.frame.right - m.work.right : m.frame.left - m.work.left) <= 1 && m;
@@ -294,7 +297,7 @@ try {
         assert.equal(returned.pointerError, 0, '必须在开始收起后成功移回');
         const first = returned.trace[0].clip;
         assert.ok(first.right - first.left < e.rect.right - e.rect.left, '必须已开始收起');
-        assert.ok(first.right - first.left > h.clip.right - h.clip.left, '必须尚未完全收起');
+        assert.ok(first.right - first.left > h.bar.rect.right - h.bar.rect.left, '必须尚未完全收起');
         await delay(400);
         const s = await control('trace-stop');
         snapshots.push({ name: 'reenter-' + side, wait, expanded: e, trace: s.trace });
@@ -356,7 +359,7 @@ try {
       await drag(side); const h = await hidden(side);
       await atEdge(side);
       const visibleWidth = m => m.clip.right - m.clip.left;
-      const opening = await poll(async () => { const m = main(await inspect()); return visibleWidth(m) > visibleWidth(h) && m; }, '开始展开');
+      const opening = await poll(async () => { const m = main(await inspect()); return m.visible && visibleWidth(m) > h.bar.rect.right - h.bar.rect.left && m; }, '开始展开');
       const x = side === 'right' ? h.work.right - (h.clientRect.right - h.clientRect.left) + 24 : h.work.left + (h.clientRect.right - h.clientRect.left) - 24;
       const y = h.rect.top + 130;
       assert.ok(x < opening.clip.left || x >= opening.clip.right, '移入点应领先于当前展开动画');
@@ -398,7 +401,7 @@ try {
           assert.ok(frames.length >= 6, '必须连续采样按下和松开过程');
           for (const frame of frames) {
             assert.deepEqual(main(frame).rect, h.rect, '外部点击期间主窗口不得移动');
-            assert.deepEqual(main(frame).clip, h.clip, '外部点击期间边条不得展开');
+            assert.equal(main(frame).visible, false, '外部点击期间边条不得展开');
             // Windows 菜单切换时前台句柄可能短暂为空，但不能激活闪语或其他窗口。
             assert.ok(frame.foreground === 0 || frame.foreground === target.handle, '闪语不得抢走输入焦点');
           }
@@ -607,25 +610,76 @@ try {
     await control('move', { handle: handles.main, x: m.work.left + 100, y: m.work.top, width: 500, height: m.work.bottom - m.work.top + 120 });
     const oversized = await clientSize(); await restart(oversized);
   });
+  await check('系统磨砂贴边后桌面恢复，点击独立边条立即展开', async () => {
+    await save({ dock: false, windowsTheme: true, mainBlur: 70, edgeAutoHide: true, edgeRevealDelay: 1000 });
+    await poll(() => page.evaluate(() => document.documentElement.hasAttribute('data-native-acrylic')), '系统磨砂启用');
+    for (const side of ['right', 'left']) {
+      await control('restore'); await drag(side); await hidden(side);
+      await control('maximize'); await away(); await delay(500);
+      const h = await hidden(side);
+      const x = side === 'right' ? h.work.right - 300 : h.work.left;
+      const capture = name => control('capture', { x, y: h.rect.top + 150, path: path.join(evidence, side + name + '.png') });
+      await control('hide-strip', { handle: h.bar.handle });
+      await hidden(side); await delay(150);
+      await capture('hidden');
+      const probe = await control('inspect', { pointX: x + 100, pointY: h.rect.top + 150 });
+      assert.equal(probe.probedWindow, probe.hwnd, '原窗口范围应命中下层宿主');
+      assert.equal(h.visible, false, '磨砂主窗口必须完全隐藏');
+      await control('click', { x: side === 'right' ? h.work.right - 1 : h.work.left, y: h.rect.top + 150 });
+      const start = Date.now(); await expanded(side); assert.ok(Date.now() - start < 800);
+      await poll(() => page.evaluate(() => document.documentElement.hasAttribute('data-native-acrylic')), '恢复磨砂');
+      await invoke('window_action', { action: 'hide' }); await delay(500); await capture('background');
+      const images = await Promise.all(['hidden', 'background'].map(async name =>
+        (await fs.readFile(path.join(evidence, side + name + '.png'))).toString('base64')));
+      const stripWidth = h.bar.rect.right - h.bar.rect.left;
+      const changed = await page.evaluate(async ({ images, stripWidth, side }) => {
+        const [hidden, background] = await Promise.all(images.map(async data => {
+          const image = new Image(); image.src = 'data:image/png;base64,' + data; await image.decode();
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d'); ctx.drawImage(image, 0, 0);
+          return ctx.getImageData(side === 'left' ? stripWidth : 0, 0, 300 - stripWidth, 100).data;
+        }));
+        return hidden.some((value, i) => value !== background[i]);
+      }, { images, stripWidth, side });
+      assert.equal(changed, false, '独立边条之外的桌面像素应与手动隐藏一致');
+    }
+  });
+  await check('左右各连续30次悬停呼出，扩展热区允许点击穿透', async () => {
+    await save({ dock: false, edgeAutoHide: true, edgeRevealDelay: 0 });
+    for (const side of ['right', 'left']) {
+      await control('restore'); await drag(side);
+      const h = await hidden(side);
+      const x = side === 'right' ? h.bar.rect.left - 1 : h.bar.rect.right;
+      for (let n = 0; n < 30; n++) {
+        const probe = await control('inspect', { pointX: x, pointY: h.bar.rect.top + 100 });
+        assert.notEqual(probe.probedWindow, edgeStrip(probe).handle);
+        await control('pointer', { x, y: h.bar.rect.top + 100 });
+        assert.deepEqual((await expanded(side)).rect, h.rect);
+        await away(); await hidden(side);
+      }
+    }
+  });
   await check('七套主题与用户色下最小独立窗口的边条和标题栏', async () => {
-    await save({ dock: false, edgeAutoHide: true, edgeRevealDelay: 1000, windowsTheme: false, titleColor: '#652f7b' });
+    await save({ dock: false, edgeAutoHide: true, edgeRevealDelay: 1000, windowsTheme: false, appearance: 'light', titleColor: '#652f7b' });
+    await invoke('window_action', { action: 'show' }); await delay(300);
     const m = main(await inspect());
     await control('move', { handle: handles.main, x: m.work.left + 80, y: m.work.top + 80, width: 300, height: 400 });
     await drag('right'); await hidden('right');
     for (const theme of ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange']) {
       await save({ theme });
       await poll(() => page.evaluate(value => document.documentElement.dataset.theme === value, theme), theme);
-      const panel = page.locator('.main-window[data-strip="right"]');
-      await panel.waitFor();
+      const panel = page.locator('.main-window');
       const style = await panel.evaluate(el => {
         const bar = el.querySelector('.main-titlebar');
-        return { color: getComputedStyle(el, '::after').backgroundColor, fits: bar.scrollWidth <= bar.clientWidth && el.scrollWidth <= el.clientWidth };
+        return { color: getComputedStyle(el).getPropertyValue('--theme-accent').trim(), fits: bar.scrollWidth <= bar.clientWidth && el.scrollWidth <= el.clientWidth };
       });
-      assert.notEqual(style.color, 'rgba(0, 0, 0, 0)', theme);
+      const [, r, g, b] = /^#(..)(..)(..)$/.exec(style.color);
+      await poll(async () => edgeStrip(await inspect())?.color === parseInt(b + g + r, 16), theme);
       assert.equal(style.fits, true, theme);
     }
+    assert.equal((await hidden('right')).bar.alpha, 166);
     await atEdge('right');
-    await poll(() => page.locator('.main-window[data-strip-hover="true"]').count(), '悬停高亮');
+    await poll(async () => edgeStrip(await inspect())?.alpha === 255, '悬停高亮');
     await expanded('right');
   });
 

@@ -125,6 +125,27 @@ export async function prepareFirstFrame() {
 export function startWindowsTheme() {
   void preloadAppearance().catch(() => {});
   const root = document.documentElement;
+  // 由 WebView 解析主题色和深色模式的 color-mix，原生边条直接使用同一份 sRGB。
+  if (!location.hash) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    let lastColor = '';
+    const updateColor = () => {
+      if (!context) return;
+      const color = getComputedStyle(root).getPropertyValue('--theme-accent').trim();
+      if (!color || color === lastColor) return;
+      lastColor = color;
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      const rgb = Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3));
+      void invoke('set_edge_color', { rgb }).catch(() => {});
+    };
+    new MutationObserver(updateColor).observe(root, {
+      attributes: true, attributeFilter: ['data-theme', 'data-appearance', 'data-system-dark', 'style'],
+    });
+    updateColor();
+  }
   const forcedColors = matchMedia('(forced-colors: active)');
   let key = '';
   let revision = 0;

@@ -494,11 +494,6 @@ button[role="option"]:focus-visible:not([aria-selected="true"]) { background: va
 .search-group-title { position: sticky; top: 0; z-index: 1; background: var(--theme-surface); }
 #search-results, .quick-search-results { scroll-padding-top: 30px; }
 
-/* 贴边收起后屏幕上留下的是窗口的另一侧。只染色可见边缘，命中范围由原生裁剪决定。 */
-.main-window[data-strip]::after { content: ''; position: absolute; inset-block: 0; width: 3px; z-index: 10; background: var(--theme-accent); opacity: .65; pointer-events: none; }
-.main-window[data-strip="left"]::after { left: 0; }
-.main-window[data-strip="right"]::after { right: 0; }
-.main-window[data-strip-hover="true"]::after { opacity: 1; }
 .content-row .row-copy-button { flex: 0 0 24px; width: 24px; height: 24px; visibility: hidden; }
 .content-row:is(:hover,:focus-within,.selected) .row-copy-button { visibility: visible; }
 .main-footer .footer-spacer { text-overflow: ellipsis; }

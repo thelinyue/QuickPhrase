@@ -1,6 +1,6 @@
 //! 独立窗口左右贴边隐藏。几何和计时独立于企业微信吸附，不改变窗口尺寸或发送目标。
 //! 后台仅计算下一帧；裁剪与移动排到界面线程，避免设置保存与原生窗口消息互相等待。
-use super::{platform::hwnd, NativeState};
+use super::{edge_strip, platform::hwnd, NativeState, EDGE_COLOR};
 use std::{
     mem::size_of,
     sync::{
@@ -9,6 +9,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use tauri::Emitter;
 use windows::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::{
@@ -86,12 +87,21 @@ impl Anchor {
             bottom: self.work.bottom.min(rect.bottom - self.insets.bottom),
         }
     }
-    /// 收起时只允许边条触发；一旦开始展开，整块目标面板都是鼠标进入通道。
+    /// 完全收起后检测边条附近 4 DIP；一旦开始展开，整块目标面板都是鼠标进入通道。
     /// 鼠标通常比150毫秒动画更快，不能因它领先于当前可见区域而立即反向收起。
     /// 展开后的原生缩放边框也属于窗口；DWM 可见边框之外的这圈区域不能被误判为离开。
     fn hover_region(self, rect: RECT, hidden: bool) -> RECT {
         if hidden {
-            self.clip(rect)
+            let mut area = self.clip(rect);
+            if rect.left == self.hidden_x {
+                let width = (4.0 * f64::from(self.dpi) / 96.0).round() as i32;
+                if self.hidden_x < self.expanded.left {
+                    area.right = area.left + width;
+                } else {
+                    area.left = area.right - width;
+                }
+            }
+            area
         } else {
             RECT {
                 left: self.work.left.max(self.expanded.left),
@@ -145,7 +155,8 @@ impl Motion {
     fn progress(&self, now: Instant) -> f64 {
         let to = if self.hidden { 1.0 } else { 0.0 };
         let Some(start) = self.start else { return to };
-        let t = (now.duration_since(start).as_secs_f64() / 0.15).min(1.0);
+        let duration = if self.hidden { 0.12 } else { 0.15 };
+        let t = (now.duration_since(start).as_secs_f64() / duration).min(1.0);
         self.from + (to - self.from) * (1.0 - (1.0 - t).powi(2))
     }
     fn step(
@@ -193,6 +204,7 @@ pub(super) struct EdgeHide {
     reveal: bool,
     left_at: Option<Instant>,
     hovering: bool,
+    color: u32,
     shared_edge: bool,
     restore_edge: bool,
 }
@@ -221,10 +233,9 @@ impl EdgeHide {
     pub fn collapsed(&self) -> bool {
         self.anchor.is_some() && self.motion.hidden
     }
-    pub fn strip(&self) -> Option<(bool, bool)> {
+    pub fn parked(&self) -> bool {
         self.anchor
-            .filter(|a| self.motion.hidden && self.last_frame.is_some_and(|r| r.left == a.hidden_x))
-            .map(|a| (a.hidden_x < a.expanded.left, self.hovering))
+            .is_some_and(|a| self.last_frame.is_some_and(|r| r.left == a.hidden_x))
     }
     pub fn edge_side(&self) -> Option<bool> {
         self.anchor.map(|a| a.hidden_x < a.expanded.left)
@@ -257,8 +268,15 @@ impl EdgeHide {
         let Some(app) = state.app.get() else {
             return;
         };
-        let only_clip = self.last_frame.is_some() && self.anchor.is_some() && !raise;
+        let was_parked = self.parked();
+        let only_clip = self.last_frame.is_some() && self.anchor.is_some() && !raise && !was_parked;
         self.last_frame = Some(rect);
+        let parked = self.parked() && self.motion.hidden;
+        let hover = self.hovering;
+        self.color = EDGE_COLOR.load(Ordering::Acquire);
+        let color = self.color;
+        let show = was_parked && self.anchor.is_some() && !parked;
+        let events = app.clone();
         let rect = self.anchor.map_or(rect, |anchor| anchor.expanded);
         // 贴边期间边条和展开面板临时置顶，避免被正在使用的软件挡住。
         // 清除贴边锚点后恢复用户的置顶选择，不改写设置或抢走输入焦点。
@@ -270,7 +288,16 @@ impl EdgeHide {
         pending.store(true, Ordering::Release);
         let result = app.run_on_main_thread(move || unsafe {
             let main = hwnd(handle);
-            let region = clip.map(|work| {
+            if clip.is_some() {
+                let _ = crate::windows_theme::edge_animation(main, true);
+            }
+            // 先确认独立边条可见，再隐藏主窗口。仅裁剪 WebView 无法消除 DWM 的整窗磨砂。
+            let strip_ready =
+                !parked || clip.is_some_and(|area| edge_strip::show(area, color, hover).is_ok());
+            if parked && strip_ready {
+                let _ = ShowWindow(main, SW_HIDE);
+            }
+            let region = clip.filter(|_| !parked).map(|work| {
                 CreateRectRgn(
                     (work.left - rect.left).max(0),
                     (work.top - rect.top).max(0),
@@ -287,13 +314,17 @@ impl EdgeHide {
             }
             // 只在进入／退出贴边和开始展开时调整层级，后续动画保持原顺序。
             let mut flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            if show {
+                flags |= SWP_SHOWWINDOW;
+            }
             if !raise
                 && (GetWindowLongPtrW(main, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0) == topmost
             {
                 flags |= SWP_NOZORDER;
             }
             // 区域成功后由 Windows 持有；失败时恢复完整窗口，不让用户困在不可见边条里。
-            let moved = clipped
+            let moved = strip_ready
+                && clipped
                 && (only_clip
                     || SetWindowPos(
                         main,
@@ -309,6 +340,12 @@ impl EdgeHide {
                         flags,
                     )
                     .is_ok());
+            let moved = moved
+                && (!show || IsWindowVisible(main).as_bool())
+                && (!parked || !IsWindowVisible(main).as_bool());
+            if !parked || !moved {
+                edge_strip::remove();
+            }
             if !moved {
                 log::error!("贴边窗口显示失败，已尝试恢复完整窗口。");
                 let _ = SetWindowRgn(main, None, true);
@@ -319,9 +356,13 @@ impl EdgeHide {
                     fallback.top,
                     0,
                     0,
-                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
                 );
                 failed.store(true, Ordering::Release);
+            }
+            if (clip.is_none() || !moved) && !crate::windows_theme::edge_animation(main, false) {
+                // 交给主题入口重新检测系统透明效果，失败时 WebView 会切回实色。
+                let _ = events.emit_to("main", "windows-theme-changed", ());
             }
             pending.store(false, Ordering::Release);
         });
@@ -360,7 +401,9 @@ impl EdgeHide {
             state.notify_error("贴边隐藏暂未生效，主窗口已恢复；可重新拖到边缘再试。".into());
         }
         let settings = state.settings.read().unwrap().clone();
-        if !settings.edge_auto_hide || !IsWindowVisible(main).as_bool() || IsIconic(main).as_bool()
+        if !settings.edge_auto_hide
+            || (!self.parked() && !IsWindowVisible(main).as_bool())
+            || IsIconic(main).as_bool()
         {
             self.clear(state, main);
             return;
@@ -391,7 +434,7 @@ impl EdgeHide {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        // 收起后的大部分外框在屏幕外，必须使用展开位置确定所属显示器。
+        // 动画和隐藏期间始终以展开位置确定所属显示器。
         let reference = self.anchor.map_or(rect, |a| a.expanded);
         if !GetMonitorInfoW(
             MonitorFromRect(&reference, MONITOR_DEFAULTTONEAREST),
@@ -477,16 +520,21 @@ impl EdgeHide {
         ) || state.busy.load(Ordering::Acquire)
             || state.management_windows.blocks_edge_hide()
             || preview_open;
-        if self.reveal {
+        if self.reveal || (self.parked() && edge_strip::clicked()) {
             self.reveal = false;
             self.motion = Motion {
                 hold: true,
                 ..Default::default()
             };
-            self.place(state, main, anchor.expanded, None, anchor.expanded, false);
+            self.place(state, main, anchor.expanded, None, anchor.expanded, true);
             return;
         }
         let now = Instant::now();
+        let refresh_strip = self.parked()
+            && (inside != self.hovering
+                || self.color != EDGE_COLOR.load(Ordering::Acquire)
+                || !edge_strip::visible()
+                || IsWindowVisible(main).as_bool());
         self.hovering = inside;
         // 离开后稍等一会再开始动画；重新进入或正在交互时取消离开计时。
         let grace = if inside || blocked || self.motion.hidden {
@@ -513,12 +561,12 @@ impl EdgeHide {
             || GetWindowLongPtrW(main, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize == 0;
         let next = anchor.rect(progress);
         // 展开首帧的位置可能尚未变化，层级更新仍必须排入同一界面队列。
-        if self.last_frame != Some(next) || raise {
+        if self.last_frame != Some(next) || raise || refresh_strip {
             self.place(
                 state,
                 main,
                 next,
-                (progress > 0.0).then_some(anchor.clip(next)),
+                (next != anchor.expanded).then_some(anchor.clip(next)),
                 anchor.expanded,
                 raise,
             );
@@ -580,6 +628,9 @@ mod tests {
                     );
                     let hidden = anchor.clip(anchor.rect(1.0));
                     assert_eq!(hidden.right - hidden.left, strip);
+                    let hit = anchor.hover_region(anchor.rect(1.0), true);
+                    assert_eq!(hit.right - hit.left, (4 * dpi / 96) as i32);
+                    assert_eq!((hit.top, hit.bottom), (hidden.top, hidden.bottom));
                     assert_eq!(anchor.rect(1.0).right - anchor.rect(1.0).left, 346);
                 }
             }

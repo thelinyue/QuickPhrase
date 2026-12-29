@@ -31,6 +31,9 @@ mod draft;
 #[path = "native/edge_hide.rs"]
 mod edge_hide;
 #[cfg(windows)]
+#[path = "native/edge_strip.rs"]
+mod edge_strip;
+#[cfg(windows)]
 #[path = "native/minimized_float.rs"]
 mod minimized_float;
 #[path = "native/popups.rs"]
@@ -44,6 +47,15 @@ mod standalone;
 #[path = "native/wecom.rs"]
 mod wecom;
 pub use preview::{PreviewAnchor, PreviewPayload};
+
+static EDGE_COLOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x7d6549);
+
+#[tauri::command]
+pub(crate) fn set_edge_color(rgb: [u8; 3]) {
+    let [r, g, b] = rgb;
+    EDGE_COLOR.store(u32::from_le_bytes([r, g, b, 0]), Ordering::Release);
+}
+
 pub(crate) fn prepare_common_menu(handle: i64) -> Result<()> {
     unsafe { platform::background_window(platform::hwnd(handle)) }
 }
@@ -2182,7 +2194,7 @@ mod platform {
         move_side: Option<bool>,
         left_side: bool,
         refresh_side: bool,
-        last_layout: Option<(bool, Option<(bool, bool)>)>,
+        last_layout: Option<bool>,
         search_id: u64,
         search_return: Option<SearchReturn>,
         restore_edge: bool,
@@ -2200,18 +2212,18 @@ mod platform {
                 Some(SearchReturn::Minimized(
                     state.float_dismissed.load(Ordering::Acquire),
                 ))
+            } else if self.edge.collapsed() {
+                Some(SearchReturn::Edge)
             } else if !IsWindowVisible(main).as_bool()
                 || *state.display_mode.lock().unwrap() == DisplayMode::Hidden
             {
                 Some(SearchReturn::Hidden)
-            } else if self.edge.collapsed() {
-                Some(SearchReturn::Edge)
             } else {
                 None
             }
         }
         fn notify_layout(&mut self, state: &NativeState) {
-            let layout = (self.left_side, self.edge.strip());
+            let layout = self.left_side;
             if self.last_layout != Some(layout) {
                 self.last_layout = Some(layout);
                 if let Some(app) = state.app.get() {
@@ -2897,7 +2909,7 @@ mod platform {
                         return;
                     }
                 }
-                if show && !visible {
+                if show && !visible && !self.edge.parked() {
                     let _ = ShowWindow(main, SW_SHOWNOACTIVATE);
                 } else if !show && visible {
                     let _ = ShowWindow(main, SW_HIDE);

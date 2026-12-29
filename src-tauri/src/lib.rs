@@ -2946,6 +2946,7 @@ pub fn run() {
                 mcp::reset_mcp_token,
                 mcp::get_mcp_connection,
                 window_action,
+                native::set_edge_color,
                 windows_theme::apply_windows_theme,
                 windows_theme::finish_window_frame,
                 windows_theme::open_transparency_settings,

@@ -393,7 +393,7 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
       <Row label="开机启动">{checkbox('startup', '开机启动')}</Row>
       <Row label="最小化到托盘">{checkbox('tray', '最小化到托盘')}</Row>
       <Row label="最小化显示悬浮窗">{checkbox('showFloatingOnMinimize', '最小化显示悬浮窗')}</Row>
-      <Row label={<>贴边隐藏<HelpPopover name="贴边隐藏说明"><p>独立主窗口贴屏幕左右边缘时隐藏，鼠标停留后展开。</p></HelpPopover></>}>{checkbox('edgeAutoHide', '悬浮时贴边自动隐藏')}</Row>
+      <Row label={<>贴边隐藏<HelpPopover name="贴边隐藏说明"><p>独立窗口贴近屏幕左右边缘后自动收起。悬停或单击边条可展开。</p></HelpPopover></>}>{checkbox('edgeAutoHide', '悬浮时贴边自动隐藏')}</Row>
       {settings.edgeAutoHide && <Row label="停留展开">{radio('edgeRevealDelay', 0, '不等待')}{radio('edgeRevealDelay', 500, '等0.5秒')}{radio('edgeRevealDelay', 1000, '等1秒')}</Row>}
     </section>
   </div>;

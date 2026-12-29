@@ -108,7 +108,7 @@ pub(crate) async fn apply_windows_theme(
 }
 
 #[cfg(windows)]
-pub(crate) use native::{high_contrast, observe, set_acrylic, system_accent};
+pub(crate) use native::{edge_animation, high_contrast, observe, set_acrylic, system_accent};
 
 /// 预加载窗口可能从未被激活，在显示之前就准备桌面材质。
 #[cfg(windows)]
@@ -294,6 +294,21 @@ mod native {
         Some([color.R, color.G, color.B])
     }
 
+    // 主窗动画只暂停 DWM 材质。设置页在收起期间切换主题时，以最新请求为准。
+    thread_local! {
+        static MAIN_GLASS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        static ANIMATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    pub(crate) unsafe fn edge_animation(hwnd: HWND, active: bool) -> bool {
+        if ANIMATING.replace(active) == active {
+            return true;
+        }
+        let Some(dark) = MAIN_GLASS.get() else {
+            return true;
+        };
+        set_acrylic(hwnd, !active, dark).is_ok()
+    }
+
     pub(super) fn apply(
         window: &tauri::WebviewWindow,
         enabled: bool,
@@ -334,6 +349,12 @@ mod native {
         match unsafe { set_acrylic(hwnd, transparent, dark) } {
             Ok(active) => result.acrylic = active,
             Err(issue) => result.issue = Some(issue),
+        }
+        if window.label() == "main" {
+            MAIN_GLASS.set(result.acrylic.then_some(dark));
+            if result.acrylic && ANIMATING.get() {
+                let _ = unsafe { set_acrylic(hwnd, false, dark) };
+            }
         }
         if matches!(window.is_visible(), Ok(false)) {
             unsafe { suppress_transition(hwnd, result.acrylic) };

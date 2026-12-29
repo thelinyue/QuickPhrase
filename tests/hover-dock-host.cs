@@ -89,6 +89,8 @@ public static class ShanyuHoverDockHost {
         }
         finally { DeleteObject(region); }
     }
+    [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr window, out uint key, out byte alpha, out uint flags);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, string title);
     static Dictionary<string, object> Inspect(IntPtr h) {
         Rect rect, frame; GetWindowRect(h, out rect); if (DwmGetWindowAttribute(h, 9, out frame, 16) != 0) frame = rect;
         var region = Clip(h, rect); var clip = region ?? frame; bool clipped = region.HasValue;
@@ -128,6 +130,14 @@ public static class ShanyuHoverDockHost {
                 nonce = Number(command, "nonce", 0); var action = (string)command["command"]; var handle = new IntPtr(Number(command, "handle", form.Handle.ToInt64()));
                 if (action == "move") SetWindowPos(handle, IntPtr.Zero, (int)Number(command, "x", 0), (int)Number(command, "y", 0), (int)Number(command, "width", 330), (int)Number(command, "height", 550), 0x0014);
                 if (action == "focus") SetForegroundWindow(handle);
+                if (action == "capture") {
+                    using (var image = new Bitmap(300, 100)) {
+                        using (var graphics = Graphics.FromImage(image)) {
+                            graphics.CopyFromScreen((int)Number(command, "x", 0), (int)Number(command, "y", 0), 0, 0, image.Size);
+                        }
+                        image.Save((string)command["path"], System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                }
                 if (action == "trace-start") { lock (traceLock) { trace.Clear(); traceHandle = handle; } }
                 if (action == "trace-stop") { lock (traceLock) { traceHandle = IntPtr.Zero; } }
                 // 在首个收起位移后立即移回，避免文件轮询延迟让150毫秒动画提前结束。
@@ -144,6 +154,7 @@ public static class ShanyuHoverDockHost {
                 // 模拟用户从前台启动程序时由 Shell 授予的激活权限，仅指定隔离客户端进程。
                 if (action == "allow-foreground") AllowSetForegroundWindow((uint)Number(command, "processId", 0));
                 if (action == "focus-list") { form.ActiveControl = null; SetFocus(form.Handle); }
+                if (action == "hide-strip") ShowWindow(handle, 0);
                 if (action == "minimize") ShowWindow(handle, 6);
                 if (action == "maximize") ShowWindow(handle, 3);
                 // 自动鼠标抬键可能早于 WebView 异步 start_dragging；仅清理指定隔离窗口的原生拖动状态。
@@ -218,6 +229,19 @@ public static class ShanyuHoverDockHost {
             if (viewer != null && !viewer.IsDisposed) windows.Add(Inspect(viewer.Handle));
             if (secondChat != null && !secondChat.IsDisposed) windows.Add(Inspect(secondChat.Handle));
             if (command != null && command.ContainsKey("handles")) foreach (var value in (System.Collections.IEnumerable)command["handles"]) windows.Add(Inspect(new IntPtr(Convert.ToInt64(value))));
+            if (command != null && command.ContainsKey("stripPid")) {
+                var strip = IntPtr.Zero;
+                while ((strip = FindWindowEx(IntPtr.Zero, strip, "QuickPhraseEdgeStrip", null)) != IntPtr.Zero) {
+                    uint pid; GetWindowThreadProcessId(strip, out pid);
+                    if (pid != Number(command, "stripPid", 0)) continue;
+                    var info = Inspect(strip);
+                    uint key, flags; byte alpha;
+                    GetLayeredWindowAttributes(strip, out key, out alpha, out flags);
+                    info["alpha"] = alpha;
+                    info["color"] = GetWindowLong(strip, -21);
+                    windows.Add(info);
+                }
+            }
             Point cursor; GetCursorPos(out cursor);
             var foreground = GetForegroundWindow(); uint foregroundPid; GetWindowThreadProcessId(foreground, out foregroundPid);
             var probe = command == null ? cursor : new Point { x = (int)Number(command, "pointX", cursor.x), y = (int)Number(command, "pointY", cursor.y) };
