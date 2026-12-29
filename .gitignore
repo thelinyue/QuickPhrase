@@ -6,3 +6,4 @@ src-tauri/gen/
 .build/
 artifacts/
 *.log
+/docs/剪贴板智能识别使用说明.html
