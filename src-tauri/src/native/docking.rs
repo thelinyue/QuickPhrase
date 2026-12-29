@@ -163,6 +163,12 @@ impl FollowQueue {
                     pending.latest.take()
                 };
                 if let Some(position) = position {
+                    // 移动循环也会分派已入队的消息，丢弃拖动前排入的侧栏定位，底栏继续跟随。
+                    if state.windows.get().is_some_and(|w| w.0 == position.window)
+                        && super::platform::dock_drag_pending()
+                    {
+                        return;
+                    }
                     if let Err(error) = unsafe { position.apply() } {
                         state.notify_error(format!("闪语跟随目标窗口失败：{error}"));
                     }
@@ -172,6 +178,68 @@ impl FollowQueue {
         {
             *self.0.lock().unwrap() = PendingFollow::default();
         }
+    }
+}
+
+/// Windows 原生调整循环以物理外框为准。固定起始锚点，避免使用上一帧的临时宽度累积误差。
+#[derive(Clone, Copy)]
+pub(super) struct DockDrag {
+    pub start: RECT,
+    pub limits: RECT,
+    pub left: bool,
+    pub custom: bool,
+}
+impl DockDrag {
+    pub fn constrain(self, rect: &mut RECT, moving: bool) {
+        let start = self.start;
+        if moving {
+            rect.left = start.left;
+            rect.right = start.right;
+        } else if self.left {
+            rect.right = start.right;
+            rect.left = rect.left.max(self.limits.left.min(start.left));
+        } else {
+            rect.left = start.left;
+            rect.right = rect.right.min(self.limits.right.max(start.right));
+        }
+        if !self.custom {
+            rect.top = start.top;
+            rect.bottom = start.bottom;
+        } else if moving {
+            let height = start.bottom - start.top;
+            rect.top = rect.top.clamp(
+                self.limits.top,
+                (self.limits.bottom - height).max(self.limits.top),
+            );
+            rect.bottom = rect.top + height;
+        } else {
+            rect.top = rect.top.max(self.limits.top);
+            rect.bottom = rect.bottom.min(self.limits.bottom);
+        }
+    }
+}
+
+/// 内侧不可见边框归还给聊天窗口。自定义高度时两个内角只允许纵向调整。
+pub(super) fn dock_hit(hit: u32, left: bool, custom: bool) -> u32 {
+    let inner = if left { HTRIGHT } else { HTLEFT };
+    let horizontal = match hit {
+        HTTOPLEFT | HTBOTTOMLEFT => HTLEFT,
+        HTTOPRIGHT | HTBOTTOMRIGHT => HTRIGHT,
+        _ => hit,
+    };
+    if horizontal == inner {
+        return match hit {
+            HTTOPLEFT | HTTOPRIGHT if custom => HTTOP,
+            HTBOTTOMLEFT | HTBOTTOMRIGHT if custom => HTBOTTOM,
+            _ => HTTRANSPARENT as u32,
+        };
+    }
+    if custom {
+        hit
+    } else if matches!(hit, HTTOP | HTBOTTOM) {
+        HTCLIENT
+    } else {
+        horizontal
     }
 }
 
@@ -258,6 +326,15 @@ pub fn sidebar_bounds(
     }
 }
 
+/// 空间足够放入最小面板时按工作区临时收窄。过窄时保留原来的跨屏跟随，避免遮挡聊天窗口。
+pub(super) fn limit_sidebar_width(bounds: &mut RECT, work: RECT, left: bool, minimum: i32) {
+    if left && bounds.right - work.left >= minimum {
+        bounds.left = bounds.left.max(work.left);
+    } else if !left && work.right - bounds.left >= minimum {
+        bounds.right = bounds.right.min(work.right);
+    }
+}
+
 impl DockPlacement {
     pub fn from_frame(frame: RECT, work: RECT, dpi: u32) -> Self {
         let scale = 96.0 / f64::from(dpi.max(96));
@@ -318,6 +395,75 @@ pub fn bottom_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dock_resize_hits_lock_inner_corners_and_keep_custom_height() {
+        for (left, inner, top, bottom, outer) in [
+            (false, HTLEFT, HTTOPLEFT, HTBOTTOMLEFT, HTRIGHT),
+            (true, HTRIGHT, HTTOPRIGHT, HTBOTTOMRIGHT, HTLEFT),
+        ] {
+            for hit in [inner, top, bottom] {
+                assert_eq!(dock_hit(hit, left, false), HTTRANSPARENT as u32);
+            }
+            assert_eq!(dock_hit(inner, left, true), HTTRANSPARENT as u32);
+            assert_eq!(dock_hit(top, left, true), HTTOP);
+            assert_eq!(dock_hit(bottom, left, true), HTBOTTOM);
+            assert_eq!(dock_hit(outer, left, false), outer);
+            assert_eq!(dock_hit(HTCLIENT, left, false), HTCLIENT);
+        }
+    }
+
+    #[test]
+    fn dock_drag_fixes_seam_and_limits_visible_width_at_each_dpi() {
+        for dpi in [96, 120, 144, 192] {
+            let inset = 8 * dpi / 96;
+            let work = RECT {
+                left: -1920,
+                top: 0,
+                right: 0,
+                bottom: 1040,
+            };
+            let frame = RECT {
+                left: -1320,
+                top: 100,
+                right: -600,
+                bottom: 900,
+            };
+            let start = RECT {
+                left: frame.left - inset,
+                right: frame.right + inset,
+                ..frame
+            };
+            let limits = window_bounds_for_frame(&work, &start, &frame);
+            for left in [false, true] {
+                let mut bounds = sidebar_bounds(&frame, 900, left);
+                limit_sidebar_width(&mut bounds, work, left, 300 * dpi / 96);
+                assert_eq!(bounds.right - bounds.left, 600);
+                let mut narrow = sidebar_bounds(&frame, 900, left);
+                limit_sidebar_width(&mut narrow, work, left, 601);
+                assert_eq!(narrow.right - narrow.left, 900);
+                let drag = DockDrag {
+                    start,
+                    limits,
+                    left,
+                    custom: false,
+                };
+                let mut rect = RECT {
+                    left: -2200,
+                    top: -10,
+                    right: 400,
+                    bottom: 1200,
+                };
+                drag.constrain(&mut rect, false);
+                assert_eq!((rect.top, rect.bottom), (start.top, start.bottom));
+                if left {
+                    assert_eq!((rect.left + inset, rect.right), (work.left, start.right));
+                } else {
+                    assert_eq!((rect.right - inset, rect.left), (work.right, start.left));
+                }
+            }
+        }
+    }
+
     #[test]
     fn follow_moves_without_resizing_reordering_or_showing_again() {
         let current = RECT {

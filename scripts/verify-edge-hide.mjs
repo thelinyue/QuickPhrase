@@ -184,6 +184,101 @@ try {
     snapshots.push({ name: 'custom-height', initial, taller, raised, moved, limited, left });
     await save({ dock: false, customDockHeight: false });
   });
+  await check('吸附内侧锁定，外侧调宽时贴合边和页面缩放稳定', async () => {
+    await control('borderless', { enabled: 1 });
+    for (const dockSide of ['right', 'left']) {
+      const right = dockSide === 'right';
+      await save({ dock: true, dockSide, freeResize: true, customDockHeight: false });
+      await control('click', { x: 750, y: 200 });
+      const aligned = async () => {
+        const s = await inspect(), m = main(s), target = s.windows[0].frame;
+        return m.visible && (right ? m.frame.left === target.right : m.frame.right === target.left) && m;
+      };
+      const m = await poll(aligned, '侧栏对齐');
+      const inner = right ? m.frame.left : m.frame.right - 1;
+      const y = Math.floor((m.rect.top + m.rect.bottom) / 2);
+      const probe = await control('inspect', { hitHandle: handles.main, pointX: inner, pointY: y });
+      snapshots.push({ name: 'inner-' + dockSide, probe });
+      assert.equal(probe.hit, -1, '内侧缩放边框应放行鼠标');
+      const fixed = right ? 'left' : 'right';
+      await control('trace-start', { handle: handles.main });
+      for (let cycle = 0; cycle < 30; cycle++) {
+        await control('drag', { fromX: inner, fromY: y, x: inner + (right ? -130 : 130), y });
+      }
+      const trace = await control('trace-stop');
+      snapshots.push({ name: 'inner-drag-' + dockSide, trace: trace.trace });
+      for (const frame of trace.trace) {
+        assert.ok(frame.visible);
+        assert.deepEqual(frame.rect, m.rect);
+      }
+      await page.evaluate(() => {
+        const sample = () => {
+          const row = document.querySelector('.content-row') ?? document.querySelector('.main-titlebar');
+          const font = getComputedStyle(row);
+          return [devicePixelRatio, visualViewport.scale, font.fontSize, font.lineHeight,
+            document.querySelector('.app-symbol').getBoundingClientRect().height];
+        };
+        window.dockSamples = [sample()];
+        window.onresize = () => window.dockSamples.push(sample());
+      });
+      for (const [index, theme] of ['windows', 'default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange'].entries()) {
+        const customDockHeight = index % 2 === 1;
+        await save({ customDockHeight, windowsTheme: !index, theme: index ? theme : 'default' });
+        await delay(180);
+        const before = await poll(aligned, '切换主题后对齐');
+        const fromX = right ? before.rect.right - 2 : before.rect.left + 2;
+        const delta = (right ? 1 : -1) * (index % 2 ? -50 : 50);
+        const fromY = Math.floor((before.rect.top + before.rect.bottom) / 2);
+        await control('trace-start', { handle: handles.main });
+        await control('drag', { fromX, fromY, x: fromX + delta, y: fromY });
+        await delay(150);
+        const frames = await control('trace-stop');
+        snapshots.push({ name: 'outer-' + dockSide, theme, trace: frames.trace });
+        const after = main(frames);
+        for (const sample of frames.trace) {
+          assert.ok(Math.abs(sample.rect[fixed] - before.rect[fixed]) <= 1, '吸附边漂移');
+        }
+        assert.ok(Math.abs(after.rect.right - after.rect.left - (before.rect.right - before.rect.left + (right ? delta : -delta))) <= 1, '外侧调整量');
+      }
+      const samples = await page.evaluate(() => { window.onresize = null; return window.dockSamples; });
+      snapshots.push({ name: 'scale-' + dockSide, samples });
+      assert.ok(samples.length > 8);
+      for (const sample of samples) assert.deepEqual(sample, samples[0], '拖动时页面缩放、字号、行高和图标应稳定');
+      await save({ customDockHeight: false, windowsTheme: true }); await delay(180);
+      const original = await poll(aligned, '按工作区限宽前对齐');
+      const hostRect = (await inspect()).windows[0].rect;
+      const moveHost = x => control('move', { x, y: hostRect.top, width: hostRect.right - hostRect.left, height: hostRect.bottom - hostRect.top });
+      const outerX = right ? original.rect.right - 2 : original.rect.left + 2;
+      await control('drag', { fromX: outerX, fromY: y, x: outerX + (right ? 140 : -140), y });
+      await delay(200);
+      const wide = await poll(aligned, '外侧加宽');
+      const space = Math.round(350 * wide.dpi / 96);
+      await moveHost(right ? wide.work.right - space - (hostRect.right - hostRect.left) : wide.work.left + space);
+      await poll(async () => {
+        const clipped = await aligned();
+        return clipped && Math.abs(clipped.frame.right - clipped.frame.left - space) <= 1;
+      }, '工作区临时限宽');
+      await moveHost(hostRect.left);
+      await poll(async () => {
+        const restored = await aligned();
+        return restored && restored.rect.left === wide.rect.left && restored.rect.right === wide.rect.right;
+      }, '恢复用户选择的宽度');
+      const wideX = right ? wide.rect.right - 2 : wide.rect.left + 2;
+      await control('drag', { fromX: wideX, fromY: y, x: outerX, y }); await delay(200);
+      const before = await poll(aligned, '取消前对齐');
+      const fromX = right ? before.rect.right - 2 : before.rect.left + 2;
+      await control('drag', { fromX, fromY: y, x: fromX + (right ? 80 : -80), y, cancel: 1 });
+      await delay(250);
+      assert.deepEqual(main(await inspect()).rect, before.rect, 'Esc 恢复原尺寸');
+      await save({ freeResize: false }); await delay(200);
+      const locked = main(await inspect());
+      await control('drag', { fromX, fromY: y, x: fromX + (right ? 80 : -80), y });
+      assert.deepEqual(main(await inspect()).frame, locked.frame, '关闭自由调整后宽度锁定');
+      await save({ freeResize: true });
+      await save({ dock: false }); await delay(250);
+    }
+    await control('borderless');
+  });
   await check('默认吸附禁止拖动和调整高度，只允许调整宽度，取消后恢复自由调整', async () => {
     for (const dockSide of ['right', 'left']) {
       await save({ dock: true, edgeAutoHide: false, freeResize: true, dockSide });

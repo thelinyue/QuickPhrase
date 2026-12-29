@@ -797,7 +797,7 @@ pub(crate) use platform::observes_focus_changes;
 pub use platform::{consume_delivery_key, file_icon, install_webview_shortcuts, open_file};
 #[cfg(windows)]
 mod platform {
-    use super::docking::{FollowPosition, FollowQueue};
+    use super::docking::{DockDrag, FollowPosition, FollowQueue};
     use super::shortcuts::{KeyAction, KeyEvent, ShortcutMatcher};
     use super::*;
     use std::{
@@ -847,6 +847,16 @@ mod platform {
     static STANDALONE_MOVED: AtomicBool = AtomicBool::new(false);
     static CUSTOM_DOCK_HEIGHT: AtomicBool = AtomicBool::new(false);
     // 原生移动循环中让系统持有矩形，松手后再由跟随线程读取最终结果，避免轮询抢回旧位置。
+    static DOCK_LEFT: AtomicBool = AtomicBool::new(false);
+    static DOCK_WIDTH_CHANGED: AtomicBool = AtomicBool::new(false);
+    thread_local! {
+        static DOCK_DRAG: std::cell::Cell<Option<DockDrag>> = const { std::cell::Cell::new(None) };
+    }
+    pub(super) fn dock_drag_pending() -> bool {
+        DOCK_DRAGGING.load(Ordering::Acquire)
+            || DOCK_ADJUSTED.load(Ordering::Acquire)
+            || DOCK_WIDTH_CHANGED.load(Ordering::Acquire)
+    }
     static DOCK_DRAGGING: AtomicBool = AtomicBool::new(false);
     static DOCK_ADJUSTED: AtomicBool = AtomicBool::new(false);
     pub fn wide(s: &str) -> Vec<u16> {
@@ -1114,30 +1124,22 @@ mod platform {
             .then_some(info.rcWork)
     }
 
-    /// 只允许标题栏上下移动。上下边拖到任务栏时固定对边，按可见边框而非含阴影的外框限位。
-    unsafe fn constrain_dock_drag(window: HWND, rect: &mut RECT, moving: bool) {
-        let mut outer = RECT::default();
-        if GetWindowRect(window, &mut outer).is_err() {
+    unsafe fn begin_dock_drag(window: HWND, left: bool, custom: bool) {
+        let mut start = RECT::default();
+        if GetWindowRect(window, &mut start).is_err() {
             return;
         }
-        if moving {
-            rect.left = outer.left;
-            rect.right = outer.right;
-        }
-        let (Ok(frame), Some(work)) = (Dock::frame(window), dock_work_area(&outer)) else {
+        let (Ok(frame), Some(work)) = (Dock::frame(window), dock_work_area(&start)) else {
             return;
         };
-        let limits = super::docking::window_bounds_for_frame(&work, &outer, &frame);
-        if moving {
-            let height = rect.bottom - rect.top;
-            rect.top = rect
-                .top
-                .clamp(limits.top, (limits.bottom - height).max(limits.top));
-            rect.bottom = rect.top + height;
-        } else {
-            rect.top = rect.top.max(limits.top);
-            rect.bottom = rect.bottom.min(limits.bottom);
-        }
+        let limits = super::docking::window_bounds_for_frame(&work, &start, &frame);
+        DOCK_DRAG.set(Some(DockDrag {
+            start,
+            limits,
+            left,
+            custom,
+        }));
+        DOCK_DRAGGING.store(true, Ordering::Release);
     }
 
     /// Alt 导航键由 RegisterHotKey 消费，窗口仍可能收到 Alt 松键并进入隐式系统菜单状态。
@@ -1173,13 +1175,26 @@ mod platform {
             wake_monitor();
         }
         let custom = docked && CUSTOM_DOCK_HEIGHT.load(Ordering::Acquire);
-        if docked && !custom && message == WM_SYSCOMMAND {
+        let left = DOCK_LEFT.load(Ordering::Acquire);
+        if docked && message == WM_SYSCOMMAND {
             let command = w.0 & 0xFFF0;
-            if command == SC_MOVE as usize
-                || (command == SC_SIZE as usize && !matches!(w.0 & 0xF, 1 | 2))
+            // SC_SIZE 低四位使用 WMSZ_* 方向，键盘和系统菜单也必须遵守固定边。
+            let edge = (w.0 & 0xf) as u32;
+            let outer = if left { WMSZ_LEFT } else { WMSZ_RIGHT };
+            let outer_corner = if left {
+                matches!(edge, WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT)
+            } else {
+                matches!(edge, WMSZ_TOPRIGHT | WMSZ_BOTTOMRIGHT)
+            };
+            let allowed = edge == outer
+                || (custom && (outer_corner || matches!(edge, WMSZ_TOP | WMSZ_BOTTOM)));
+            if (!custom && command == SC_MOVE as usize) || (command == SC_SIZE as usize && !allowed)
             {
                 return LRESULT(0);
             }
+        }
+        if docked && message == WM_ENTERSIZEMOVE {
+            begin_dock_drag(window, left, custom);
         }
         if message == WM_NCDESTROY {
             if main_window != 0 {
@@ -1188,26 +1203,34 @@ mod platform {
             let _ = RemoveWindowSubclass(window, Some(navigation_system_menu), id);
         }
         let result = DefSubclassProc(window, message, w, l);
-        if custom && (message == WM_MOVING || (message == WM_SIZING && !matches!(w.0, 1 | 2))) {
+        if docked && matches!(message, WM_MOVING | WM_SIZING) {
             // WM_MOVING / WM_SIZING 的 lParam 为系统提供的可写外框。
-            if let Some(rect) = (l.0 as *mut RECT).as_mut() {
-                DOCK_DRAGGING.store(true, Ordering::Release);
-                constrain_dock_drag(window, rect, message == WM_MOVING);
+            if let (Some(drag), Some(rect)) = (DOCK_DRAG.get(), (l.0 as *mut RECT).as_mut()) {
+                drag.constrain(rect, message == WM_MOVING);
                 return LRESULT(1);
             }
         }
-        if main_window != 0 && message == WM_EXITSIZEMOVE && DOCK_DRAGGING.load(Ordering::Acquire) {
-            DOCK_ADJUSTED.store(custom, Ordering::Release);
-            DOCK_DRAGGING.store(false, Ordering::Release);
-            wake_monitor();
+        if main_window != 0 && message == WM_EXITSIZEMOVE {
+            if let Some(drag) = DOCK_DRAG.take() {
+                // Esc 由系统恢复原矩形。只提交真正改变的维度，避免纵向操作覆盖宽度偏好。
+                let mut end = RECT::default();
+                if docked && GetWindowRect(window, &mut end).is_ok() {
+                    let start = drag.start;
+                    if end.right - end.left != start.right - start.left {
+                        DOCK_WIDTH_CHANGED.store(true, Ordering::Release);
+                    }
+                    if custom && (end.top, end.bottom) != (start.top, start.bottom) {
+                        DOCK_ADJUSTED.store(true, Ordering::Release);
+                    }
+                }
+                DOCK_DRAGGING.store(false, Ordering::Release);
+                wake_monitor();
+            }
         }
-        if docked && !custom && message == WM_NCHITTEST {
-            return LRESULT(match result.0 as u32 {
-                HTTOP | HTBOTTOM => HTCLIENT,
-                HTTOPLEFT | HTBOTTOMLEFT => HTLEFT,
-                HTTOPRIGHT | HTBOTTOMRIGHT => HTRIGHT,
-                _ => return result,
-            } as isize);
+        if docked && message == WM_NCHITTEST {
+            return LRESULT(
+                super::docking::dock_hit(result.0 as u32, left, custom) as i32 as isize,
+            );
         }
         result
     }
@@ -2877,6 +2900,7 @@ mod platform {
                 MAIN_DOCKED.store(false, Ordering::Release);
                 DOCK_DRAGGING.store(false, Ordering::Release);
                 DOCK_ADJUSTED.store(false, Ordering::Release);
+                DOCK_WIDTH_CHANGED.store(false, Ordering::Release);
                 if !show && !self.edge.clear(state, main) {
                     return;
                 }
@@ -2942,12 +2966,14 @@ mod platform {
             let Ok(r) = self.target_frame(target) else {
                 return;
             };
+            DOCK_LEFT.store(settings.dock_side == "left", Ordering::Release);
             CUSTOM_DOCK_HEIGHT.store(settings.custom_dock_height, Ordering::Release);
             if DOCK_DRAGGING.load(Ordering::Acquire) {
                 self.main_follow.cancel();
                 return;
             }
             let adjusted = DOCK_ADJUSTED.swap(false, Ordering::AcqRel);
+            let resized = DOCK_WIDTH_CHANGED.swap(false, Ordering::AcqRel);
             let mut m = RECT::default();
             if GetWindowRect(main, &mut m).is_err() {
                 return;
@@ -2988,18 +3014,9 @@ mod platform {
             let Ok(frame) = Self::frame(main) else {
                 return;
             };
-            let mut gui = GUITHREADINFO {
-                cbSize: size_of::<GUITHREADINFO>() as u32,
-                ..Default::default()
-            };
-            let resizing = GetGUIThreadInfo(GetWindowThreadProcessId(main, None), &mut gui).is_ok()
-                && gui.flags.0 & GUI_INMOVESIZE.0 != 0;
             let dpi = GetDpiForWindow(main).max(96);
-            self.width.observe(
-                m.right - m.left,
-                dpi,
-                settings.free_resize && (resizing || adjusted),
-            );
+            self.width
+                .observe(m.right - m.left, dpi, settings.free_resize && resized);
             if let Some(width) = self.width.logical() {
                 state.window_size.lock().unwrap().set_dock_width(width);
             }
@@ -3008,8 +3025,20 @@ mod platform {
             let width = (self.width.physical(dpi)
                 - ((m.right - m.left) - (frame.right - frame.left)))
                 .max(1);
-            let mut bounds =
-                super::docking::sidebar_bounds(&r, width, settings.dock_side == "left");
+            let left = settings.dock_side == "left";
+            // 从贴合边选屏，避免旧宽度跨过屏幕分界后又反过来改变限宽依据。
+            let seam = super::docking::sidebar_bounds(&r, 1, left);
+            let mut bounds = super::docking::sidebar_bounds(&r, width, left);
+            if let Some(work) = dock_work_area(&seam) {
+                let mut client = RECT::default();
+                if (bounds.left < work.left || bounds.right > work.right)
+                    && GetClientRect(main, &mut client).is_ok()
+                {
+                    let border = (frame.right - frame.left) - client.right;
+                    let minimum = (300.0 * f64::from(dpi) / 96.0).round() as i32 + border;
+                    super::docking::limit_sidebar_width(&mut bounds, work, left, minimum);
+                }
+            }
             if settings.custom_dock_height {
                 // 以即将贴靠的侧栏选择工作区，避免目标最大化时错误地使用主屏高度。
                 if let Some(work) = dock_work_area(&bounds) {

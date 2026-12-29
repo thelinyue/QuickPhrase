@@ -20,6 +20,8 @@ public static class ShanyuHoverDockHost {
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int command);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string className, string title);
@@ -154,6 +156,7 @@ public static class ShanyuHoverDockHost {
                 // 模拟用户从前台启动程序时由 Shell 授予的激活权限，仅指定隔离客户端进程。
                 if (action == "allow-foreground") AllowSetForegroundWindow((uint)Number(command, "processId", 0));
                 if (action == "focus-list") { form.ActiveControl = null; SetFocus(form.Handle); }
+                if (action == "borderless") form.FormBorderStyle = Number(command, "enabled", 0) == 1 ? FormBorderStyle.None : FormBorderStyle.Sizable;
                 if (action == "hide-strip") ShowWindow(handle, 0);
                 if (action == "minimize") ShowWindow(handle, 6);
                 if (action == "maximize") ShowWindow(handle, 3);
@@ -198,6 +201,11 @@ public static class ShanyuHoverDockHost {
                         for (int step = 1; step <= 10; step++) {
                             SetCursorPos(fromX + (toX - fromX) * step / 10, fromY + (toY - fromY) * step / 10);
                             System.Threading.Thread.Sleep(25);
+                        }
+                        if (Number(command, "cancel", 0) != 0) {
+                            keybd_event(27, 0, 0, UIntPtr.Zero);
+                            keybd_event(27, 0, 2, UIntPtr.Zero);
+                            System.Threading.Thread.Sleep(100);
                         }
                     } finally { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
                     lastPointer = new Point { x = toX, y = toY }; movedPointer = true;
@@ -257,10 +265,15 @@ public static class ShanyuHoverDockHost {
                     new Point { x = target.right - 18, y = target.bottom - 18 }
                 }) targetProbes.Add(new Dictionary<string, object> { {"x", point.x}, {"y", point.y}, {"window", GetAncestor(WindowFromPoint(point), 2).ToInt64()} });
             }
+            IntPtr hit = IntPtr.Zero;
+            if (command != null && command.ContainsKey("hitHandle")) {
+                var packed = new IntPtr((probe.x & 0xffff) | (probe.y << 16));
+                if (SendMessageTimeout(new IntPtr(Number(command, "hitHandle", 0)), 0x84, IntPtr.Zero, packed, 2, 500, out hit) == IntPtr.Zero) hit = new IntPtr(-99);
+            }
             // 只读实际系统任务栏的范围与层级，验证遮挡关系；不移动、置顶或激活任务栏。
             var taskbar = FindWindow("Shell_TrayWnd", null);
             object[] traceSnapshot; lock (traceLock) { traceSnapshot = trace.ToArray(); }
-            File.WriteAllText(args[0], json.Serialize(new Dictionary<string, object> { {"nonce", nonce}, {"hwnd", form.Handle.ToInt64()}, {"inputFocused", input.Focused}, {"viewer", viewer == null || viewer.IsDisposed ? 0 : viewer.Handle.ToInt64()}, {"secondChat", secondChat == null || secondChat.IsDisposed ? 0 : secondChat.Handle.ToInt64()}, {"pid", System.Diagnostics.Process.GetCurrentProcess().Id}, {"foreground", foreground.ToInt64()}, {"foregroundPid", foregroundPid}, {"cursor", cursor}, {"pointerError", pointerError}, {"windowAtCursor", GetAncestor(WindowFromPoint(cursor), 2).ToInt64()}, {"probedWindow", GetAncestor(WindowFromPoint(probe), 2).ToInt64()}, {"targetProbes", targetProbes}, {"trace", traceSnapshot}, {"windows", windows}, {"monitors", monitors}, {"taskbar", Inspect(taskbar)} }), new System.Text.UTF8Encoding(false));
+            File.WriteAllText(args[0], json.Serialize(new Dictionary<string, object> { {"nonce", nonce}, {"hit", hit.ToInt64()}, {"hwnd", form.Handle.ToInt64()}, {"inputFocused", input.Focused}, {"viewer", viewer == null || viewer.IsDisposed ? 0 : viewer.Handle.ToInt64()}, {"secondChat", secondChat == null || secondChat.IsDisposed ? 0 : secondChat.Handle.ToInt64()}, {"pid", System.Diagnostics.Process.GetCurrentProcess().Id}, {"foreground", foreground.ToInt64()}, {"foregroundPid", foregroundPid}, {"cursor", cursor}, {"pointerError", pointerError}, {"windowAtCursor", GetAncestor(WindowFromPoint(cursor), 2).ToInt64()}, {"probedWindow", GetAncestor(WindowFromPoint(probe), 2).ToInt64()}, {"targetProbes", targetProbes}, {"trace", traceSnapshot}, {"windows", windows}, {"monitors", monitors}, {"taskbar", Inspect(taskbar)} }), new System.Text.UTF8Encoding(false));
         };
         form.FormClosed += delegate {
             if (heldMouseRelease != 0) mouse_event(heldMouseRelease, 0, 0, 0, UIntPtr.Zero);
