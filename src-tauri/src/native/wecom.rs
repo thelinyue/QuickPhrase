@@ -130,8 +130,8 @@ fn around_caret(
         let area = RECT {
             left: l.unwrap_or(left) + p(3),
             right: r.unwrap_or(right) - p(6),
-            top: top + p(34),
-            bottom: bottom - p(30),
+            top: top + p(37),
+            bottom: bottom - p(33),
         };
         if inside(area, point) {
             return Some(area);
@@ -215,8 +215,8 @@ fn bounds(
         return Ok(RECT {
             left: left + p(4),
             right: right - p(10),
-            top: top + p(35),
-            bottom: bottom - p(30),
+            top: top + p(37),
+            bottom: bottom - p(33),
         });
     }
     Err(failure)
@@ -650,7 +650,11 @@ mod tests {
                 automation: None,
             };
             assert!(editor.contains(Some((494, 827))));
-            assert!(!editor.contains(Some((115, 84))));
+            // 即使系统报告 100% 缩放，录屏中工具栏和发送按钮中心也应在输入区外。
+            for other in [(115, 84), (494, 795), (300, 838), (1472, 929)] {
+                assert!(!editor.contains(Some(other)));
+                assert!(around_caret(client, dpi, other, &sample).is_none());
+            }
         }
     }
 
