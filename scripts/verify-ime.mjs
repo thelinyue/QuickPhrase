@@ -76,7 +76,7 @@ try {
       await key(191);
       const quick = await until(async () => browser.contexts()[0].pages().find(p => p.url().includes('#quick-search')));
       await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill('测试话术');
-      await quick.getByRole('option').waitFor();
+      await quick.getByRole('listbox', { name: '搜索结果' }).getByRole('option', { selected: true }).waitFor();
       await quick.evaluate(() => {
         window.__sendEnterAt = 0;
         document.addEventListener('keydown', event => { if (event.key === 'Enter') window.__sendEnterAt ||= Date.now(); }, { capture: true, once: true });
@@ -119,22 +119,20 @@ try {
       await key(191);
       const quick = await until(async () => browser.contexts()[0].pages().find(p => p.url().includes('#quick-search')));
       await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill('测试话术');
-      await quick.getByRole('option').waitFor();
+      await quick.getByRole('listbox', { name: '搜索结果' }).getByRole('option', { selected: true }).waitFor();
       if (ignore) await control('ignore-next-paste');
       // 实际交互桌面上可能有其他窗口抢焦点。只允许本轮隔离客户端的搜索窗口接收回车，
       // 原生驱动会在提交按键前再次核对该窗口仍在前台。
       const popup = await native(['-ProcessId', String(app.pid), '-Title', '搜索话术']);
       assert.ok(popup.visible && popup.handle && popup.foreground === popup.handle, '测试搜索窗口已失焦，停止提交回车');
       await native(['-Action', 'key', '-Handle', String(popup.handle), '-Key', '13']);
-      await until(receipt, value => value.events.some(e => e.kind === (ignore ? 'paste-ignored' : 'send')));
+      await until(receipt, value => value.events.some(e => e.kind === 'send'));
       await until(async () => !quick.url().includes('#quick-search'));
       const value = await receipt();
       const sent = value.events.filter(event => event.kind === 'send');
-      assert.deepEqual(sent.map(event => event.value.text), ignore ? [] : ['测试话术']);
-      if (ignore) {
-        await until(() => invoke('pending_delivery_notices'), notices =>
-          notices.some(notice => notice.status === 'interrupted' && notice.message.includes('无法确认话术已粘贴')));
-      }
+      assert.deepEqual(sent.map(event => event.value.text), ignore ? [''] : ['测试话术']);
+      assert.deepEqual(value.events.filter(e => e.kind.startsWith('paste-')).map(e => e.kind), [ignore ? 'paste-ignored' : 'paste-text']);
+      assert.equal((await invoke('pending_delivery_notices')).length, 0);
     }
   });
   await check('快捷搜索粘贴等待与保守恢复', async () => {
@@ -144,59 +142,59 @@ try {
     const original = await native(['-Handle', String(info.hwnd)]);
     await native(['-Action', 'move', '-Handle', String(info.hwnd), '-X', String(original.workArea.left + 100), '-Y', String(original.workArea.top + 380), '-Width', '600', '-Height', '450']);
     await invoke('save_phrase', { phrase: { id: '', title: '多行验收', rootId, groupId: null, shortcut: '', color: '', background: '', position: 2, segments: [{ blocks: [{ kind: 'text', text: '第一行\r\n第二行' }] }] } });
+    await settings({ interval: 1400 });
+    await invoke('save_phrase', { phrase: { id: '', title: '中断专项', rootId, groupId: null, shortcut: '', color: '', background: '', position: 3,
+      segments: ['首条', '后续条'].map(text => ({ blocks: [{ kind: 'text', text }] })) } });
     const waits = [];
     for (const mode of ['normal', 'multiline', 'delayed', 'slow-copy', 'blur', 'new-copy', 'cancel', 'unchanged', 'unavailable']) {
       await control('reset', { draft: '等待验收：/原稿/' }); await focus(); await control('ime-native');
       await key(191);
       const quick = await until(async () => browser.contexts()[0].pages().find(p => p.url().includes('#quick-search')));
-      await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill(mode === 'multiline' ? '多行验收' : '测试话术');
-      await quick.getByRole('option').waitFor();
+      const interrupted = ['blur', 'new-copy', 'cancel'].includes(mode);
+      const query = interrupted ? '中断专项' : mode === 'multiline' ? '多行验收' : '测试话术';
+      await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill(query);
+      await quick.getByRole('listbox', { name: '搜索结果' }).getByRole('option', { selected: true }).waitFor();
       if (mode === 'delayed') await control('paste-delay', { milliseconds: 180 });
       if (mode === 'slow-copy') await control('trigger-copy', { mode: 'slow-valid' });
-      const unconfirmed = ['unchanged', 'unavailable'].includes(mode);
-      const interrupted = ['blur', 'new-copy', 'cancel'].includes(mode);
-      if (unconfirmed || interrupted) {
-        await control('paste-caret', { mode: unconfirmed ? mode : 'unchanged' });
-        // 故障夹具直接等待命令回执，避免前一个中断提示影响下一轮回车派发。
-        const delivery = quick.evaluate(async () => {
+      if (['unchanged', 'unavailable'].includes(mode)) await control('paste-caret', { mode });
+      if (interrupted) {
+        // 只在确实还有后续段时接管，首段已经入队的按键不能撤回。
+        const delivery = quick.evaluate(async query => {
           const api = window.__TAURI_INTERNALS__;
           const sessionId = new URLSearchParams(location.hash.split('?')[1]).get('sessionId');
-          const hits = await api.invoke('search_scoped_content', { query: '测试话术', scope: 'phrases' });
-          return api.invoke('deliver_quick_search', { sessionId, id: hits[0].privateKey, query: '粘贴未确认' });
-        }).then(report => ({ report }), error => ({ error }));
-        if (interrupted) {
-          await until(receipt, value => value.events.some(e => e.kind === 'paste-caret'));
-          if (mode === 'blur') await control('blur');
-          if (mode === 'new-copy') await control('copy', { text: '中断验收的新复制' });
-          if (mode === 'cancel') await invoke('cancel_delivery');
-        }
+          const hits = await api.invoke('search_scoped_content', { query, scope: 'phrases' });
+          return api.invoke('deliver_quick_search', { sessionId, id: hits[0].privateKey, query });
+        }, query).then(report => ({ report }), error => ({ error }));
+        await until(receipt, value => value.events.some(e => e.kind === 'send'));
+        if (mode === 'blur') await control('blur');
+        if (mode === 'new-copy') await control('copy', { text: '中断验收的新复制' });
+        if (mode === 'cancel') await invoke('cancel_delivery');
         const { report, error } = await delivery;
         if (error) throw error;
         assert.equal(report.status, 'interrupted');
-        if (unconfirmed) assert.match(report.error, /无法确认话术已粘贴/);
-        if (interrupted) assert.doesNotMatch(report.error, /无法确认话术已粘贴/, `必须在粘贴等待超时前执行 ${mode}`);
+        assert.equal(report.completedSegments, 1);
         if (mode === 'new-copy') assert.equal((await native(['-ClipboardExpected', '中断验收的新复制'])).clipboardMatches, true);
         const { libraryId } = await invoke('get_library');
-        assert.ok(!(await invoke('get_search_history', { libraryId })).includes('粘贴未确认'));
+        assert.ok(!(await invoke('get_search_history', { libraryId })).includes(query));
       } else {
-        await native(['-Action', 'key', '-Key', '13', '-Repeats', mode === 'normal' ? '30' : '3', '-HoldMilliseconds', mode === 'normal' ? '200' : '80']);
+        const popup = await native(['-ProcessId', String(app.pid), '-Title', '搜索话术']);
+        assert.ok(popup.visible && popup.handle && popup.foreground === popup.handle);
+        // 首次按下后闪语主动还焦，长按会跨越两个窗口。仅在隔离桌面模拟重复键。
+        if (popup.desktop.startsWith('ShanyuShortcutsQA-') && popup.desktop === popup.inputDesktop) {
+          await native(['-Action', 'key', '-Key', '13', '-Repeats', mode === 'normal' ? '30' : '3', '-HoldMilliseconds', mode === 'normal' ? '200' : '80']);
+        } else {
+          await native(['-Action', 'key', '-Handle', String(popup.handle), '-Key', '13']);
+        }
       }
-      const shouldSend = !unconfirmed && !interrupted;
-      const value = shouldSend ? await until(receipt, value => value.events.some(e => e.kind === 'send')) : await receipt();
+      const value = await until(receipt, value => value.events.some(e => e.kind === 'send'));
       const sent = value.events.filter(e => e.kind === 'send'), pasted = value.events.filter(e => e.kind === 'paste-text');
-      assert.equal(sent.length, shouldSend ? 1 : 0); assert.equal(pasted.length, 1);
-      const expected = '等待验收：/原稿/' + (mode === 'multiline' ? '第一行\r\n第二行' : '测试话术');
-      assert.equal(shouldSend ? sent[0].value.text : value.draft, expected);
-      if (interrupted) {
-        waits.push({ mode, pasteToSend: null });
-        await until(async () => !quick.url().includes('#quick-search'));
-        continue;
-      }
+      assert.equal(sent.length, 1); assert.equal(pasted.length, 1);
+      const expected = '等待验收：/原稿/' + (interrupted ? '首条' : mode === 'multiline' ? '第一行\r\n第二行' : '测试话术');
+      assert.equal(sent[0].value.text, expected);
+      if (['unchanged', 'unavailable'].includes(mode)) assert.ok(value.events.some(e => e.kind === 'paste-caret' && e.value === mode));
       const restored = value.events.find(e => e.kind === 'ime-message' && e.at >= pasted[0].at && e.value.state.open && (e.value.state.conversion & 1));
       assert.ok(restored, '粘贴后恢复中文模式');
-      if (unconfirmed) assert.ok(restored.at - pasted[0].at >= 450, '缺少可靠光标变化时保留原有等待');
-      if (mode === 'delayed') assert.ok(sent[0].at - restored.at >= 115, '慢路径在输入法恢复后仍保留兼容间隔');
-      waits.push({ mode, pasteToRestore: restored.at - pasted[0].at, pasteToSend: sent.length ? sent[0].at - pasted[0].at : null });
+      waits.push({ mode, pasteToRestore: restored.at - pasted[0].at, pasteToSend: sent[0].at - pasted[0].at });
       await until(async () => !quick.url().includes('#quick-search'));
     }
     await fs.writeFile(path.join(evidence, 'paste-waits.json'), JSON.stringify(waits, null, 2));
@@ -216,7 +214,7 @@ try {
       await quick.getByRole('textbox', { name: '搜索话术', exact: true }).waitFor();
       assert.equal((await receipt()).draft, '路径：/保留//');
       await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill('测试话术');
-      await quick.getByRole('option').waitFor();
+      await quick.getByRole('listbox', { name: '搜索结果' }).getByRole('option', { selected: true }).waitFor();
       await native(['-Action', 'key', '-Key', '13']);
       await until(receipt, value => value.events.some(e => e.kind === 'send'));
       const value = await receipt();
@@ -235,7 +233,7 @@ try {
         assert.ok(draft.startsWith('连续斜杠：/原稿/'));
         if (repeated) assert.ok(draft.length > '连续斜杠：/原稿//'.length, '确实透传了重复斜杠');
         await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill('测试话术');
-        await quick.getByRole('option').waitFor();
+        await quick.getByRole('listbox', { name: '搜索结果' }).getByRole('option', { selected: true }).waitFor();
         await native(['-Action', 'key', '-Key', '13']);
         const value = await until(receipt, value => value.events.some(e => e.kind === 'send'));
         assert.equal(value.events.find(e => e.kind === 'send').value.text, '连续斜杠：/原稿/测试话术');
@@ -275,7 +273,7 @@ try {
         await key(191); await until(async () => quick.url().includes('#quick-search'));
         const sessionId = new URLSearchParams(quick.url().split('?')[1]).get('sessionId');
         await quick.getByRole('textbox', { name: '搜索话术', exact: true }).fill('测试话术');
-        await quick.getByRole('option').waitFor();
+        await quick.getByRole('listbox', { name: '搜索结果' }).getByRole('option', { selected: true }).waitFor();
         if (mode === 'ignored-backspace') await control('ignore-backspace');
         else await control('trigger-copy', { mode });
         const report = await quick.evaluate(async sessionId => {

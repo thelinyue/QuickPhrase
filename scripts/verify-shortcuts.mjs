@@ -52,9 +52,10 @@ const prepare = async (draft='已有草稿：') => {
 };
 const opened = async (trigger=chord) => {await trigger();await poll(async()=>!!await invoke('get_shortcut_candidates'),'原生候选');return invoke('get_shortcut_candidates');};
 const noCandidate = () => poll(async()=>!await invoke('get_shortcut_candidates'),'候选关闭');
+const idle = () => poll(() => page.evaluate(() => !window.deliveryBusy), '投递锁释放');
 const submitted = async (draft, sends=0) => {
   await poll(async()=>{const r=await receipt();return r.draft===draft&&r.events.filter(e=>e.kind==='send').length===sends;},'宿主内容');
-  await poll(async()=>await page.locator('.stop-delivery').count()===0,'发送完成回执');
+  await idle();
   if (sends > 0 && !draft) {
     assert.equal((await native([])).clipboardFormatCount, 0, '全部发送后清空此次投递内容');
     return;
@@ -104,6 +105,11 @@ try {
     });
   });
   await observeKeys(page);
+  await page.evaluate(async () => {
+    const api = window.__TAURI_INTERNALS__;
+    await api.invoke('plugin:event|listen', { event: 'delivery-busy', target: { kind: 'Any' },
+      handler: api.transformCallback(event => { window.deliveryBusy = event.payload; }) });
+  });
   const waitDock = async () => {
     await focusHost();
     await poll(()=>dockPage=context.pages().find(p=>p.url().includes('#common-dock')),'按需创建底栏');
@@ -126,14 +132,14 @@ try {
   const references=new Map([...ids,solo].map(id=>[id,`private:${library.libraryId}:phrase:${id}:${library.privateRevisions[`phrase:${id}`]}`]));
   const targetContext={hwnd:hostInfo.hwnd,focus:hostInfo.focus,pid:hostInfo.pid};
 
-  if (filter === 'SendGuard') await test('SendGuard 快捷键确认延时和拒绝粘贴', async () => {
+  if (filter === 'SendGuard') await test('SendGuard 快捷键提交延时和目标忽略粘贴', async () => {
     await prepare('');
     const times=[];
     for (let i=0;i<30;i++) {
       await opened(()=>key(122,['-Ctrl','-Shift']));
       await control('confirm-shortcut');
       await poll(async()=> (await receipt()).events.filter(e=>e.kind==='send').length>=i+1,'宿主收到发送键');
-      await poll(async()=>await page.locator('.stop-delivery').count()===0,'发送锁释放');
+      await idle();
       const {events}=await receipt();
       const sends=events.filter(e=>e.kind==='send');
       assert.equal(sends.length,i+1);
@@ -143,26 +149,24 @@ try {
     const p95=times.slice().sort((a,b)=>a-b)[28];
     receipts.push({name:'候选确认至宿主收到按键',times,p95});console.log({p95});
     assert.ok(p95<=200);
-    const noSend=async (name, trigger) => {
-      await control('reset',{draft:'原草稿'});await control('ignore-next-paste');
+    const ignoredPaste=async (name, trigger) => {
+      await control('reset',{draft:''});await control('ignore-next-paste');
       await trigger();
-      await poll(async()=>(await receipt()).events.some(e=>e.kind==='paste-ignored'),`${name}执行粘贴`);
-      await poll(async()=>await page.locator('.stop-delivery').count()===0,`${name}操作结束`);
+      await poll(async()=>(await receipt()).events.some(e=>e.kind==='send'), name + '收到一次发送键');
+      await idle();
       const info=await receipt();
-      assert.equal(info.draft,'原草稿');assert.equal(info.events.filter(e=>e.kind==='send').length,0);
-      const pending=await invoke('pending_delivery_notices');
-      assert.ok(pending.some(n=>n.status==='interrupted' && /确认.*粘贴/.test(n.message)));
-      for(const notice of pending) await invoke('dismiss_delivery_notice',{id:notice.id});
+      assert.deepEqual(info.events.filter(e=>e.kind.startsWith('paste-') || e.kind==='send').map(e=>e.kind), ['paste-ignored','send']);
+      assert.equal((await invoke('pending_delivery_notices')).length,0);
       receipts.push({name,...info});
     };
-    await noSend('组合键候选',async()=>{await opened(()=>key(122,['-Ctrl','-Shift']));await control('confirm-shortcut');});
-    await noSend('双键候选',async()=>{await opened();await control('confirm-shortcut');});
+    await ignoredPaste('组合键候选',async()=>{await opened(()=>key(122,['-Ctrl','-Shift']));await control('confirm-shortcut');});
+    await ignoredPaste('双键候选',async()=>{await opened();await control('confirm-shortcut');});
     await settings({sequenceHotkeys:true,sequenceDirectSend:true});
-    await noSend('序号快捷键',()=>key(49,['-Ctrl']));
+    await ignoredPaste('序号快捷键',()=>key(49,['-Ctrl']));
     const common=await invoke('save_common_phrase',{phrase:{id:'',text:'收到',position:0}});
-    await noSend('常用短语直接发送',()=>invoke('deliver_content',{id:common,kind:'common',mode:'send',target:targetContext}));
+    await ignoredPaste('常用短语直接发送',()=>invoke('deliver_content',{id:common,kind:'common',mode:'send',target:targetContext}));
     await settings({quickSearchHotkey:'F8'});
-    await noSend('快捷搜索',async()=>{
+    await ignoredPaste('快捷搜索',async()=>{
       await key(119);
       await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'打开快捷搜索');
       const quick=context.pages().find(p=>p.url().includes('#quick-search'));
@@ -798,7 +802,11 @@ try {
     await showMain();await page.getByRole('button',{name:'文件',exact:true}).click();await page.getByRole('textbox',{name:'搜索话术、文件',exact:true}).fill('序号搜索文件');await page.locator('#search-results [data-row]').waitFor();
     await control('reset',{draft:'文件占位：'});await focusHost();await key(49,['-Ctrl']);await delay(200);await submitted('文件占位：');await record('搜索文件槽位不发送话术');
     await invoke('sync_sequence_map',{ids:[ids[0]],loading:true});await key(49,['-Ctrl']);await delay(100);await submitted('文件占位：');
-    await showMain();await page.getByRole('textbox',{name:'搜索话术、文件',exact:true}).fill('');await page.getByRole('button',{name:'话术',exact:true}).click();await settings({sequenceDirectSend:true});await focusHost();await key(49,['-Ctrl']);await submitted('',1);await record('序号直接发送');
+    await showMain();
+    await page.getByRole('textbox', { name: '搜索话术、文件', exact: true }).fill('');
+    await page.getByRole('button', { name: '个人话术', exact: true }).click();
+    await settings({ sequenceDirectSend: true });
+    await focusHost(); await key(49, ['-Ctrl']); await submitted('', 1); await record('序号直接发送');
   });
   await test('序号与自定义开关独立，冲突失败保留配置，设置关闭才恢复业务快捷键',async()=>{
     await settings({sequenceHotkeys:false});await prepare();await opened();await key(27);await noCandidate();

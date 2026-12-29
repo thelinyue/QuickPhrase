@@ -149,7 +149,7 @@ mod windows_input {
             &self,
             progress: &mut Option<&'static str>,
             ime: &mut Option<ImeSession>,
-            checked_text: bool,
+            verify_removal: bool,
             mut check: impl FnMut(Option<&[u16]>) -> Result<()>,
         ) -> Result<()> {
             unsafe {
@@ -302,8 +302,8 @@ mod windows_input {
                         }
                         return Err("无法确认快捷键清理结果，已停止后续粘贴。".into());
                     }
-                    if checked_text && (verify_slash || !native) {
-                        // 已验证的斜杠和非组字双键必须先退回起点，避免将退格误当成粘贴。
+                    if verify_removal && (verify_slash || !native) {
+                        // 已验证的斜杠和非组字双键必须先退回起点，避免粘贴覆盖触发范围外的内容。
                         // 只等待实际结果，超时不补退格，也不向原草稿回填内容。
                         wait_caret(focus, (anchor.x, anchor.y), || {
                             check(None)?;
@@ -496,20 +496,14 @@ mod windows_input {
             }
             Err("无法进入临时英文输入状态，已停止快捷键替换。".into())
         }
-        pub(crate) fn restore(
-            self,
-            before_paste: Option<(i32, i32)>,
-            mut check: impl FnMut() -> Result<()>,
-        ) -> Result<Option<usize>> {
+        pub(crate) fn restore(self, mut check: impl FnMut() -> Result<()>) -> Result<()> {
             let Some(temporary) = self.closed_conversion else {
-                return Ok(None);
+                return Ok(());
             };
-            let observed = wait_for_paste(before_paste, || {
-                check()
-                    .and_then(|_| self.input.ensure_valid())
-                    .map_err(|_| "输入已中断，未恢复输入法，请检查目标输入区及中英文状态。")?;
-                Ok(unsafe { caret_position(hwnd(self.input.context.1)).ok() })
-            })?;
+            // 恢复输入法只依赖本次触发的上下文和输入法状态。编辑器滚动、重排都不影响恢复。
+            check()
+                .and_then(|_| self.input.ensure_valid())
+                .map_err(|_| "输入已中断，未恢复输入法，请检查目标输入区及中英文状态。")?;
             unsafe {
                 if GetKeyboardLayout(GetWindowThreadProcessId(hwnd(self.input.context.1), None)).0
                     as isize
@@ -541,32 +535,13 @@ mod windows_input {
                         && message(self.window, WM_IME_CONTROL, 1, 0)? & IME_MODE_MASK
                             == self.conversion & IME_MODE_MASK
                     {
-                        return Ok(observed);
+                        return Ok(());
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
             }
             Err("输入法模式未完整恢复，请手动检查中英文状态。".into())
         }
-    }
-
-    pub(crate) fn wait_for_paste(
-        before: Option<(i32, i32)>,
-        mut position: impl FnMut() -> Result<Option<(i32, i32)>>,
-    ) -> Result<Option<usize>> {
-        // 光标连续两次稳定在新位置才能提交发送键，不能把 SendInput 成功当作粘贴完成。
-        let mut last = None;
-        for observation in 0..25 {
-            std::thread::sleep(Duration::from_millis(20));
-            let current = position()?;
-            if let Some(before) = before {
-                if current.is_some_and(|position| position != before) && current == last {
-                    return Ok(Some(observation));
-                }
-                last = current;
-            }
-        }
-        Ok(None)
     }
 
     pub(crate) unsafe fn caret_position(focus: HWND) -> Result<(i32, i32)> {
@@ -651,7 +626,7 @@ mod windows_input {
         class == "edit" || class.starts_with("windowsforms10.edit.")
     }
 
-    pub(crate) unsafe fn selection(focus: HWND) -> Result<usize> {
+    unsafe fn selection(focus: HWND) -> Result<usize> {
         let range = message(focus, EM_GETSEL, 0, 0)? as u32;
         if range == u32::MAX || range as u16 != (range >> 16) as u16 {
             return Err("输入选区已变化，快捷键替换已停止。".into());
@@ -712,6 +687,4 @@ mod windows_input {
 }
 
 #[cfg(windows)]
-pub(crate) use windows_input::{
-    caret_position, selection, standard_edit, wait_for_paste, ImeSession,
-};
+pub(crate) use windows_input::{caret_position, standard_edit};

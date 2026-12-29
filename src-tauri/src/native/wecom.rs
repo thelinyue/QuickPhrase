@@ -1,5 +1,5 @@
 //! 企微自绘输入区常与搜索框共用 HWND。先以当前光标核对聊天布局，再尝试可访问编辑控件，
-//! 最后才按完整边框定位。每次投递固定一种位置依据，不能把坐标和 UIA 偏移混作粘贴结果。
+//! 最后才按完整边框定位。光标仅用于投递前识别目标，粘贴后的滚动和重排由企微处理。
 use super::{draft, trigger_input};
 use crate::model::Result;
 use std::time::{Duration, Instant};
@@ -13,22 +13,16 @@ const UNKNOWN: &str = "未能识别聊天输入框。请点击企微消息输入
 const FOCUS: &str = "请点击聊天输入框后重试。未能确认企微消息输入区的光标。";
 const COVERED: &str = "请完整显示企微聊天窗口。输入位置被其他窗口遮挡。";
 const CHANGED: &str = "企微输入位置已变化，已停止发送。";
-const SELECTED: &str = "聊天输入框有选中文字，请先取消选区。";
 
 pub(super) struct Editor {
     client: RECT,
     area: RECT,
-    automation: Option<EditIdentity>,
+    automation: Option<Vec<i32>>,
 }
 
-struct EditIdentity {
-    id: Vec<i32>,
-    use_offset: bool,
-}
 struct FocusedEdit {
     area: RECT,
     id: Vec<i32>,
-    offset: Option<i32>,
 }
 
 #[derive(Default)]
@@ -294,7 +288,7 @@ fn plausible_edit(client: RECT, area: RECT, dpi: u32) -> bool {
 }
 
 // 仅接受目标进程中实际获得焦点、可写且位于聊天列底部的编辑控件。
-// 读不到控件时允许自绘识别，明确命中其他编辑框、只读内容或选区时立即停止。
+// 读不到控件时允许自绘识别，明确命中其他编辑框或只读内容时立即停止。
 unsafe fn focused_edit(
     window: HWND,
     focus: HWND,
@@ -362,18 +356,8 @@ unsafe fn focused_edit(
         let Ok(id) = draft::runtime_id(&edit, UNKNOWN) else {
             return Ok(None);
         };
-        *status = "存在选区";
-        let offset = match draft::text_offset(&edit, UNKNOWN, SELECTED) {
-            Ok(offset) => Some(offset),
-            Err(error) if error == SELECTED => return Err(error),
-            Err(_) => None,
-        };
-        *status = if offset.is_some() {
-            "已确认控件和选区"
-        } else {
-            "仅确认控件"
-        };
-        Ok(Some(FocusedEdit { area, id, offset }))
+        *status = "已确认可写控件";
+        Ok(Some(FocusedEdit { area, id }))
     })
 }
 
@@ -385,13 +369,12 @@ fn covered(window: HWND, (x, y): (i32, i32)) -> bool {
     }
 }
 
-// 标准 Edit 的系统光标在有选区时仍存在，需单独排除替换草稿的风险。
+// 普通投递按原生粘贴覆盖选区，触发字符的精确范围由 trigger_input 单独验证。
 unsafe fn check_edit(focus: HWND) -> Result<()> {
-    if trigger_input::standard_edit(focus) {
-        if GetWindowLongW(focus, GWL_STYLE) & (ES_PASSWORD | ES_READONLY) != 0 {
-            return Err(FOCUS.into());
-        }
-        trigger_input::selection(focus).map_err(|_| SELECTED)?;
+    if trigger_input::standard_edit(focus)
+        && GetWindowLongW(focus, GWL_STYLE) & (ES_PASSWORD | ES_READONLY) != 0
+    {
+        return Err(FOCUS.into());
     }
     Ok(())
 }
@@ -401,6 +384,7 @@ impl Editor {
         window: HWND,
         focus: HWND,
         pid: u32,
+        allow_activation: bool,
         info: &mut Diagnostic,
         mut check: impl FnMut() -> Result<()>,
     ) -> Result<Self> {
@@ -412,8 +396,7 @@ impl Editor {
             info.dpi = dpi;
             info.automation = "未使用";
             let mut previous = None;
-            let mut pending_edit = None;
-            let mut may_activate = focus == window;
+            let mut may_activate = allow_activation && focus == window;
             for attempt in 1..=3 {
                 check()?;
                 if start.elapsed() >= Duration::from_millis(300) {
@@ -431,11 +414,7 @@ impl Editor {
                     return Err(COVERED.into());
                 }
                 // 已有光标时先核对落点，绝不把搜索框等位置的光标重定向到聊天框。
-                let area = if pending_edit.is_none() {
-                    scan(window, client, dpi, point, info)
-                } else {
-                    None
-                };
+                let area = scan(window, client, dpi, point, info);
                 if let (Some(point), Some(area)) = (point, area) {
                     if !inside(area, point) {
                         return Err(FOCUS.into());
@@ -447,16 +426,10 @@ impl Editor {
                     });
                 }
                 // 刷新时 UIA 可能先于系统光标恢复。已确认的控件必须保持原身份和位置。
-                if attempt == 1 || pending_edit.is_some() {
+                if attempt == 1 {
                     match focused_edit(window, focus, client, dpi, pid, &mut info.automation) {
                         Ok(Some(edit)) => {
                             let area = edit.area;
-                            if pending_edit
-                                .as_ref()
-                                .is_some_and(|(id, old)| edit.id != *id || area != *old)
-                            {
-                                return Err(CHANGED.into());
-                            }
                             if point.is_some_and(|p| !inside(area, p)) {
                                 return Err(FOCUS.into());
                             }
@@ -466,21 +439,13 @@ impl Editor {
                             ) {
                                 return Err(COVERED.into());
                             }
-                            if point.is_some() || edit.offset.is_some() {
-                                return Ok(Self {
-                                    client,
-                                    area,
-                                    automation: Some(EditIdentity {
-                                        id: edit.id,
-                                        use_offset: point.is_none(),
-                                    }),
-                                });
-                            }
-                            may_activate = false;
-                            pending_edit = Some((edit.id, area));
+                            return Ok(Self {
+                                client,
+                                area,
+                                automation: Some(edit.id),
+                            });
                         }
-                        Err(e) if e == FOCUS || e == CHANGED || e == SELECTED => return Err(e),
-                        _ if pending_edit.is_some() => return Err(CHANGED.into()),
+                        Err(e) if e == FOCUS || e == CHANGED => return Err(e),
                         _ => (),
                     }
                 }
@@ -507,12 +472,7 @@ impl Editor {
                 }
                 std::thread::sleep(Duration::from_millis(35));
             }
-            Err(if previous.is_some() || pending_edit.is_some() {
-                FOCUS
-            } else {
-                UNKNOWN
-            }
-            .into())
+            Err(if previous.is_some() { FOCUS } else { UNKNOWN }.into())
         })();
         info.elapsed = start.elapsed().as_millis();
         result
@@ -520,22 +480,30 @@ impl Editor {
     pub(super) fn contains(&self, point: Option<(i32, i32)>) -> bool {
         point.is_some_and(|p| inside(self.area, p))
     }
-    pub(super) unsafe fn position(
+    pub(super) unsafe fn check_before_paste(
         &self,
         window: HWND,
         focus: HWND,
         pid: u32,
-    ) -> Result<Option<(i32, i32)>> {
+        first: bool,
+    ) -> Result<()> {
         if client_rect(window)? != self.client {
             return Err(CHANGED.into());
         }
         check_edit(focus)?;
-        let point = caret(window, focus);
-        if point.is_some() && !self.contains(point) {
-            return Err(CHANGED.into());
-        }
-        if point.is_some_and(|p| covered(window, p)) {
-            return Err(COVERED.into());
+        // 第一组写剪贴板可能经历等待，按键前仍要核对落点。此后的长文滚动可能
+        // 把光标移出旧矩形；后续组沿用原焦点、会话监听和可写控件身份。
+        if first {
+            let point = caret(window, focus);
+            if point.is_some() && !self.contains(point) {
+                return Err(CHANGED.into());
+            }
+            if point.is_some_and(|p| covered(window, p)) {
+                return Err(COVERED.into());
+            }
+            if point.is_none() && self.automation.is_none() {
+                return Err(FOCUS.into());
+            }
         }
         if let Some(identity) = &self.automation {
             let edit = focused_edit(
@@ -547,14 +515,11 @@ impl Editor {
                 &mut "",
             )?
             .ok_or(CHANGED)?;
-            if edit.id != identity.id || edit.area != self.area {
+            if edit.id != *identity || (first && edit.area != self.area) {
                 return Err(CHANGED.into());
             }
-            if identity.use_offset {
-                return Ok(Some((edit.offset.ok_or(CHANGED)?, 0)));
-            }
         }
-        Ok(point)
+        Ok(())
     }
 
     unsafe fn activate(

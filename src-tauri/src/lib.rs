@@ -1438,13 +1438,7 @@ async fn deliver_content_checked(
     } else {
         state.native.delivery_source()
     };
-    driver.configure_chat(
-        mode,
-        docked,
-        source,
-        state.native.clone(),
-        guard.operation(),
-    )?;
+    driver.configure_chat(docked, source, state.native.clone(), guard.operation())?;
     let accepted = (|| -> Result<String> {
         Ok(match origin {
             DeliveryOrigin::Window(_)
@@ -1597,15 +1591,16 @@ async fn deliver_content_checked(
     };
     // 复用发送锁直到阻塞工作线程完成，取消后不让旧任务与新操作共享剪贴板或进度。
     let prepared = match prepared {
-        Ok((settings, segments)) => {
+        Ok((settings, mut segments)) => {
             let media = segments
                 .iter()
                 .flat_map(|s| &s.blocks)
                 .any(|b| !matches!(b, Block::Text { .. }));
             let result = if media {
                 progress.stage(Phase::Assets, 0, 0);
+                let app = app.clone();
                 let task = tauri::async_runtime::spawn_blocking(move || {
-                    let result = driver.prepare_assets(&segments);
+                    let result = driver.prepare_assets(&mut segments, mode, &app);
                     (driver, result.map(|()| (settings, segments)))
                 })
                 .await;
@@ -1621,7 +1616,7 @@ async fn deliver_content_checked(
                 }
             } else {
                 driver
-                    .prepare_assets(&segments)
+                    .prepare_assets(&mut segments, mode, &app)
                     .map(|()| (settings, segments))
             };
             result.and_then(|content| {
@@ -1968,6 +1963,14 @@ fn dismiss_delivery_notice(app: tauri::AppHandle, state: State<AppState>, id: u6
 fn cancel_delivery(state: State<AppState>, operation_id: Option<u64>) {
     state.delivery.cancel(operation_id);
 }
+
+fn clipboard_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf> {
+    app.path()
+        .app_cache_dir()
+        .map(|dir| dir.join("clipboard"))
+        .map_err(|_| "无法确定剪贴板素材目录。".into())
+}
+
 #[tauri::command]
 async fn copy_phrase(app: tauri::AppHandle, state: State<'_, AppState>, id: String) -> Result<()> {
     use delivery_feedback::{Phase, Progress, Session};
@@ -1988,11 +1991,7 @@ async fn copy_phrase(app: tauri::AppHandle, state: State<'_, AppState>, id: Stri
         .hwnd()
         .map_err(|e| e.to_string())?
         .0 as i64;
-    let temp = app
-        .path()
-        .app_cache_dir()
-        .map_err(|_| "无法确定剪贴板素材目录。")?
-        .join("clipboard");
+    let temp = clipboard_dir(&app)?;
     let session = Session(Progress::new(&app, guard.operation(), Mode::Insert));
     let progress = &session.0;
     progress.stage(Phase::Target, 0, 0);

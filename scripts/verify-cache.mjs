@@ -159,6 +159,10 @@ try {
     assert.equal(report.status, 'submitted', report.error);
     releaseDownloads();
     assert.equal(downloads, before);
+    const events = (await snapshot()).events.filter(e => e.kind.startsWith('paste-') || e.kind === 'send');
+    assert.deepEqual(events.map(e => e.kind), ['paste-files']);
+    assert.deepEqual(events[0].value.map(file => path.basename(file)), [cloud.name, '普通附件.txt']);
+    assert.equal((await native(['-ClipboardExpected', '共享正文'])).clipboardMatches, true);
   });
   const category = await invoke('save_category', { category: { id: '', name: '云文件关联', kind: 'file', parentId: null, position: 0, background: '' } });
   await check('图片、文件和多段及本机首次下载按宿主回执分别计时', async () => {
@@ -242,7 +246,11 @@ try {
       const result = await pending; assert.equal(result.error, undefined); assert.equal(result.report.status, 'submitted');
       const info = await until(snapshot, value => value.events.some(event => event.kind === 'send'));
       assert.equal(info.events.filter(event => event.kind === 'send').length, 1);
-      assert.equal(info.events.filter(event => event.kind === 'paste-files').length, source === '共享' ? 2 : 1);
+      const lists = info.events.filter(event => event.kind === 'paste-files');
+      assert.equal(lists.length, 1);
+      assert.equal(lists[0].value.length, source === '共享' ? 2 : 1);
+      if (source === '共享') assert.deepEqual(lists[0].value.map(file => path.basename(file)), [cloud.name, '普通附件.txt']);
+      for (const file of lists[0].value) assert.equal(await fs.readFile(file, 'utf8'), 'cache-qa-attachment');
       assert.equal(downloads, before + 1, '同一缺失附件只下载一次');
     });
   }
@@ -287,7 +295,21 @@ try {
     const member = await until(async () => (await invoke('get_member_view')).phrases.find(p=>p.title==='更新后的话术' && p.ready));
     await focus(); await removeCache(member.segments[0].blocks[1].path);
     const report = await deliver(member.id, 'phrase', 'insert'); assert.equal(report.status, 'submitted'); assert.equal(report.completedBlocks, 2);
-    const info = await snapshot(); assert.equal(info.events.filter(event => event.kind === 'paste-files').length, 1); assert.ok(!info.events.some(event => event.kind === 'send'));
+    const info = await snapshot();
+    assert.deepEqual(info.events.filter(e => e.kind.startsWith('paste-') || e.kind === 'send').map(e => e.kind), ['paste-files']);
+    assert.equal((await native(['-ClipboardExpected', '缓存正文'])).clipboardMatches, true);
+  });
+  await check('成员只读话术直接发送保留正文和原附件名', async () => {
+    const member = await until(async () => (await invoke('get_member_view')).phrases.find(p => p.title === '更新后的话术' && p.ready));
+    await focus();
+    const report = await deliver(member.id);
+    assert.equal(report.status, 'submitted', report.error);
+    const info = await until(snapshot, value => value.events.some(event => event.kind === 'send'));
+    const events = info.events.filter(e => e.kind.startsWith('paste-') || e.kind === 'send');
+    assert.deepEqual(events.map(e => e.kind), ['paste-text', 'paste-files', 'send']);
+    assert.equal(events[0].value, '缓存正文');
+    assert.deepEqual(events[1].value.map(file => path.basename(file)), [cloud.name]);
+    assert.equal(await fs.readFile(events[1].value[0], 'utf8'), 'cache-qa-attachment');
   });
   await check('成员动态变量 J+H 插入和直接发送，填写后只投递一次', async () => {
     const item = await until(async () => (await invoke('get_member_view')).phrases.find(p => p.title === '动态确认'));

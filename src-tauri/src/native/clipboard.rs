@@ -6,6 +6,7 @@ use crate::{
     native::{TargetContext, TriggerInput},
 };
 use std::{
+    collections::HashMap,
     mem::size_of,
     path::Path,
     sync::{
@@ -367,6 +368,33 @@ impl Drop for ClipboardMemory {
     }
 }
 
+// 先分配所有格式，缩短占用系统剪贴板的时间。写入途中失败时仍持有锁，
+// 清掉不完整的载荷，避免后续 Ctrl+V 只粘贴到其中一部分。
+struct ClipboardPayload(Vec<(u32, ClipboardMemory)>);
+
+impl ClipboardPayload {
+    fn new(formats: &Formats) -> Result<Self> {
+        formats
+            .iter()
+            .map(|(format, bytes)| Ok((*format, ClipboardMemory::new(bytes)?)))
+            .collect::<Result<Vec<_>>>()
+            .map(Self)
+    }
+
+    fn publish(self, _lock: &ClipboardLock) -> Result<()> {
+        unsafe { EmptyClipboard().map_err(error)? };
+        for (format, data) in self.0 {
+            if let Err(error) = data.publish(format) {
+                unsafe {
+                    let _ = EmptyClipboard();
+                }
+                return Err(format!("写入话术剪贴板失败，请重试。{error}"));
+            }
+        }
+        Ok(())
+    }
+}
+
 fn put(format: u32, bytes: &[u8]) -> Result<()> {
     ClipboardMemory::new(bytes)?.publish(format)
 }
@@ -422,7 +450,6 @@ pub fn copy_files(owner: i64, paths: &[String]) -> Result<()> {
 }
 
 type Formats = Vec<(u32, Vec<u8>)>;
-type Images = std::collections::HashMap<String, Arc<Formats>>;
 const IMAGE_BUDGET: usize = 128 * 1024 * 1024;
 
 /// 通用 Windows 发送驱动：直接写入待投递内容，不读取、备份或恢复旧剪贴板。
@@ -439,10 +466,7 @@ pub struct WindowsDriver {
     trigger_progress: Option<&'static str>,
     preparation_window: Option<i64>,
     target_handed_off: bool,
-    verified_paste_at: Option<(Instant, u64)>,
     chat: bool,
-    docked: bool,
-    check_text: bool,
     ding_talk: bool,
     wecom: bool,
     editor: Option<super::wecom::Editor>,
@@ -453,8 +477,10 @@ pub struct WindowsDriver {
     source: Option<i64>,
     activation: Option<Instant>,
     watch: Option<(Arc<super::NativeState>, u64)>,
-    pending_confirmation: Option<Result<()>>,
-    images: Images,
+    insert: Option<phrase_copy::PreparedPhrase>,
+    send_files: Option<tempfile::TempDir>,
+    images: HashMap<String, Arc<Formats>>,
+    returning_from_dialog: Option<i64>,
     progress: Option<crate::delivery_feedback::Progress>,
 }
 impl WindowsDriver {
@@ -470,10 +496,7 @@ impl WindowsDriver {
             trigger_progress: None,
             preparation_window: None,
             target_handed_off: false,
-            verified_paste_at: None,
             chat: false,
-            docked: false,
-            check_text: false,
             ding_talk: false,
             wecom: false,
             editor: None,
@@ -483,21 +506,21 @@ impl WindowsDriver {
             source: None,
             activation: None,
             watch: None,
-            pending_confirmation: None,
-            images: Images::new(),
+            insert: None,
+            send_files: None,
+            images: HashMap::new(),
+            returning_from_dialog: None,
             progress: None,
         }
     }
-    /// 已绑定的吸附目标沿用后台识别结论，其余入口仍按目标决定确认策略。
+    /// 先锁定原窗口和会话。Qt 的聊天框与搜索框可能共用窗口句柄，仍需核对控件身份。
     pub(crate) fn configure_chat(
         &mut self,
-        mode: Mode,
         docked: bool,
         source: Option<i64>,
         native: Arc<super::NativeState>,
         operation: u64,
     ) -> Result<()> {
-        self.docked = docked;
         let window = hwnd(self.target.hwnd);
         let target = unsafe { super::dock_target::candidate(window) };
         self.ding_talk = target.is_some_and(|target| target.ding_talk);
@@ -519,7 +542,6 @@ impl WindowsDriver {
                 return Err("请切换到钉钉聊天窗口后重试。".into());
             }
         }
-        self.check_text = self.chat && mode == Mode::Send;
         self.source = source;
         if self.chat {
             self.chat_title = Some(self.window_title());
@@ -542,7 +564,12 @@ impl WindowsDriver {
     fn watch_focus(&self) {
         if let Some((native, operation)) = &self.watch {
             let start = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
-            *native.delivery_focus.lock().unwrap() = Some((*operation, start, self.target.clone()));
+            *native.delivery_focus.lock().unwrap() = Some(super::DeliveryFocus {
+                operation: *operation,
+                start,
+                target: self.target.clone(),
+                file_paste: None,
+            });
         }
     }
     pub(crate) fn needs_chat_activation(&self) -> bool {
@@ -763,7 +790,7 @@ impl WindowsDriver {
     }
     /// 自绘输入区不暴露文字范围：只复制已选中的触发斜杠核验，不读取整段草稿。
     /// 这是本次投递主动发起的复制，只有原目标持有的新序号可被认领；其他复制仍停止投递。
-    fn verify_trigger_selection(&mut self, expected: &[u16], block: &Block) -> Result<()> {
+    fn verify_trigger_selection(&mut self, expected: &[u16], formats: &Formats) -> Result<()> {
         let previous = unsafe { GetClipboardSequenceNumber() };
         keys(VK_C, true, || self.ensure_target())?;
         let until = Instant::now() + Duration::from_millis(500);
@@ -809,21 +836,44 @@ impl WindowsDriver {
             }
             drop(lock);
             // 核验结束后重新准备原话术载荷；准备失败时仍未清理任何草稿。
-            return self.write_block(block);
+            return self.write_formats(formats);
         }
         Err("目标没有提供选中的触发斜杠，草稿已保留。请重新呼出，或改用 F 键／组合快捷键。".into())
     }
-    /// 在阻塞工作线程串行预检整条话术；重复图片和核验斜杠后的重写共用同一份载荷。
-    /// 预算按两份 DIB 的实际大小合计，另由导入解码器限制单张解码工作区。
-    pub(crate) fn prepare_assets(&mut self, segments: &[Segment]) -> Result<()> {
-        let blocks = segments.iter().flat_map(|s| &s.blocks);
-        let total = blocks
-            .clone()
+    /// 在首个系统输入前完整预检。直接发送的图片按路径复用位图。
+    pub(crate) fn prepare_assets(
+        &mut self,
+        segments: &mut [Segment],
+        mode: Mode,
+        app: &tauri::AppHandle,
+    ) -> Result<()> {
+        if mode == Mode::Insert {
+            let mut phrase = phrase_copy::prepare_formats(
+                segments,
+                &crate::clipboard_dir(app)?,
+                &self.cancelled,
+                self.progress.as_ref(),
+                || self.check_preparation(),
+            )?;
+            // 标记只供变量填写排除上次插入的正文，交给接收端的标准格式与主动复制相同。
+            if phrase.formats.iter().any(|(format, _)| *format == 13) {
+                phrase.formats.push((delivery_format(), vec![1]));
+            }
+            self.insert = Some(phrase);
+            return Ok(());
+        }
+        let total = segments
+            .iter()
+            .flat_map(|s| &s.blocks)
             .filter(|b| matches!(b, Block::Image { .. }))
             .count();
         let mut count = 0;
         let mut remaining = IMAGE_BUDGET;
-        for block in blocks {
+        for (index, block) in segments
+            .iter_mut()
+            .flat_map(|segment| &mut segment.blocks)
+            .enumerate()
+        {
             match block {
                 Block::Text { text } => {
                     if text.contains('\0') {
@@ -831,8 +881,15 @@ impl WindowsDriver {
                     }
                     continue;
                 }
-                Block::File { path, .. } => {
-                    Self::readable_file(path)?;
+                Block::File { path, name } => {
+                    // 文件列表按路径取名。只改动本次投递快照，避免共享和成员附件带出缓存编号。
+                    *path = phrase_copy::attachment(
+                        path,
+                        name,
+                        &mut self.send_files,
+                        &crate::clipboard_dir(app)?,
+                        index,
+                    )?;
                 }
                 Block::Image { path, .. } => {
                     count += 1;
@@ -855,7 +912,7 @@ impl WindowsDriver {
         }
         std::fs::File::open(path).map_err(|_| "无法读取附件，请检查文件及访问权限。".to_owned())
     }
-    fn image_formats(path: &str, remaining: &mut usize, cancelled: &AtomicBool) -> Result<Formats> {
+    fn read_image(path: &str) -> Result<Vec<u8>> {
         use std::io::Read;
         let mut bytes = Vec::new();
         Self::readable_file(path)?
@@ -865,8 +922,17 @@ impl WindowsDriver {
         if bytes.len() > IMAGE_BUDGET {
             return Err("图片过大，请压缩后再发送。".into());
         }
-        let decoded = crate::backup::decode_image(&bytes)?;
-        drop(bytes);
+        Ok(bytes)
+    }
+    fn image_formats(path: &str, remaining: &mut usize, cancelled: &AtomicBool) -> Result<Formats> {
+        let decoded = crate::backup::decode_image(&Self::read_image(path)?)?;
+        Self::bitmap_formats(decoded, remaining, cancelled)
+    }
+    fn bitmap_formats(
+        decoded: image::DynamicImage,
+        remaining: &mut usize,
+        cancelled: &AtomicBool,
+    ) -> Result<Formats> {
         let size = decoded.width() as usize * decoded.height() as usize * 4;
         *remaining = remaining
             .checked_sub(size * 2 + size_of::<BITMAPV5HEADER>() + size_of::<BITMAPINFOHEADER>())
@@ -926,11 +992,11 @@ impl WindowsDriver {
         }
         Ok(vec![(17, v5), (8, dib)])
     }
-    /// CloseClipboard 会唤醒系统历史记录和其他剪贴板监听者。给异步监听者留出读取时间，
-    /// 再实际探测能否取得锁；只等读取者退出，不重写载荷、不重试 Ctrl+V。
+    // CloseClipboard 异步唤醒历史记录等监听者。立即探锁会抢在它们之前成功，
+    // 随后的 Ctrl+V 反而会遇到占用。先让监听者开始读取，再仅等待实际占用的锁。
     fn await_clipboard_reader(&mut self) -> Result<()> {
         let mut waiting = WaitFeedback::new(self.progress.clone());
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(10));
         ClipboardLock::open_for_delivery(
             hwnd(self.owner),
             || self.ensure_target(),
@@ -938,21 +1004,44 @@ impl WindowsDriver {
         )
         .map(drop)
     }
-    fn write_block(&mut self, block: &Block) -> Result<()> {
-        let formats = match block {
-            Block::Text { text } => {
-                Arc::new(vec![(13, text_bytes(text)), (delivery_format(), vec![1])])
+    fn paste_formats(&mut self, blocks: &[Block]) -> Result<Arc<Formats>> {
+        self.last_text = None;
+        match &blocks[0] {
+            Block::Text { .. } => {
+                let mut merged = String::new();
+                for block in blocks {
+                    let Block::Text { text } = block else {
+                        return Err("文字话术格式异常。".into());
+                    };
+                    merged.push_str(text);
+                }
+                let bytes = text_bytes(&merged);
+                self.last_text = Some(merged.replace("\r\n", "\n"));
+                Ok(Arc::new(vec![(13, bytes), (delivery_format(), vec![1])]))
             }
-            Block::File { path, .. } => {
-                Self::readable_file(path)?;
-                Arc::new(vec![(15, file_bytes(std::slice::from_ref(path))?)])
+            Block::File { .. } => {
+                let mut paths = Vec::with_capacity(blocks.len());
+                for block in blocks {
+                    if matches!(block, Block::Text { text } if text.is_empty()) {
+                        continue;
+                    }
+                    let Block::File { path, .. } = block else {
+                        return Err("附件列表格式异常。".into());
+                    };
+                    Self::readable_file(path)?;
+                    paths.push(path.clone());
+                }
+                Ok(Arc::new(vec![(15, file_bytes(&paths)?)]))
             }
             Block::Image { path, .. } => self
                 .images
                 .get(path)
                 .cloned()
-                .ok_or("图片尚未准备好，已停止。")?,
-        };
+                .ok_or_else(|| "图片尚未准备好。".into()),
+        }
+    }
+    fn write_formats(&mut self, formats: &Formats) -> Result<()> {
+        let payload = ClipboardPayload::new(formats)?;
         // 反馈对象先于剪贴板锁创建，提前返回时也先释放锁，再通知界面等待结束。
         let mut waiting = WaitFeedback::new(self.progress.clone());
         let lock = ClipboardLock::open_for_delivery(
@@ -960,15 +1049,7 @@ impl WindowsDriver {
             || self.ensure_target(),
             || waiting.begin(),
         )?;
-        unsafe {
-            EmptyClipboard().map_err(error)?;
-        }
-        let result = (|| {
-            for (format, bytes) in formats.iter() {
-                put(*format, bytes)?;
-            }
-            Ok(())
-        })();
+        payload.publish(&lock)?;
         // Windows 可能在 CloseClipboard 时补充合成格式并更新序号。释放锁后只认领仍由
         // 本窗口拥有、检查期间未变化的剪贴板；其他程序抢先复制的内容不会被认领或粘贴。
         drop(lock);
@@ -979,11 +1060,7 @@ impl WindowsDriver {
             return Err("检测到新的复制操作，已停止；新剪贴板内容已保留。".into());
         }
         self.owned_seq = Some(sequence);
-        self.last_text = match block {
-            Block::Text { text } => Some(text.replace("\r\n", "\n")),
-            _ => None,
-        };
-        result
+        Ok(())
     }
 }
 
@@ -1023,7 +1100,7 @@ impl Drop for WindowsDriver {
             }
             drop(session);
             let mut watch = native.delivery_focus.lock().unwrap();
-            if watch.as_ref().is_some_and(|(id, _, _)| id == operation) {
+            if watch.as_ref().is_some_and(|w| w.operation == *operation) {
                 *watch = None;
             }
         }
@@ -1042,6 +1119,8 @@ impl DeliveryDriver for WindowsDriver {
     }
     fn prepare(&mut self) -> Result<()> {
         self.prepare_focus()?;
+        // 插入只还给原输入位置，不能为粘贴另点一个输入框或改选编辑器。
+        let activate_editor = self.insert.is_none() && self.trigger_input.is_none();
         if self.wecom && self.editor.is_none() && self.trigger_input.is_none() {
             wait_modifiers(|| self.ensure_target())?;
             let window = hwnd(self.target.hwnd);
@@ -1051,6 +1130,7 @@ impl DeliveryDriver for WindowsDriver {
                     window,
                     hwnd(self.target.focus),
                     self.target.pid,
+                    activate_editor,
                     &mut diagnostic,
                     || self.ensure_target(),
                 )
@@ -1060,35 +1140,56 @@ impl DeliveryDriver for WindowsDriver {
             self.ensure_target()?;
         }
         if let Some(chat) = &self.qt_chat {
-            unsafe { chat.check(&self.target, self.trigger_input.is_none())? };
+            unsafe { chat.check(&self.target, activate_editor)? };
             self.ensure_target()?;
         }
         Ok(())
     }
     fn ensure_target(&mut self) -> Result<()> {
+        if let Some(dialog) = self.returning_from_dialog.take() {
+            self.resume_after_dialog(hwnd(dialog))?;
+        }
         self.ensure_focus()?;
         self.check_clipboard()
     }
-    fn paste(&mut self, block: &Block) -> Result<()> {
-        self.paste_block(block)
+    fn insert(&mut self, submitted: &mut bool) -> Result<()> {
+        let phrase = self.insert.take().ok_or("待插入的话术尚未准备好。")?;
+        let result = self.paste_formats_once(&phrase.formats, submitted, false);
+        // 写入后即使焦点改变或输入法恢复失败，用户也可能继续手动粘贴。
+        if self.owned_seq.is_some() {
+            phrase_copy::keep_files(phrase.staging);
+        }
+        if *submitted {
+            // 仅短暂持有投递锁，防止下一次操作覆盖仍在被异步读取的内容。
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        result
     }
-    fn confirm_paste(&mut self) -> Result<()> {
-        self.pending_confirmation.take().unwrap_or(Ok(()))
+    fn files_in_dialog(&self) -> bool {
+        self.qt_chat.is_some()
     }
-    fn pause_after_text(&mut self, cancel: &AtomicBool) -> Result<()> {
-        let Some((at, delay)) = self.verified_paste_at.take() else {
-            return self.pause(120, cancel);
-        };
-        self.pause(
-            delay.saturating_sub(at.elapsed().as_millis() as u64),
-            cancel,
-        )
+    fn paste(&mut self, blocks: &[Block], submitted: &mut bool) -> Result<()> {
+        let formats = self.paste_formats(blocks)?;
+        let files = matches!(blocks[0], Block::File { .. });
+        let previous = self.owned_seq;
+        let result = self.paste_formats_once(&formats, submitted, files && self.files_in_dialog());
+        if files && self.owned_seq != previous {
+            phrase_copy::keep_files(self.send_files.take());
+        }
+        result
+    }
+    fn confirm_files(&mut self, submitted: &mut bool) -> Result<()> {
+        let chat = self.qt_chat.as_ref().ok_or("未找到钉钉会话。")?;
+        let (native, _) = self.watch.as_ref().ok_or("无法核对钉钉窗口。")?;
+        self.returning_from_dialog = Some(unsafe {
+            chat.confirm_files(native, &self.target, submitted, || {
+                self.check_pending_activation()
+            })?
+        });
+        Ok(())
     }
     fn send_key(&mut self, ctrl: bool, submitted: &mut bool) -> Result<()> {
         let result = modified_keys(VK_RETURN, ctrl.then_some(VK_CONTROL), 1, submitted, || {
-            if self.editor.is_some() {
-                self.chat_caret()?;
-            }
             if let Some(chat) = &self.qt_chat {
                 unsafe { chat.check(&self.target, false)? };
             }
@@ -1111,19 +1212,20 @@ impl DeliveryDriver for WindowsDriver {
         }
         Ok(())
     }
-    fn settle(&mut self, millis: u64) {
-        // 保留发送锁，防止下一次投递过早覆盖载荷。
-        std::thread::sleep(Duration::from_millis(millis));
-    }
     fn clear_sent_clipboard(&mut self) {
         let Some(sequence) = self.owned_seq else {
             return;
         };
-        // SendInput 返回时，目标队列里的 Ctrl+V 可能还没被处理。已观察到
-        // 聊天文字光标移动时可以立即清理，其他目标和素材再留一个读取窗口。
-        if !self.check_text || self.last_text.is_none() {
-            self.settle(120);
-        }
+        // Ctrl+V 和发送键都已入队。此时保留一小段读取时间，只约束清理和下一次改写，
+        // 不在两个按键之间等待，也不使用目标光标、正文或界面渲染来判断接收结果。
+        let millis = if self.last_text.is_none() {
+            350
+        } else if self.chat {
+            120
+        } else {
+            240
+        };
+        std::thread::sleep(Duration::from_millis(millis));
         let owner = hwnd(self.owner);
         // 已完成各块的读取等待和发送键提交。在投递锁内短暂等待剪贴板，
         // 拿到系统锁后再查序号与所有者，避免清掉等待期间用户的新复制。
@@ -1233,37 +1335,24 @@ impl WindowsDriver {
         self.watch_focus();
         self.ensure_target()
     }
-    fn paste_block(&mut self, block: &Block) -> Result<()> {
-        let checked_text = self.check_text && matches!(block, Block::Text { .. });
-        if checked_text || (self.docked && self.owned_seq.is_none()) {
-            // 激活消息先于输入控件创建光标到达。仅等待同一输入位置，不强制恢复焦点。
-            let deadline = Instant::now() + Duration::from_millis(200);
-            loop {
-                self.ensure_target()?;
-                match self.chat_caret() {
-                    Ok(_) => break,
-                    Err(error) if self.editor.is_some() || Instant::now() >= deadline => {
-                        return Err(error)
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
-                }
-            }
-        }
-        // 先等用户松开组合键，再触碰剪贴板。轮询只能核验，不能重复执行退格或粘贴。
+    fn paste_formats_once(
+        &mut self,
+        formats: &Formats,
+        submitted: &mut bool,
+        file_dialog: bool,
+    ) -> Result<()> {
+        let first = self.owned_seq.is_none();
         wait_modifiers(|| self.ensure_target())?;
-        self.write_block(block)?;
-        let mut ime: Option<super::trigger_input::ImeSession> = None;
-        let quick_text = self.preparation_window.is_some() && matches!(block, Block::Text { .. });
+        self.write_formats(formats)?;
+        let mut ime = None;
         let focus = hwnd(self.target.focus);
-        let mut before_paste = None;
-        let simple_text = checked_text && self.trigger_input.is_none() && !quick_text;
         let pasted = (|| -> Result<()> {
             self.ensure_target()?;
             if let Some(input) = self.trigger_input.take() {
                 let mut progress = None;
-                let result = input.remove(&mut progress, &mut ime, checked_text, |selected| {
+                let result = input.remove(&mut progress, &mut ime, self.chat, |selected| {
                     if let Some(expected) = selected {
-                        self.verify_trigger_selection(expected, block)
+                        self.verify_trigger_selection(expected, formats)
                     } else {
                         self.ensure_target()
                     }
@@ -1274,86 +1363,74 @@ impl WindowsDriver {
             if self.chat {
                 self.await_clipboard_reader()?;
             }
-            let mut submitted = false;
-            let key = modified_keys(VK_V, Some(VK_CONTROL), 1, &mut submitted, || {
+            modified_keys(VK_V, Some(VK_CONTROL), 1, submitted, || {
                 self.ensure_target()?;
                 if let Some(chat) = &self.qt_chat {
                     unsafe { chat.check(&self.target, false)? };
-                } else if self.ding_talk
+                } else if first
+                    && self.ding_talk
                     && unsafe { super::dock_target::window_class(focus) }.as_deref()
                         == Some("DingChatWnd")
                 {
                     unsafe { super::draft::check_ding_caret(focus)? };
-                }
-                if checked_text || self.qt_chat.is_some() || self.editor.is_some() {
-                    // 必须在触发文字清理完毕之后取基线，不能把退格造成的光标移动算作粘贴。
-                    before_paste = Some(self.chat_caret()?);
-                }
-                self.ensure_target()?;
-                Ok(())
-            });
-            self.wecom_diagnostic.paste |= submitted;
-            if key.is_err() && submitted {
-                // SendInput 可能只提交了部分按键，不能按“未开始”处理。
-                self.trigger_progress = Some("粘贴按键结果待核对");
-            }
-            key
-        })();
-        if pasted.is_ok() && self.trigger_progress.is_some() {
-            self.trigger_progress = Some("本次快捷键清理与首块粘贴已提交");
-        }
-        let paste_at = Instant::now();
-        let restored = if let Some(session) = ime {
-            session.restore(before_paste.filter(|_| pasted.is_ok()), || {
-                self.ensure_target()
-            })
-        } else if checked_text && pasted.is_ok() {
-            super::trigger_input::wait_for_paste(before_paste, || {
-                self.ensure_target()?;
-                if let Some(editor) = &self.editor {
-                    return unsafe {
-                        editor.position(hwnd(self.target.hwnd), focus, self.target.pid)
+                } else if let Some(editor) = &self.editor {
+                    unsafe {
+                        editor.check_before_paste(
+                            hwnd(self.target.hwnd),
+                            focus,
+                            self.target.pid,
+                            first,
+                        )?
                     };
                 }
-                Ok(self.chat_caret().ok())
-            })
-        } else {
-            Ok(None)
-        };
-        match (pasted, restored) {
-            (Err(error), Err(restore)) => Err(format!("{error}；{restore}")),
-            (Err(error), Ok(_)) => Err(error),
-            (Ok(()), result) => {
-                // Ctrl+V 已提交，即使核验或输入法恢复失败也应由 execute 计入已执行块。
-                let confirmation = result.and_then(|observed| {
-                    if checked_text && observed.is_none() {
-                        return Err(if quick_text {
-                            "无法确认话术已粘贴，请检查聊天输入框。"
-                        } else {
-                            "未能确认文字已粘贴，已停止，未提交本段发送键。"
-                        }
-                        .into());
-                    }
-                    // 迟到的 IME 模式恢复保留原兼容窗口，避免把切换时间全部折抵掉。
-                    self.verified_paste_at =
-                        observed
-                            .filter(|&n| !quick_text || n == 1)
-                            .map(|observation| {
-                                // 首两次采样均在同一新位置且无触发清理，保留两次采样后的稳定时间。
-                                // 慢粘贴和输入法路径仍按原有 120ms 兼容窗口结算。
-                                let delay = if simple_text && observation == 1 {
-                                    80
-                                } else {
-                                    120
-                                };
-                                (paste_at, delay)
-                            });
-                    Ok(())
-                });
-                self.pending_confirmation = Some(confirmation);
+                self.ensure_target()?;
+                if file_dialog {
+                    self.set_file_paste(Some(super::ding_talk::FilePaste::new()))?;
+                }
                 Ok(())
+            })
+        })();
+        self.wecom_diagnostic.paste |= *submitted;
+        if pasted.is_ok() && self.trigger_progress.is_some() {
+            self.trigger_progress = Some("本次快捷键清理与粘贴已提交");
+        }
+        if let Some(session) = ime {
+            if let Err(restore) = session.restore(|| self.ensure_target()) {
+                return Err(match pasted {
+                    Err(error) => format!("{error}；{restore}"),
+                    Ok(()) => restore,
+                });
             }
         }
+        pasted
+    }
+    fn set_file_paste(&self, paste: Option<super::ding_talk::FilePaste>) -> Result<()> {
+        let (native, operation) = self.watch.as_ref().ok_or("无法核对钉钉窗口。")?;
+        let mut watch = native.delivery_focus.lock().unwrap();
+        let current = watch
+            .as_mut()
+            .filter(|w| w.operation == *operation)
+            .ok_or("钉钉投递已中断。")?;
+        current.file_paste = paste;
+        Ok(())
+    }
+    // 只有还有后续操作才需要交还焦点。末组附件调用按钮后即结束，不读取会话结果。
+    fn resume_after_dialog(&self, dialog: HWND) -> Result<()> {
+        let until = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < until {
+            self.check_pending_activation()?;
+            let foreground = unsafe { GetForegroundWindow() };
+            if foreground == hwnd(self.target.hwnd) {
+                if self.input_focus()? == hwnd(self.target.focus) {
+                    self.set_file_paste(None)?;
+                    return Ok(());
+                }
+            } else if foreground != dialog && !foreground.0.is_null() {
+                return Err("钉钉文件确认后目标焦点已变化，已停止投递。".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Err("钉钉文件确认后未回到原输入框，请检查会话。".into())
     }
     fn check_pending_activation(&self) -> Result<()> {
         if self.cancelled.load(Ordering::Acquire) {
@@ -1361,32 +1438,6 @@ impl WindowsDriver {
         }
         self.valid()?;
         self.check_clipboard()
-    }
-
-    fn chat_caret(&self) -> Result<(i32, i32)> {
-        if let Some(chat) = &self.qt_chat {
-            return unsafe { chat.caret() };
-        }
-        let start = Instant::now();
-        let point = loop {
-            let focus = hwnd(self.target.focus);
-            let point = if let Some(editor) = &self.editor {
-                unsafe { editor.position(hwnd(self.target.hwnd), focus, self.target.pid)? }
-            } else {
-                unsafe { super::trigger_input::caret_position(focus).ok() }
-            };
-            if let Some(point) = point {
-                break point;
-            }
-            // 企微刷新时短暂丢失光标。重读只针对原控件，绝不重放粘贴或发送键。
-            if !self.wecom || start.elapsed() >= Duration::from_millis(80) {
-                return Err("无法核对目标的文字输入光标，已停止发送。".into());
-            }
-            std::thread::sleep(Duration::from_millis(10));
-            self.ensure_focus()?;
-            self.check_clipboard()?;
-        };
-        Ok(point)
     }
 
     fn ensure_focus(&self) -> Result<()> {

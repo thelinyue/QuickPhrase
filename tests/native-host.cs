@@ -22,6 +22,7 @@ public static class ShanyuTestHost {
     [DllImport("user32.dll")] static extern IntPtr SetClipboardData(uint format,IntPtr data);
     [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags,UIntPtr bytes);
     [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr memory);
+    [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr memory);
     [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr memory);
     [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr memory);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
@@ -90,6 +91,7 @@ public static class ShanyuTestHost {
     static InputBox input;
     static TextBox alternate;
     static bool nativeTextPaste;
+    static bool preferHtml;
     static bool ctrlEnter;
     static DateTime releaseClipboard;
     static DataObject original;
@@ -101,7 +103,6 @@ public static class ShanyuTestHost {
     static bool enterOnPaste;
     static string triggerCopy;
     static bool selectionCaretAtEnd;
-    static bool refreshCaret;
     static string collapsedCaretFault;
     static int pasteDelay;
     static int deferredTextMs, pasteGeneration;
@@ -116,7 +117,24 @@ public static class ShanyuTestHost {
     static void ApplyPasteCaret() {
         if(!pasteCaretActive)return;
         if(pasteCaretMode=="unchanged")SetCaretPos(pasteCaret.X,pasteCaret.Y);
+        if(pasteCaretMode=="scrolling")SetCaretPos(2,-60);
         if(pasteCaretMode=="unavailable")DestroyCaret();
+    }
+    // .NET Framework 的 Clipboard.GetText(Html) 会按本机 ANSI 代码页解释原生载荷。
+    // CF_HTML 的偏移和正文均按 UTF-8 字节计算，直接从系统格式解码。
+    static string ClipboardHtml(IntPtr handle) {
+        if(!OpenClipboard(handle))throw new InvalidOperationException("无法读取验收富文本");
+        try {
+            var memory=GetClipboardData(RegisterClipboardFormat("HTML Format"));
+            int length=checked((int)GlobalSize(memory).ToUInt64());
+            var bytes=new byte[length];
+            var pointer=GlobalLock(memory);
+            if(pointer==IntPtr.Zero)throw new InvalidOperationException("无法锁定验收富文本");
+            try { Marshal.Copy(pointer,bytes,0,length); }
+            finally { GlobalUnlock(memory); }
+            int end=Array.IndexOf(bytes,(byte)0);
+            return new System.Text.UTF8Encoding(false,true).GetString(bytes,0,end<0?length:end);
+        } finally { CloseClipboard(); }
     }
     static void Record(string kind,object value) {
         var started=System.Diagnostics.Stopwatch.GetTimestamp();
@@ -181,10 +199,20 @@ public static class ShanyuTestHost {
                 if(action=="composer-uia") {hideComposerEdges=true;form.Refresh();Flush();}
                 if(action=="composer-refresh") {
                     GetCaretPos(out pasteCaret);
-                    refreshCaret=DestroyCaret();
+                    if(DestroyCaret()) {
+                        // 模拟编辑器刷新，不依赖闪语是否查询选区。
+                        var refresh=new Timer{Interval=210};
+                        refresh.Tick+=(s,e)=>{
+                            refresh.Stop();refresh.Dispose();
+                            if(input.Focused && CreateCaret(input.Handle,IntPtr.Zero,1,input.Font.Height) && SetCaretPos(pasteCaret.X,pasteCaret.Y))
+                                Record("caret-restored",true);
+                        };
+                        refresh.Start();
+                    }
                 }
                 if(action=="input-readonly") {input.ReadOnly=(bool)command["enabled"];Record("readonly",input.ReadOnly);}
                 if(action=="native-text-paste") {nativeTextPaste=true;}
+                if(action=="prefer-html") {preferHtml=(bool)command["enabled"];}
                 if(action=="input-password") {input.PasswordChar=(bool)command["enabled"]?'*':'\0';Record("password",(bool)command["enabled"]);}
                 if(action=="buffer-events") {bufferEvents=(bool)command["enabled"];}
                 if(action=="ignore-backspace") {ignoreBackspace=true;}
@@ -346,14 +374,6 @@ public static class ShanyuTestHost {
             }
         }
         protected override void WndProc(ref Message msg) {
-            // 第一次核对选区时仍无光标，待本次消息处理结束后在原位置恢复。
-            if(refreshCaret && msg.Msg==0xB0) {
-                refreshCaret=false;
-                BeginInvoke(new Action(()=>{
-                    if(CreateCaret(Handle,IntPtr.Zero,1,Font.Height) && SetCaretPos(pasteCaret.X,pasteCaret.Y))
-                        Record("caret-restored",true);
-                }));
-            }
             if(msg.Msg==0x303 && ignoreClear) {Record("trigger-clear-ignored",true);return;}
             if(msg.Msg==0x102 && msg.WParam.ToInt64()==8 && ignoreBackspace) {Record("trigger-backspace-ignored",true);return;}
             if(collapsedCaretFault!=null && msg.Msg==0x100 && (ModifierKeys&Keys.Shift)==0 && SelectionLength==0 &&
@@ -410,6 +430,7 @@ public static class ShanyuTestHost {
                 if(deferredTextMs>0 && IsClipboardFormatAvailable(13)) {
                     var generation=pasteGeneration;
                     var deferred=new Timer{Interval=deferredTextMs};
+                    deferredTextMs=0;
                     deferred.Tick+=(sender,args)=>{
                         deferred.Stop();deferred.Dispose();
                         if(generation!=pasteGeneration || !Focused)return;
@@ -436,7 +457,8 @@ public static class ShanyuTestHost {
                     SelectedText=pasted;Record("paste-text",pasted);return true;
                 }
                 if(pasteCaretMode!=null)GetCaretPos(out pasteCaret);
-                if(Clipboard.ContainsFileDropList()) {var paths=Clipboard.GetFileDropList();var values=new string[paths.Count];paths.CopyTo(values,0);Record("paste-files",values);}
+                if(preferHtml && Clipboard.ContainsText(TextDataFormat.Html)) {Record("paste-html",ClipboardHtml(Handle));}
+                else if(Clipboard.ContainsFileDropList()) {var paths=Clipboard.GetFileDropList();var values=new string[paths.Count];paths.CopyTo(values,0);Record("paste-files",values);}
                 else if(Clipboard.ContainsImage()) {using(var image=Clipboard.GetImage()){Record("paste-image",new int[]{image.Width,image.Height});}}
                 else if(Clipboard.ContainsText()) {
                     var text=Clipboard.GetText();
@@ -452,6 +474,9 @@ public static class ShanyuTestHost {
                         Record("empty-ole-read",new {opened,busy,nonempty,unchanged=sameSequence==GetClipboardSequenceNumber()});
                     }
                     SelectedText=text;Record("paste-text",text);
+                }
+                else if(Clipboard.ContainsText(TextDataFormat.Html)) {
+                    Record("paste-html",ClipboardHtml(Handle));
                 }
                 else Record("unsupported-format",Clipboard.GetDataObject().GetFormats());
                 if(pasteCaretMode!=null) {pasteCaretActive=true;ApplyPasteCaret();Record("paste-caret",pasteCaretMode);}

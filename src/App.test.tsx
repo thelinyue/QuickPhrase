@@ -375,6 +375,8 @@ it('快速插入仅显示对勾，剪贴板等待时可停止', async () => {
   fireEvent.click(document.querySelector('[data-row="A"]')!);
   await waitFor(() => expect(document.querySelector('[data-row="A"]')?.getAttribute('data-action')).toBe('submitted'));
   expect(screen.queryByRole('status')).toBeNull();
+  act(() => callbacks.get('delivery-progress')!({ payload: { operation: 8, sequence: 1, recipient: 'main', phase: 'segment', waiting: false } }));
+  expect(screen.queryByRole('button', { name: '停止' })).toBeNull();
   act(() => callbacks.get('delivery-progress')!({ payload: { operation: 9, sequence: 1, recipient: 'main', waiting: true } }));
   expect(screen.getByRole('status').textContent).toContain('等待剪贴板释放');
   fireEvent.click(screen.getByRole('button', { name: '停止' }));

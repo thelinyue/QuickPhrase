@@ -864,7 +864,7 @@ pub fn close_quick_search(
         if session.busy || unsafe { GetForegroundWindow().0 as i64 != session.window } {
             return Err("搜索已失焦或正在处理，请重新呼出。".into());
         }
-        let _guard = state.delivery.acquire()?;
+        let guard = state.delivery.acquire()?;
         crate::native::consume_delivery_key(Some(0x08));
         {
             let mut quick = state.native.quick_search.lock().unwrap();
@@ -874,6 +874,8 @@ pub fn close_quick_search(
                 .filter(|s| s.snapshot.session_id == session_id && !s.busy)
                 .ok_or("搜索会话已变化，请重新呼出。")?;
             active.busy = true;
+            // 回退也会主动把焦点交给原窗口，巡检需能区分本次交接和用户切窗。
+            active.operation = Some(guard.operation());
         }
         let mut driver = crate::native::WindowsDriver::new(
             session.window,

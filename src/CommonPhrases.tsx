@@ -236,7 +236,10 @@ export function CommonDockWindow({ library }: { library: Library }) {
       <div className="dock-notice-row" role="alert" title={activeNotice.message}><span className="dock-notice-mark" aria-hidden="true">!</span><span className="dock-notice-summary">{activeNotice.title || (noticeExpanded ? '提示详情' : activeNotice.message)}</span>{activeNotice.title && <span className="visually-hidden">{activeNotice.message}</span>}{pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0) > 1 && <small>{pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0)} 条</small>}<Button variant="ghost" type="button" aria-expanded={noticeExpanded} onClick={() => setNoticeExpanded(value => !value)}>{noticeExpanded ? '收起' : '查看'}</Button><IconButton type="button" aria-label="关闭提示" title="关闭提示" onClick={dismissActiveNotice}>×</IconButton></div>
       {noticeExpanded && <div className="dock-notice-detail">{activeNotice.message}{showPending && !!pendingDelivery?.remaining && <RemainingSegments key={pendingDelivery.id} notice={pendingDelivery.id} refresh={pendingDeliveries.refresh} />}</div>}
     </div>}
-    {!activeNotice && showProgress && <div className="dock-notice dock-notice-progress" ref={noticeRef}><div className="dock-notice-row" role="status"><span className="dock-notice-summary">{deliveryProgress.summary}</span><Button variant="ghost" type="button" onClick={() => void call('cancel_delivery', { operationId: deliveryProgress.operation }).catch(e => setMessage(String(e)))}>停止</Button></div></div>}
+    {!activeNotice && showProgress && <div className="dock-notice dock-notice-progress" ref={noticeRef}><div className="dock-notice-row" role="status">
+      <span className="dock-notice-summary">{deliveryProgress.summary}</span>
+      {deliveryProgress.cancelOperation && <Button variant="ghost" type="button" onClick={() => void call('cancel_delivery', { operationId: deliveryProgress.cancelOperation }).catch(e => setMessage(String(e)))}>停止</Button>}
+    </div></div>}
     <div className="dock-common-slot">
       {library.settings.dockCommon && <CommonPhraseBar submitted={submitted?.scope === noticeScope ? submitted.id : undefined} library={library} scope={noticeScope} compact busy={busy || hiding} onDeliver={deliver} onError={setMessage} onHide={() => void hideCommon()} />}
     </div>

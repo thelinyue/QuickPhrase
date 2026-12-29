@@ -22,22 +22,26 @@ it('剪贴板等待按操作与序号去重，结束后的旧事件不能重新�
   send(4, 1, true); expect(result.current.waiting?.operation).toBe(4);
 });
 
-it('快速操作只保留停止凭据，慢操作展示最新进度，完成和迟到的旧阶段不会闪回', async () => {
+it('普通投递隐藏停止入口，等待素材和分段时只允许停止当前操作', async () => {
   const { result } = renderHook(() => useDeliveryProgress('main'));
   await waitFor(() => expect(listeners.has('delivery-progress')).toBe(true));
   const send = (operation: number, sequence: number, phase: string, current = 0) => act(() => listeners.get('delivery-progress')!({payload:{operation, sequence, phase, current, total:4, waiting:false, recipient:'main'}}));
   vi.useFakeTimers();
   try {
-    send(1,1,'target'); expect(result.current.operation).toBe(1);
+    send(1,1,'target'); expect(result.current.cancelOperation).toBeNull();
     send(1,2,'finished'); act(()=>vi.advanceTimersByTime(500));
     expect(result.current.summary).toBe(''); expect(result.current.operation).toBeNull();
     send(2,1,'filling'); act(()=>vi.advanceTimersByTime(180));
     send(2,2,'image',2); expect(result.current.summary).toBe('');
     act(()=>vi.advanceTimersByTime(320)); expect(result.current.summary).toBe('准备图片 2/4');
+    expect(result.current.cancelOperation).toBe(2);
     send(2,3,'segment',3); expect(result.current.summary).toBe('正在发送 3/4');
+    expect(result.current.cancelOperation).toBeNull();
     send(2,4,'download'); act(() => vi.advanceTimersByTime(1500));
-    expect(result.current.summary).toContain('可停止');
-    send(2,5,'finished'); send(2,3,'segment',3);
+    expect(result.current.cancelOperation).toBe(2);
+    send(2,5,'interval',3); expect(result.current.cancelOperation).toBe(2);
+    send(2,6,'finished'); send(2,3,'segment',3);
+    expect(result.current.cancelOperation).toBeNull();
     expect(result.current.summary).toBe(''); expect(result.current.operation).toBeNull();
   } finally { vi.useRealTimers(); }
 });

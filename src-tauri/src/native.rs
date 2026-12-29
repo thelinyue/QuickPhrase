@@ -210,6 +210,14 @@ pub struct ShortcutBindings {
     phrases: Vec<Phrase>,
     member_epoch: Option<u64>,
 }
+#[cfg(windows)]
+struct DeliveryFocus {
+    operation: u64,
+    start: u32,
+    target: TargetContext,
+    file_paste: Option<ding_talk::FilePaste>,
+}
+
 pub struct NativeState {
     // 仅在本次变量表单存活时允许它接收键鼠输入，其他窗口仍触发投递取消。
     pub variable_window: std::sync::atomic::AtomicI64,
@@ -222,7 +230,8 @@ pub struct NativeState {
     main_dock_delivery: Mutex<Option<(i64, u32)>>,
     pub(crate) delivery_buttons: [RwLock<DeliveryButtons>; 2],
     pub(crate) session_watch: Mutex<Option<(u64, i64, u32)>>,
-    pub(crate) delivery_focus: Mutex<Option<(u64, u32, TargetContext)>>,
+    #[cfg(windows)]
+    delivery_focus: Mutex<Option<DeliveryFocus>>,
     pub settings: RwLock<Settings>,
     // 拖动期间只影响窗口材质，预览值不能进入持久化设置和同步数据。
     blur_preview: Mutex<Option<u8>>,
@@ -327,6 +336,7 @@ impl NativeState {
             delivery_buttons: Default::default(),
             session_watch: Mutex::new(None),
             variable_window: Default::default(),
+            #[cfg(windows)]
             delivery_focus: Mutex::new(None),
             settings: RwLock::new(settings),
             blur_preview: Mutex::default(),
@@ -1670,7 +1680,7 @@ mod platform {
                         .lock()
                         .unwrap()
                         .as_ref()
-                        .is_none_or(|(_, _, target)| window != hwnd(target.focus))
+                        .is_none_or(|watch| window != hwnd(watch.target.focus))
                 };
                 if relevant && !root.0.is_null() {
                     // 会话切换可能复用同一个 HWND。只清除行内临时反馈，待核对回执另行保存。
@@ -1711,7 +1721,18 @@ mod platform {
                 return;
             }
             // 只在已交还原输入位置后监听，排除交接前的迟到事件。即使瞬间切回也不续发。
-            if let Some((_, start, target)) = state.delivery_focus.lock().unwrap().as_ref() {
+            if let Some(watch) = state.delivery_focus.lock().unwrap().as_mut() {
+                let target = &watch.target;
+                // 只允许本次钉钉附件粘贴产生的一个从属窗口接手前台。钩子只核对
+                // Win32 身份，实际调用按钮前由投递线程核对 UIA 会话和控件。
+                if event == EVENT_SYSTEM_FOREGROUND
+                    && watch
+                        .file_paste
+                        .as_mut()
+                        .is_some_and(|paste| paste.observe(target, window, time))
+                {
+                    return;
+                }
                 // 子编辑器失活时，Windows 会先向其顶层窗口报告焦点事件。
                 // 只放行交给本次填写窗的过渡，其他输入控件仍视为用户接管。
                 if event == EVENT_OBJECT_FOCUS
@@ -1720,7 +1741,7 @@ mod platform {
                 {
                     return;
                 }
-                if (time.wrapping_sub(*start) as i32) >= 0
+                if (time.wrapping_sub(watch.start) as i32) >= 0
                     && ((event == EVENT_SYSTEM_FOREGROUND && window != hwnd(target.hwnd))
                         || (event == EVENT_OBJECT_FOCUS
                             && window != hwnd(target.focus)

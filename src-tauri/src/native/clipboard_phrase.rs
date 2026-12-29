@@ -12,6 +12,32 @@ fn escape_html(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn push_text(html: &mut String, text: &str) {
+    html.push_str(
+        &escape_html(text)
+            .replace("\r\n", "\n")
+            .replace('\n', "<br>"),
+    );
+}
+
+fn push_image(html: &mut String, bytes: &[u8], format: image::ImageFormat) {
+    // 部分接收端只提取 alt 文字，不能把图片文件名混入用户正文。
+    let _ = write!(
+        html,
+        "<img alt=\"\" src=\"data:{};base64,{}\">",
+        format.to_mime_type(),
+        Base64Display::new(bytes, &STANDARD)
+    );
+}
+
+fn html_format(html: &str) -> Result<(u32, Vec<u8>)> {
+    let format = unsafe { RegisterClipboardFormatW(windows::core::w!("HTML Format")) };
+    if format == 0 {
+        return Err("无法注册图文剪贴板格式。".into());
+    }
+    Ok((format, clipboard_html(html)))
+}
+
 fn clipboard_html(fragment: &str) -> Vec<u8> {
     const HEAD: &str = "<html><body><!--StartFragment-->";
     const TAIL: &str = "<!--EndFragment--></body></html>";
@@ -63,6 +89,19 @@ fn named_file(
     Ok(target)
 }
 
+pub(super) fn attachment(
+    path: &str,
+    name: &str,
+    staging: &mut Option<TempDir>,
+    temp_root: &Path,
+    index: usize,
+) -> Result<String> {
+    WindowsDriver::readable_file(path)?;
+    let name = crate::team::safe_filename(name);
+    let file = named_file(Path::new(path), &name, staging, temp_root, index)?;
+    Ok(crate::model::external_path(&file))
+}
+
 fn clean_old_copies(root: &Path, keep: Option<&Path>) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
@@ -90,12 +129,28 @@ fn clean_old_copies(root: &Path, keep: Option<&Path>) {
     }
 }
 
-fn prepare_formats(
+/// 原名副本随准备失败自动移除。写入成功后即使按键未提交，也要留给系统剪贴板。
+pub(super) struct PreparedPhrase {
+    pub(super) formats: Formats,
+    pub(super) staging: Option<TempDir>,
+}
+
+pub(super) fn keep_files(staging: Option<TempDir>) {
+    if let Some(staging) = staging {
+        let path = staging.keep();
+        if let Some(root) = path.parent() {
+            clean_old_copies(root, Some(&path));
+        }
+    }
+}
+
+pub(super) fn prepare_formats(
     segments: &[Segment],
     temp_root: &Path,
     cancelled: &AtomicBool,
+    progress: Option<&crate::delivery_feedback::Progress>,
     mut check: impl FnMut() -> Result<()>,
-) -> Result<(Formats, Option<TempDir>)> {
+) -> Result<PreparedPhrase> {
     let mut formats = Formats::new();
     let mut files = Vec::new();
     let mut staging = None;
@@ -113,12 +168,13 @@ fn prepare_formats(
     let single_image = images == 1 && !attachments && !has_text;
     let mut html = String::new();
     let mut remaining = IMAGE_BUDGET;
+    let mut image_index = 0;
     let mut plain_segments = Vec::with_capacity(segments.len());
 
     for segment in segments {
         let mut text_segment = String::new();
         if images > 0 {
-            html.push_str("<div>");
+            html.push_str("<div style=\"white-space:pre-wrap\">");
         }
         for block in &segment.blocks {
             check()?;
@@ -129,14 +185,14 @@ fn prepare_formats(
                     }
                     text_segment.push_str(text);
                     if images > 0 {
-                        html.push_str(
-                            &escape_html(text)
-                                .replace("\r\n", "\n")
-                                .replace('\n', "<br>"),
-                        );
+                        push_text(&mut html, text);
                     }
                 }
                 Block::Image { path, name } => {
+                    image_index += 1;
+                    if let Some(progress) = progress {
+                        progress.stage(Phase::Image, image_index, images);
+                    }
                     let mut bytes = Vec::new();
                     WindowsDriver::readable_file(path)?
                         .take(remaining as u64 + 1)
@@ -147,6 +203,16 @@ fn prepare_formats(
                         .ok_or("剪贴板图片超过 128 MiB，请压缩后再复制。")?;
                     let format =
                         image::guess_format(&bytes).map_err(|_| "无法识别话术图片的格式。")?;
+                    // 图片头有效也可能缺少像素数据。整条话术可读后才允许改写剪贴板。
+                    let decoded = crate::backup::decode_image(&bytes)?;
+                    if single_image {
+                        let mut bitmap_budget = IMAGE_BUDGET;
+                        formats.extend(WindowsDriver::bitmap_formats(
+                            decoded,
+                            &mut bitmap_budget,
+                            cancelled,
+                        )?);
+                    }
                     let name = crate::team::safe_filename(name);
                     let ext = Path::new(&name)
                         .extension()
@@ -168,35 +234,20 @@ fn prepare_formats(
                             format.extensions_str().first().unwrap_or(&"png")
                         )
                     };
-                    let _ = write!(
-                        html,
-                        "<img alt=\"{}\" src=\"data:{};base64,{}\">",
-                        escape_html(&name),
-                        format.to_mime_type(),
-                        Base64Display::new(&bytes, &STANDARD)
-                    );
-                    if single_image {
-                        let mut bitmap_budget = IMAGE_BUDGET;
-                        formats.extend(WindowsDriver::image_formats(
-                            path,
-                            &mut bitmap_budget,
-                            cancelled,
-                        )?);
-                    }
+                    push_image(&mut html, &bytes, format);
                     check()?;
                     let file =
                         named_file(Path::new(path), &name, &mut staging, temp_root, files.len())?;
                     files.push(crate::model::external_path(&file));
                 }
                 Block::File { path, name } => {
-                    WindowsDriver::readable_file(path)?;
-                    if images > 0 {
-                        let _ = write!(html, "<span>[附件：{}]</span>", escape_html(name));
-                    }
-                    let name = crate::team::safe_filename(name);
-                    let file =
-                        named_file(Path::new(path), &name, &mut staging, temp_root, files.len())?;
-                    files.push(crate::model::external_path(&file));
+                    files.push(attachment(
+                        path,
+                        name,
+                        &mut staging,
+                        temp_root,
+                        files.len(),
+                    )?);
                 }
             }
         }
@@ -209,11 +260,7 @@ fn prepare_formats(
         plain_segments.push(text_segment);
     }
     if images > 0 {
-        let format = unsafe { RegisterClipboardFormatW(windows::core::w!("HTML Format")) };
-        if format == 0 {
-            return Err("无法注册图文剪贴板格式。".into());
-        }
-        formats.push((format, clipboard_html(&html)));
+        formats.push(html_format(&html)?);
     }
     if !files.is_empty() {
         formats.push((
@@ -227,7 +274,7 @@ fn prepare_formats(
     if formats.is_empty() {
         return Err("这条话术没有可复制的内容。".into());
     }
-    Ok((formats, staging))
+    Ok(PreparedPhrase { formats, staging })
 }
 
 pub(crate) fn copy_phrase(
@@ -238,29 +285,18 @@ pub(crate) fn copy_phrase(
     mut check: impl FnMut() -> Result<()>,
     validate_phrase: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    let (formats, staging) = prepare_formats(segments, temp_root, cancelled, &mut check)?;
+    let phrase = prepare_formats(segments, temp_root, cancelled, None, &mut check)?;
     // 打开剪贴板之前完成全部格式与内存准备；等待系统锁时继续核对用户是否另行复制。
-    let payload = formats
-        .into_iter()
-        .map(|(format, bytes)| Ok((format, ClipboardMemory::new(&bytes)?)))
-        .collect::<Result<Vec<_>>>()?;
+    let payload = ClipboardPayload::new(&phrase.formats)?;
     let lock = ClipboardLock::open_for_delivery(hwnd(owner), &mut check, || {})?;
     validate_phrase()?;
     check()?;
-    unsafe {
-        EmptyClipboard().map_err(error)?;
-    }
-    for (format, data) in payload {
-        if let Err(error) = data.publish(format) {
-            unsafe {
-                let _ = EmptyClipboard();
-            }
-            return Err(format!("写入话术剪贴板失败，请重试。{error}"));
-        }
-    }
+    payload.publish(&lock)?;
     drop(lock);
-    let keep = staging.map(TempDir::keep);
-    clean_old_copies(temp_root, keep.as_deref());
+    if phrase.staging.is_none() {
+        clean_old_copies(temp_root, None);
+    }
+    keep_files(phrase.staging);
     Ok(())
 }
 
@@ -320,9 +356,10 @@ mod tests {
                 }],
             },
         ];
-        let (formats, staged) =
-            prepare_formats(&segments, dir.path(), &AtomicBool::new(false), || Ok(())).unwrap();
-        let root = staged.unwrap();
+        let cancelled = AtomicBool::new(false);
+        let PreparedPhrase { formats, staging } =
+            prepare_formats(&segments, dir.path(), &cancelled, None, || Ok(())).unwrap();
+        let root = staging.unwrap();
         let paths =
             [("0", "图一.png"), ("1", "资料.txt"), ("2", "图二.png")].map(|(folder, file)| {
                 crate::model::external_path(&root.path().join(folder).join(file))
@@ -330,9 +367,10 @@ mod tests {
         assert_eq!(formats[1], (15, file_bytes(&paths).unwrap()));
         assert_eq!(formats[2], (13, text_bytes("之前\n第二行\n之后")));
         let html = std::str::from_utf8(&formats[0].1).unwrap();
-        let offsets = ["之前<br>第二行", "图一.png", "资料.txt", "图二.png", "之后"]
-            .map(|text| html.find(text).unwrap());
-        assert!(offsets.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(html.find("之前<br>第二行").unwrap() < html.find("<img").unwrap());
+        assert!(html.rfind("<img").unwrap() < html.find("之后").unwrap());
+        assert!(!html.contains("图一.png"));
+        assert!(!html.contains("资料.txt"));
         assert_eq!(html.matches("data:image/png;base64,").count(), 2);
         assert_eq!(fs::read_to_string(&paths[1]).unwrap(), "资料正文");
     }
@@ -348,17 +386,16 @@ mod tests {
                 name: "图.png".into(),
             }],
         }];
-        let (formats, staged) =
-            prepare_formats(&segments, dir.path(), &AtomicBool::new(false), || Ok(())).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let PreparedPhrase { formats, staging } =
+            prepare_formats(&segments, dir.path(), &cancelled, None, || Ok(())).unwrap();
         assert_eq!(formats[0].0, 17); // CF_DIBV5
         assert_eq!(formats[1].0, 8); // CF_DIB
-        assert!(staged.is_none());
+        assert!(staging.is_none());
         segments[0].blocks.push(Block::File {
             path: crate::model::external_path(&dir.path().join("失效.txt")),
             name: "失效.txt".into(),
         });
-        assert!(
-            prepare_formats(&segments, dir.path(), &AtomicBool::new(false), || Ok(())).is_err()
-        );
+        assert!(prepare_formats(&segments, dir.path(), &cancelled, None, || Ok(())).is_err());
     }
 }

@@ -74,7 +74,7 @@ export interface DeliveryReport {
   status: 'submitted' | 'interrupted' | 'failed'; mode?: 'insert' | 'send';
   totalSegments?: number; touchedSegments?: number; interruptedSegment?: number | null;
   completedSegments: number; completedBlocks: number; insertedBreaks?: number;
-  lastStep?: 'none' | 'paste' | 'lineBreak' | 'sendKey' | 'inputChangedOrUncertain';
+  lastStep?: 'none' | 'paste' | 'sendKey' | 'fileConfirm' | 'inputChangedOrUncertain';
   error: string | null; noticeStored?: boolean; noticeId?: number;
 }
 export function deliverySummary(message: string, status: 'failed' | 'interrupted') {
@@ -82,7 +82,7 @@ export function deliverySummary(message: string, status: 'failed' | 'interrupted
   const first = message.split(/[。；\n]/)[0];
   if (/已提交 .*段/.test(first)) return first;
   if (/发送结果待核对/.test(first)) return '请核对消息是否已发送';
-  if (/已粘贴，请检查输入框|未能确认文字已粘贴|无法确认话术已粘贴|粘贴按键结果待核对/.test(first)) return '请检查输入框内容';
+  if (/已提交粘贴，请检查输入框|已粘贴，请检查输入框|未能确认文字已粘贴|无法确认话术已粘贴|粘贴按键结果待核对/.test(first)) return '请检查输入框内容';
   if (/未能识别聊天输入框|请完整显示企微聊天窗口|请点击聊天输入框后重试/.test(first)) return first;
   if (/会话已切换/.test(first)) return '会话已切换，已停止发送';
   if (/剪贴板已更新|剪贴板已变化/.test(first)) return '剪贴板已变化，发送已停止';

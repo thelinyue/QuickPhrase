@@ -1,5 +1,60 @@
 # 闪语验收记录
 
+## 钉钉附件与两端共享话术复验（2026-12-30）
+
+闪语 0.5.4 Debug 使用独立测试库、独立窗口和 Enter 发送键。实机为企业微信 5.0.16.6016 的文件传输助手和钉钉 9.0.18.261221001 的文件小助手。两轮共覆盖 28 个场景，核对本机气泡、文件卡片和输入区。接收设备到达、已读和文件下载未核验。[逐项记录与中断对照](../.build/chat-final-20261230-0136/report.json)
+
+本机闪云使用两个独立测试账号。来源账号发布共享库并单独授权一个个人分类，接收账号以只读成员身份订阅。核对共享库与成员引用、缓存文件和接收方个人库后，从各自分类点击发送。两端共 12 个共享来源场景，均看到图文和原名附件。第一轮分别发送图文、文字加附件，第二轮把文字、图片、文字、附件放在同一段。[共享库入口](../.build/chat-final-20261230-0136/team-source.png) · [成员只读入口](../.build/chat-final-20261230-0136/member-source.png) · [来源与缓存](../.build/chat-final-20261230-0136/sources.json)
+
+| 来源 | 企业微信同段图文与附件 | 钉钉同段图文与附件 |
+| --- | --- | --- |
+| 共享库 | [图文](../.build/chat-final-20261230-0136/wx-teamCombined-start.png) · [附件](../.build/chat-final-20261230-0136/wx-teamCombined-card.png) | [前文](../.build/chat-final-20261230-0136/dd-teamCombined-start.png) · [图片、后文和附件](../.build/chat-final-20261230-0136/dd-teamCombined.png) |
+| 共享者个人分类 | [图文](../.build/chat-final-20261230-0136/wx-memberCombined-start.png) · [附件](../.build/chat-final-20261230-0136/wx-memberCombined-card.png) | [前文](../.build/chat-final-20261230-0136/dd-memberCombined-start.png) · [图片、后文和附件](../.build/chat-final-20261230-0136/dd-memberCombined.png) |
+
+钉钉对照中，文本附件的「输入文字发送」禁用，「直接发送」只提交文件，正文留在主输入框。修复后先提交图文，再核对确认框和收件会话提交文件。新文件实测两张附件卡片齐全。文件在前时，确认后立刻粘贴后文曾出现文字早于卡片显示，恢复同段组间 300ms 读取时间后，新文件、后续正文和下一段依次出现。[确认框](../.build/chat-recheck-20261230-0058/dd-before-confirm.png) · [原稿](../.build/chat-recheck-20261230-0058/dd-button-text.png) · [直发图文](../.build/chat-live-20261230-0120/dd-rich.png) · [文字与附件](../.build/chat-live-20261230-0120/dd-file.png) · [文件在前](../.build/chat-final-20261230-0136/dd-flow-file.png) · [后文与下一段](../.build/chat-final-20261230-0136/dd-flow.png)
+
+首轮钉钉双文件有一次在准备阶段取消，剪贴板序号未变，具体触发原因未定位。重新触发及第二轮新文件复测均成功。重复文件另触发「文件已存在」，后续段停止，由验收人员取消提示。复制后手动 Ctrl+V 与添加到输入区都只出现客户端原生的文件列表或确认框，手动粘贴前后序号一致，钉钉截图一致，企微仅有光标闪烁差异。两端均核对两段插入、90 行插入全文和长文直发末行，结束时两边输入区均为空。[额外弹窗](../.build/chat-live-20261230-0120/dd-duplicate.png) · [企微手动粘贴](../.build/chat-final-20261230-0136/wx-mixed-manual.png) · [企微插入](../.build/chat-final-20261230-0136/wx-mixed-insert.png) · [钉钉手动粘贴](../.build/chat-final-20261230-0136/dd-mixed-manual.png) · [钉钉插入](../.build/chat-final-20261230-0136/dd-mixed-insert.png)
+
+Windows 隔离宿主、WebView2 和本机闪云复验共 6 组 58 项。共享附件直发曾带出缓存编号，修复后共享库与成员直发均核对原名和内容。缓存专项一次在成员 J+H 变量填写交接时未恢复原光标，宿主保留触发文字，清理、粘贴和发送事件均为零，整组复跑通过。[混合剪贴板 6 项](../.build/native-1798566409252/report.json) · [发送回归 6 项](../.build/native-1798566440457/report.json) · [企微宿主 15 项](../.build/native-1798566470229/report.json) · [混合发送 1 项](../.build/native-1798566505739/report.json) · [成员 13 项](../.build/member-1798566674637/report.json) · [缓存 17 项](../.build/cache-1798566758325/report.json)
+
+## 修复前的企微与钉钉本人助手实测（2026-12-30）
+
+闪语 0.5.4 Debug 使用独立测试库，主窗口独立显示，发送键为 Enter。分别打开企业微信 5.0.16.6016「文件传输助手」与钉钉 9.0.18.261221001「文件小助手」。通过话术菜单执行复制、添加到输入区，通过鼠标点击发送按钮直发。共 14 个场景，核对本机输入框和发送端气泡，接收设备上的到达与已读状态未核验。[逐项记录](../.build/chat-accept-20261230-0018/report.json)
+
+| 场景 | 企业微信 | 钉钉 |
+| --- | --- | --- |
+| 添加两段文字 | [换行正确](../.build/chat-accept-20261230-0018/wx-multi.png) | [换行正确](../.build/chat-accept-20261230-0018/dd-multi.png) |
+| 添加 90 行长文 | [全文比对一致](../.build/chat-accept-20261230-0018/wx-long.png) | [全文比对一致](../.build/chat-accept-20261230-0018/dd-long.png) |
+| 复制文字、图片和附件后手动 Ctrl+V | [输入框显示图片和附件](../.build/chat-accept-20261230-0018/wx-mixed-manual.png) | [弹出两项文件确认框](../.build/chat-accept-20261230-0018/dd-mixed-manual.png) |
+| 添加同一混合话术 | [与手动粘贴一致](../.build/chat-accept-20261230-0018/wx-mixed-insert.png) | [与手动粘贴一致](../.build/chat-accept-20261230-0018/dd-mixed-insert.png) |
+| 直发 90 行长文 | [气泡可见第 90 行](../.build/chat-accept-20261230-0018/wx-long-sent.png) | [气泡可见第 90 行](../.build/chat-accept-20261230-0018/dd-long-sent.png) |
+| 直发文字、图片、文字 | [图片和前后文字均可见](../.build/chat-accept-20261230-0018/wx-rich-sent.png) | [气泡缺图，仅有前后文字](../.build/chat-accept-20261230-0018/dd-rich-sent.png) |
+| 直发文字和附件 | [文字](../.build/chat-accept-20261230-0018/wx-file-text.png)与[附件卡片](../.build/chat-accept-20261230-0018/wx-file-box.png)分别出现 | [文件确认框](../.build/chat-accept-20261230-0018/dd-confirm.png)取得焦点，投递中断，[正文留在输入框](../.build/chat-accept-20261230-0018/dd-file-draft.png) |
+
+混合话术的系统剪贴板同时有完整纯文字、HTML 和两个文件。两端手动 Ctrl+V 前后序号一致，接收端均选择文件列表，因此手动粘贴和添加到输入区都只显示图片和附件。
+
+钉钉图文另做三次对照。单独粘贴含内嵌图片的 HTML，等编辑框显示图片后按 Enter，气泡仍只显示文字。换成本地图片地址结果相同。分次粘贴文字、系统位图和文字，再按一次 Enter，气泡保留完整图文。位图对照由验收工具执行，当时钉钉直发仍走 HTML。[内嵌图草稿](../.build/chat-accept-20261230-0018/dd-html-draft.png) · [发送后](../.build/chat-accept-20261230-0018/dd-rich-control-sent.png) · [本地图草稿](../.build/chat-accept-20261230-0018/dd-local-draft.png) · [发送后](../.build/chat-accept-20261230-0018/dd-local-sent.png) · [位图草稿](../.build/chat-accept-20261230-0018/dd-bitmap-draft.png) · [位图发送后](../.build/chat-accept-20261230-0018/dd-bitmap-sent.png)
+
+企微期间两次要求手机安全验证。恢复后重新核对会话和原测试草稿，确认上一次长文直发在点击前中断，随后完成实发。验收结束时两个输入框均为空，钉钉测试文件确认框已取消，剪贴板已恢复原有数据格式。本人助手中的实发记录保留。
+
+## 添加到输入区一次粘贴（2026-12-30，本地开发版）
+
+修改前，两段图文和附件在优先接收文件的宿主触发 4 次粘贴，另一条两段图文在优先读文字的宿主触发 5 次。改后两种宿主各收到一次 Ctrl+V，均未收到发送键。文件列表含图片和原名附件，纯文字按换行合并并替换原选区。切换宿主的格式偏好后手动粘贴，剪贴板序号保持一致，读到的 HTML 与同一话术主动复制的结果一致。宿主忽略粘贴时也仅提交一次。[文件优先复现](../.build/native-1798559151065/report.json) · [文字优先复现](../.build/native-1798559168328/report.json) · [混合剪贴板 6 项](../.build/native-1798560381873/report.json) · [模拟企微 15 项](../.build/native-1798559746088/report.json)
+
+另测右键插入多段正文、单图位图、文件双击与失效、填写变量、一次插入两个未执行段、焦点切换、等待时新复制和损坏图片。直接发送按原顺序分组并逐段提交。[草稿与剩余段](../.build/native-1798559781618/report.json) · [单图](../.build/native-1798559817164/report.json) · [文件库](../.build/native-1798560204775/report.json) · [剪贴板等待](../.build/native-1798559860741/report.json) · [释放后继续](../.build/native-1798560419925/report.json) · [直接发送](../.build/native-1798560410540/report.json) · [发送回归](../.build/native-1798559831128/report.json)
+
+本次在 Windows 隔离桌面使用 WebView2、系统剪贴板、测试输入宿主和本机闪云，15 组共 71 项通过。[吸附投递](../.build/native-1798559882713/report.json) · [双键替换](../.build/shortcuts-1798560100137/native-report.json) · [快捷键发送](../.build/shortcuts-1798560136074/native-report.json) · [序号与搜索](../.build/shortcuts-1798560521154/native-report.json) · [成员共享 13 项](../.build/member-1798559915248/report.json) · [缓存与投递 16 项](../.build/cache-1798560215146/report.json)
+
+## 长话术投递与混合话术复制（2026-12-29，本地开发版）
+
+隔离宿主在粘贴九十行文字后把光标移到输入框外，原版本在已粘贴、尚未按发送键时报告“企微输入位置已变化”。改后纯文字仅收到一次粘贴和一次发送键，长文后跟图片和末尾文字也按顺序完成。另测选区替换、只读框、密码框、搜索框、宿主忽略粘贴及复制图文。企业微信 5.0.16.6016 实机停在登录页，以上由模拟企微布局的 Windows 宿主验证。[原问题](../.build/native-1798552399732/report.json) · [长文加图复现](../.build/native-1798555264218/report.json) · [修复后 14 项](../.build/native-1798558698019/report.json)
+
+此前在钉钉 9.0.18.261221001 文件小助手观察到，多种剪贴板格式并存时可能只接收文件、图片或文字。本次取消混合话术对 Ctrl+V 的接管后，在 Windows 隔离桌面从右键菜单复制正文和附件，优先读文件的宿主每次按键只收到原名附件，核对文件内容通过。按住 V 连续产生三次按键，宿主收到三次粘贴。优先读文字的模拟企微宿主粘贴图文时只插入正文。各次粘贴前后及读取时的剪贴板序号一致。另测改复制其他内容、主动插入图文、直接发送和吸附点击。[改动前序号变化](../.build/native-1798558458997/report.json) · [混合剪贴板 3 项](../.build/native-1798558677721/report.json) · [吸附投递](../.build/native-1798558731864/report.json)
+
+原生鼠标连续交替点击两条话术，Win32 和 WinForms 各 100 次均按顺序接收，点击到宿主收到发送键的 P95 分别为 20 和 23 毫秒。快捷键候选确认 30 次的 P95 为 18 毫秒。五个入口在宿主忽略粘贴时仍各提交一次发送键。以上计时截至隔离宿主接收按键。输入法专项使用微信输入法，隔离桌面上的微软拼音未建立组字状态。[Win32](../.build/native-1798557320034/report.json) · [WinForms](../.build/native-1798557348757/report.json) · [快捷键](../.build/shortcuts-1798557279662/native-report.json) · [输入法与接管](../.build/ime-1798554556748/paste-waits.json) · [斜杠清理](../.build/ime-1798554906430/report.json)
+
+主窗 11 种投递场景各 3 轮及 7 套主题最小窗口反馈共 40 项通过。目标变化会清掉原行图标，部分执行后的失焦场景以底栏的中断回执计时，并核对实际按键、剩余段和失焦原因。另测忙时重复点击、素材损坏、用户接管、草稿恢复、吸附窗口切换和剪贴板等待期间的新复制。[主窗 40 项](../.build/native-1798557644075/report.json) · [发送回归](../.build/native-1798557012391/report.json) · [草稿恢复](../.build/native-1798557041928/report.json) · [吸附投递](../.build/native-1798557076708/report.json) · [剪贴板等待](../.build/native-1798557249445/report.json)
+
 ## 常驻更新、共享话术与预览（2026-12-29，本地开发版）
 
 更新调度用模拟时间覆盖 12 个六小时间隔、睡眠跨周期、任务互斥、失败退避及重启后按版本提醒。回环商店对同版本和较低版本各只接收一次查询，对更高版本验证签名材料。前端覆盖弹窗占用、手动查看、检查失败和体验版。隔离客户端向本机商店并发发起两次手动检查，仅产生一次请求，重启保留检查时间与关闭状态。[更新窗口与本机设置](../.build/updater-1798526901540/report.json)

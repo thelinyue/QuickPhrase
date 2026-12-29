@@ -28,6 +28,18 @@ const check = async (label, work) => { await work(); checks.push(label); console
 const startServer = () => spawn(serverExe, [], { cwd: repo, windowsHide: true, stdio: 'ignore', env: { ...process.env, QUICKPHRASE_DATA_DIR: path.join(evidence, 'server'), QUICKPHRASE_LISTEN: `127.0.0.1:${apiPort}`, QUICKPHRASE_ADMIN_USERNAME: 'qa-admin', QUICKPHRASE_ADMIN_PASSWORD: initial } });
 const api = async (who, method, route, body) => { const response = await fetch(`${base}/api/${route}`, { method, headers: { ...(tokens[who] ? { Authorization: 'Bearer ' + tokens[who] } : {}), 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); assert.ok(response.ok, `接口返回 ${response.status}`); return response.json(); };
 const invoke = (cmd, args = {}, view = page) => view.evaluate(({ cmd, args }) => window.__TAURI_INTERNALS__.invoke(cmd, args), { cmd, args });
+// 该宿主优先处理文件列表。核对同一份剪贴板仍可按纯文本读取正文。
+async function assertMemberPaste(result, native) {
+  const events = result.events.filter(e => e.kind.startsWith('paste-') || e.kind === 'send');
+  assert.deepEqual(events.map(e => e.kind), ['paste-files']);
+  assert.equal(events[0].value.length, 2);
+  const [picture, attachment] = events[0].value;
+  assert.equal(path.extname(picture), '.png');
+  assert.equal(path.basename(attachment), '原附件.txt');
+  assert.equal(await fs.readFile(attachment, 'utf8'), 'member-attachment');
+  assert.equal((await native(['-ClipboardExpected', '成员联调内容'])).clipboardMatches, true);
+}
+
 // 重启回归必须直接按系统键；读取偏好字符串不能证明绑定已进入原生监听表。
 async function memberCandidate(expected = true, letters = false, invalidate, deliver = false) {
   const run = promisify(execFile), events = path.join(evidence, 'restart-host.json'), controls = path.join(evidence, 'restart-control.json');
@@ -80,9 +92,9 @@ async function memberCandidate(expected = true, letters = false, invalidate, del
       const report = await invoke('submit_shortcut_candidate', { index: 0, mode: 'insert' });
       assert.equal(report.status, 'submitted', report.error); assert.equal(report.completedBlocks, 3);
       const result = await until(async () => JSON.parse(await fs.readFile(events, 'utf8')), value => value.events.some(e => e.kind === 'paste-files'));
-      assert.equal(result.draft, '已有草稿：成员联调内容');
+      assert.equal(result.draft, '已有草稿：');
       assert.equal(result.events.filter(e => e.kind === (keyboard ? 'trigger-backspace' : 'trigger-clear')).length, keyboard ? 2 : 1);
-      for (const kind of ['paste-text', 'paste-image', 'paste-files']) assert.equal(result.events.filter(e => e.kind === kind).length, 1);
+      await assertMemberPaste(result, native);
       await fs.writeFile(path.join(evidence, 'member-replacement.json'), JSON.stringify({ report, result }, null, 2));
     } else if (invalidate) {
       await invalidate();
@@ -272,7 +284,7 @@ async function verify() {
     });
     return;
   }
-  await check('分享话术个人快捷键独立保存，同键候选插入完整图文和附件', async () => {
+  await check('分享话术个人快捷键独立保存，同键候选一次粘贴图文和附件', async () => {
     const epoch = (await invoke('get_team_status')).sessionEpoch;
     const bind = shortcut => invoke('save_member_shortcut', { id: oldKey, shortcut, sessionEpoch: epoch });
     await assert.rejects(invoke('save_member_shortcut', { id: oldKey, shortcut: 'Ctrl+K', sessionEpoch: epoch - 1 }));
@@ -305,7 +317,7 @@ async function verify() {
       const index = payload.phrases.findIndex(p => p.id === oldKey); assert.ok(index >= 0);
       await invoke('submit_shortcut_candidate', { index, mode: 'insert' });
       const result = await until(async () => JSON.parse(await fs.readFile(events, 'utf8')), data => data.events.some(event => event.kind === 'paste-files'));
-      assert.deepEqual(result.events.map(event => event.kind).filter(kind => kind === 'send' || kind.startsWith('paste-')), ['paste-text', 'paste-image', 'paste-files']);
+      await assertMemberPaste(result, native);
       await native(['-Action', 'key', '-Key', '122', '-Ctrl', '-Shift']); await until(() => invoke('get_shortcut_candidates'));
       await bind(''); assert.equal(await invoke('get_shortcut_candidates'), null);
       await bind('Ctrl+Shift+F11');
@@ -340,7 +352,7 @@ async function verify() {
     for (const scope of ['private', 'all']) { const hits = await invoke('search_scoped_content', { query: '成员验收', scope }); assert.equal(hits.length, 1); assert.equal(hits[0].phrase.contentRef.source, 'member'); assert.match(hits[0].sourceLabel, /001/); }
     await until(() => invoke('get_member_view'), v => v.phrases[0].ready); assert.equal((await invoke('get_library')).phrases.length, 1);
   });
-  if (!verifyIme) await check('成员双键候选共用范围替换，首块清理一次且文字图片附件各投递一次', async () => {
+  if (!verifyIme) await check('成员双键候选只清理触发范围，文字图片附件共用一次粘贴', async () => {
     const epoch = (await invoke('get_team_status')).sessionEpoch;
     await invoke('save_member_shortcut', { id: oldKey, shortcut: 'Y+C', sessionEpoch: epoch });
     try { await memberCandidate(true, true, undefined, true); }

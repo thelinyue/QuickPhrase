@@ -30,12 +30,6 @@ export function useDeliveryProgress(window: 'main' | 'common-dock') {
   const latest = useRef({ operation: 0, sequence: 0 });
   const [waiting, setWaiting] = useState<DeliveryProgress | null>(null);
   const [operation, setOperation] = useState<number | null>(null);
-  const [slow, setSlow] = useState(false);
-  useEffect(() => {
-    if (!operation) return;
-    const timer = setTimeout(() => setSlow(true), 2000);
-    return () => { clearTimeout(timer); setSlow(false); };
-  }, [operation]);
   useEffect(() => {
     let disposed = false; let stop: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined, detail: DeliveryProgress | null = null;
@@ -58,5 +52,9 @@ export function useDeliveryProgress(window: 'main' | 'common-dock') {
     }).then(fn => { if (disposed) fn(); else stop = fn; }).catch(() => {});
     return () => { disposed = true; clearTimeout(timer); stop?.(); };
   }, [window]);
-  return { operation, waiting, summary: waiting ? status(waiting, window === 'common-dock') + (slow && !waiting.current ? ' · 可停止' : '') : '', dismissWaiting: () => setWaiting(null) };
+  // 按键提交后无法撤回。只在仍有实际等待时提供停止入口，并绑定显示中的操作。
+  const cancellable = waiting && (waiting.waiting || waiting.phase === 'download' || waiting.phase === 'assets'
+    || waiting.phase === 'image' || waiting.phase === 'interval');
+  return { operation, waiting, cancelOperation: cancellable ? waiting.operation : null,
+    summary: waiting ? status(waiting, window === 'common-dock') : '', dismissWaiting: () => setWaiting(null) };
 }
