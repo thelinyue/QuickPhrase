@@ -9,7 +9,7 @@ import { SettingInput, useSettingsCommit, useSettingsPreparation } from './setti
 
 export interface UpdateConfig { automatic: boolean; route: 'default' | 'backup' | 'custom' | 'direct'; customProxy: string; storeUrl?: string }
 export interface UpdateStatus {
-  manualInstallAvailable?: boolean; startupRelease?: boolean; manualOnly?: boolean; checkSource?: string; checkError?: string;
+  manualInstallAvailable?: boolean; promptDue?: boolean; manualOnly?: boolean; checkSource?: string; checkError?: string;
   config: UpdateConfig; phase: 'idle' | 'checking' | 'available' | 'current' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error';
   release: { version: string; notes: string } | null; downloaded: number; total: number | null; message: string; lastCheck: number; revision: number;
 }
@@ -138,7 +138,7 @@ export function UpdateSettings({ location }: { location?: { target: string } }) 
     if (!await prepare() || !await flushConfig()) return;
     const next = await call<UpdateStatus>('check_update');
     accept(next);
-    if (next.release && ['available', 'ready'].includes(next.phase)) await openWindow('update');
+    if (!next.checkError && next.release && ['available', 'ready'].includes(next.phase)) await openWindow('update');
   });
   const phase = status?.phase;
   const checking = phase === 'checking';
@@ -163,8 +163,9 @@ export function UpdateSettings({ location }: { location?: { target: string } }) 
   {config && <section id="update-preferences" className="setting-block">
     <div className="settings-section-heading">
       <Button ref={preferences} variant="text" data-setting="updatePreferences" aria-expanded={showConfig} aria-controls="update-config" onClick={() => setShowConfig(!showConfig)}>更新设置</Button>
-      {status?.manualOnly ? <span>体验版仅手动检查</span> : <label><input type="checkbox" disabled={busy} checked={config.automatic} onChange={e => { void edit({ automatic: e.target.checked }); }} />启动时自动检查更新</label>}
+      {status?.manualOnly ? <span>体验版仅手动检查</span> : <label><input type="checkbox" disabled={busy} checked={config.automatic} onChange={e => { void edit({ automatic: e.target.checked }); }} />自动检查更新</label>}
     </div>
+    {!status?.manualOnly && config.automatic && <p className="settings-hint">启动时及运行期间每 6 小时检查一次</p>}
     <fieldset id="update-config" hidden={!showConfig} disabled={busy} className="update-config">
       <label>工具商店<SettingInput type="url" label="工具商店" value={config.storeUrl ?? ''} placeholder="http://192.168.101.104:9863" onEdit={value => { void mark({ storeUrl: value }); }} save={value => edit({ storeUrl: value })}/></label>
       <label>下载线路<select ref={routeControl} data-setting="updateRoute" aria-label="下载线路" value={config.route} onChange={e => { void edit({ route: e.target.value as UpdateConfig['route'] }); }}>
@@ -238,29 +239,26 @@ export function UpdateWindow() {
   </section>;
 }
 
-/** 主窗口共享版本快照。启动提示只消费一次，标题栏角标提供后续查看入口。 */
-export function UpdateBadge({ allowStartupPrompt = false }: { allowStartupPrompt?: boolean }) {
+/** 主窗口共享版本快照。提醒间隔由原生层按版本记录，标题栏角标随已验证候选保留。 */
+export function UpdateBadge({ allowPrompt = false }: { allowPrompt?: boolean }) {
   const { status } = useUpdateStatus();
   const current = useCurrentVersion();
   const [error, setError] = useState('');
-  const prompted = useRef(false);
-  const canPrompt = allowStartupPrompt && !status?.manualOnly && status?.startupRelease && ['available', 'ready'].includes(status.phase) && !!status.release;
+  const promptVersion = allowPrompt && status?.config.automatic && !status.manualOnly && status.promptDue
+    && ['available', 'ready'].includes(status.phase) ? status.release?.version : undefined;
   useEffect(() => {
-    if (!canPrompt || prompted.current) return;
+    if (!promptVersion) return;
     const main = getCurrentWindow();
     let disposed = false;
     let stop: (() => void) | undefined;
     let checking = false;
     const show = () => {
-      if (disposed || prompted.current || checking || document.querySelector('dialog[open]')) return;
+      if (disposed || checking || document.querySelector('dialog[open]')) return;
       checking = true;
       // WebView2 可在窗口隐藏时仍报告文档有焦点，启动提示以原生窗口状态为准。
       void Promise.all([main.isVisible(), main.isFocused(), call<{ pending: boolean }>('get_usage_guide_state')]).then(([visible, focused, guide]) => {
-        if (disposed || prompted.current || !visible || !focused || guide.pending || document.querySelector('dialog[open]')) return;
-        return openWindow('update').then(() => {
-          prompted.current = true;
-          observer.disconnect();
-        });
+        if (disposed || !visible || !focused || guide.pending || document.querySelector('dialog[open]')) return;
+        return openWindow('update', promptVersion);
       }).catch(e => { if (!disposed) setError(String(e)); }).finally(() => { checking = false; });
     };
     // 同窗弹窗关闭后可能不会产生原生焦点事件，提示只能在页面空闲时补弹。
@@ -283,9 +281,9 @@ export function UpdateBadge({ allowStartupPrompt = false }: { allowStartupPrompt
       window.removeEventListener('focus', show);
       document.removeEventListener('visibilitychange', show);
     };
-  }, [canPrompt]);
+  }, [promptVersion]);
   const version = current.startsWith('v') ? current : '';
   if (!status?.release || status.manualOnly) return <span className="main-brand" data-tauri-drag-region><strong data-tauri-drag-region>闪语</strong>{version && <span className="brand-version" data-tauri-drag-region>{version}</span>}</span>;
   const hint = `当前版本 ${current}\n最新版本 v${status.release.version}\n点击查看并升级`;
-  return <span className="brand-update" role="status"><Button variant="ghost" className="main-brand brand-update-button" title={error || hint} aria-label={hint} onClick={() => { setError(''); void openWindow('update').then(() => { prompted.current = true; }).catch(e => setError(String(e))); }}><strong>闪语</strong>{version && <span className="brand-version">{version}</span>}<span className="brand-update-badge" aria-hidden="true">新</span></Button></span>;
+  return <span className="brand-update" role="status"><Button variant="ghost" className="main-brand brand-update-button" title={error || hint} aria-label={hint} onClick={() => { setError(''); void openWindow('update').catch(e => setError(String(e))); }}><strong>闪语</strong>{version && <span className="brand-version">{version}</span>}<span className="brand-update-badge" aria-hidden="true">新</span></Button></span>;
 }

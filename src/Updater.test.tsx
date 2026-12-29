@@ -146,9 +146,20 @@ it('手动检查到新版从关于页打开同一个独立更新窗口', async (
   expect(screen.queryByText('优化')).toBeNull();
 });
 
+it('手动检查遇到网络错误时保留已验证版本供查看，并显示错误', async () => {
+  const saved = { ...initial, phase: 'available' as const, release: { version: '1.0.0', notes: '' } };
+  vi.mocked(call).mockImplementation(async command => command === 'check_update'
+    ? { ...saved, revision: 2, checkError: '检查超时' } : saved);
+  render(<UpdateSettings />);
+  fireEvent.click(await screen.findByRole('button', { name: '检查更新' }));
+  await screen.findByText('检查超时');
+  expect(openWindow).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: '查看更新' })).toBeTruthy();
+});
+
 it('体验版保留手动检查入口，恢复已有更新状态时不自动弹窗或显示角标', async () => {
-  const saved: UpdateStatus = { ...initial, manualOnly: true, phase: 'ready', startupRelease: true, release: { version: '1.0.0', notes: '' } };
-  render(<UpdateBadge allowStartupPrompt />);
+  const saved: UpdateStatus = { ...initial, manualOnly: true, phase: 'ready', promptDue: true, release: { version: '1.0.0', notes: '' } };
+  render(<UpdateBadge allowPrompt />);
   await mount(saved);
   publish({ ...saved, revision: 2 });
   expect(screen.queryByRole('checkbox')).toBeNull();
@@ -203,23 +214,27 @@ it('下载和稍后安装期间持续显示标题栏角标', async () => {
   expect(screen.getByRole('button', { name: /最新版本 v0.2.7/ })).toBeTruthy();
 });
 
-it('启动提示等待当前弹窗关闭，只自动打开一次独立更新窗口', async () => {
+it('提醒等待弹窗关闭，同一版本去重且更高版本可再次提醒', async () => {
   const release = { version: '0.2.7', notes: '## 修复\n- 修复发送状态' };
-  const available: UpdateStatus = { ...initial, startupRelease: true, phase: 'available', release };
+  const available: UpdateStatus = { ...initial, promptDue: true, phase: 'available', release };
   vi.mocked(call).mockImplementation(async name => name === 'get_usage_guide_state' ? { pending: false }
     : name === 'download_update' ? { ...available, phase: 'downloading', revision: 2 } : available);
   const existing = document.createElement('dialog');
   existing.open = true;
   document.body.append(existing);
   try {
-    render(<UpdateBadge allowStartupPrompt />);
+    render(<UpdateBadge allowPrompt />);
     await screen.findByRole('button', { name: /最新版本 v0.2.7/ });
     expect(screen.queryByText('发现新版本')).toBeNull();
     existing.remove();
-    await waitFor(() => expect(openWindow).toHaveBeenCalledWith('update'));
+    await waitFor(() => expect(openWindow).toHaveBeenCalledWith('update', release.version));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(call).not.toHaveBeenCalledWith('download_update');
-    publish({ revision: 3, phase: 'available', startupRelease: true, release });
+    publish({ revision: 3, phase: 'available', promptDue: true, release });
     expect(openWindow).toHaveBeenCalledTimes(1);
+    publish({ revision: 4, phase: 'available', promptDue: false, release });
+    publish({ revision: 5, phase: 'available', promptDue: true, release: { ...release, version: '0.2.8' } });
+    await waitFor(() => expect(openWindow).toHaveBeenLastCalledWith('update', '0.2.8'));
+    expect(openWindow).toHaveBeenCalledTimes(2);
   } finally { existing.remove(); }
 });

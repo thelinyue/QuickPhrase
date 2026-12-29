@@ -19,6 +19,9 @@ use std::{
 use tauri::{Emitter, Manager, State};
 use tokio_util::sync::CancellationToken;
 
+const CHECK_INTERVAL: u64 = 6 * 3600;
+const REMINDER_INTERVAL: u64 = 24 * 3600;
+const RETRIES: [u64; 3] = [15 * 60, 3600, 3 * 3600];
 const META: &str = "githubUpdater";
 const CACHE_PREFIX: &str = "QuickPhrase-update-cache-";
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -26,6 +29,8 @@ const CACHE_PREFIX: &str = "QuickPhrase-update-cache-";
 struct Preferences {
     config: Config,
     last_check: u64,
+    last_success: u64,
+    reminders: std::collections::BTreeMap<String, u64>,
     cached: Option<CachedPackage>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -46,7 +51,7 @@ pub struct Status {
     last_check: u64,
     revision: u64,
     manual_install_available: bool,
-    startup_release: bool,
+    prompt_due: bool,
     manual_only: bool,
     check_source: String,
     check_error: String,
@@ -62,10 +67,15 @@ struct Inner {
     ready: Option<ReadyPackage>,
     manual_path: Option<PathBuf>,
     cancel: CancellationToken,
+    next_check: u64,
+    failures: usize,
 }
 /// 每次状态变化在同一把锁内递增序号，前端丢弃迟到的快照，避免进度倒退。
-pub struct Updater(Mutex<Inner>);
+pub struct Updater(Mutex<Inner>, tokio::sync::Notify);
 impl Updater {
+    pub fn wake(&self) {
+        self.1.notify_one();
+    }
     pub fn new(store: &Store, version: &semver::Version) -> Self {
         let loaded = private_local::meta(store, META)
             .and_then(|value| {
@@ -95,40 +105,91 @@ impl Updater {
             },
             ..Preferences::default()
         });
-        Self(Mutex::new(Inner {
-            status: Status {
-                config: preferences.config.clone(),
-                phase: if preferences.cached.is_some() {
-                    "checking"
-                } else {
-                    "idle"
-                }
-                .into(),
+        Self(
+            Mutex::new(Inner {
+                status: Status {
+                    config: preferences.config.clone(),
+                    phase: if preferences.cached.is_some() {
+                        "checking"
+                    } else {
+                        "idle"
+                    }
+                    .into(),
+                    release: None,
+                    downloaded: 0,
+                    total: None,
+                    message,
+                    last_check: preferences.last_check,
+                    revision: 0,
+                    manual_install_available: false,
+                    prompt_due: false,
+                    manual_only: !version.pre.is_empty(),
+                    check_source: String::new(),
+                    check_error: String::new(),
+                },
+                preferences,
                 release: None,
-                downloaded: 0,
-                total: None,
-                message,
-                last_check: preferences.last_check,
-                revision: 0,
-                manual_install_available: false,
-                startup_release: false,
-                manual_only: !version.pre.is_empty(),
-                check_source: String::new(),
-                check_error: String::new(),
-            },
-            preferences,
-            release: None,
-            ready: None,
-            manual_path: None,
-            cancel: CancellationToken::new(),
-        }))
+                ready: None,
+                manual_path: None,
+                cancel: CancellationToken::new(),
+                next_check: 0,
+                failures: 0,
+            }),
+            tokio::sync::Notify::new(),
+        )
     }
 }
 impl Inner {
+    fn automatic(&self) -> bool {
+        !self.status.manual_only && self.preferences.config.automatic
+    }
+    fn reminder_at(&self) -> Option<u64> {
+        if !self.automatic() || !matches!(self.status.phase.as_str(), "available" | "ready") {
+            return None;
+        }
+        let version = &self.status.release.as_ref()?.version;
+        Some(
+            self.preferences
+                .reminders
+                .get(version)
+                .map_or(0, |time| time.saturating_add(REMINDER_INTERVAL)),
+        )
+    }
+    fn wait_seconds(&self, at: u64) -> Option<u64> {
+        if !self.automatic() || self.busy() {
+            return None;
+        }
+        // 已发布的到期提醒由主窗等到空闲再展示，不能导致后台计时器反复立即唤醒。
+        let deadline = self
+            .reminder_at()
+            .filter(|_| !self.status.prompt_due)
+            .map_or(self.next_check, |due| due.min(self.next_check));
+        Some(deadline.saturating_sub(at))
+    }
+    fn checked(&mut self, at: u64, success: bool) {
+        let delay = if success {
+            self.preferences.last_success = at;
+            self.failures = 0;
+            // 分散同一批开机的客户端请求，重试时间仍按固定退避计算。
+            CHECK_INTERVAL + (std::process::id() as u64 % 121)
+        } else {
+            let delay = RETRIES
+                .get(self.failures)
+                .copied()
+                .unwrap_or(CHECK_INTERVAL);
+            self.failures = (self.failures + 1).min(RETRIES.len());
+            delay
+        };
+        self.next_check = at.saturating_add(delay);
+    }
     fn busy(&self) -> bool {
         ["checking", "downloading", "verifying", "installing"].contains(&self.status.phase.as_str())
     }
     fn publish(&mut self, app: &tauri::AppHandle) -> Status {
+        self.status.prompt_due = self.reminder_at().is_some_and(|due| due <= now());
+        if !self.busy() {
+            app.state::<AppState>().updater.wake();
+        }
         self.status.revision += 1;
         let _ = app.emit("update-state", &self.status);
         self.status.clone()
@@ -284,102 +345,99 @@ pub fn save_update_config(
         inner.status.phase = "idle".into();
         inner.status.message.clear();
     }
-    inner.status.startup_release = false;
+    if !previous.config.automatic && inner.automatic() {
+        inner.next_check = now() + CHECK_INTERVAL;
+    }
     inner.status.check_error.clear();
     Ok(inner.publish(&app))
 }
 
 #[tauri::command]
-pub fn check_update(app: tauri::AppHandle) -> Result<Status> {
-    start_check(&app, false)
+pub async fn check_update(app: tauri::AppHandle) -> Result<Status> {
+    start_check(&app, false).await
 }
-fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
+async fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
     let state = app.state::<AppState>();
-    let mut inner = state.updater.0.lock().unwrap();
-    // 体验版只接受手动检查，沿用本机的正式版自动检查偏好。
-    if inner.busy()
-        || (automatic && (inner.status.manual_only || !inner.preferences.config.automatic))
-    {
-        return Ok(inner.status.clone());
-    }
-    let previous = inner.preferences.last_check;
-    inner.preferences.last_check = now();
-    if let Err(e) = inner.persist(&state.device_store.lock().unwrap()) {
-        inner.preferences.last_check = previous;
-        return Err(e);
-    }
-    inner.status.last_check = inner.preferences.last_check;
-    let ready = inner.ready.is_some() || inner.manual_path.is_some();
-    let previous_message = inner.status.message.clone();
-    inner.status.startup_release = false;
-    if !ready {
-        inner.release = None;
-        inner.status.release = None;
-    }
-    inner.status.check_error.clear();
-    inner.status.check_source.clear();
-    inner.status.message.clear();
-    inner.status.phase = "checking".into();
-    inner.status.downloaded = 0;
-    inner.status.total = None;
-    let config = inner.preferences.config.clone();
-    let snapshot = inner.publish(app);
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let mut source = "";
-        let result = protocol::check(
-            &config,
-            &app.package_info().version.to_string(),
-            &mut source,
-        )
-        .await;
-        let state = app.state::<AppState>();
+    let (config, previous_message) = {
         let mut inner = state.updater.0.lock().unwrap();
-        inner.status.check_source = source.into();
-        let cached = inner.ready.is_some() || inner.manual_path.is_some();
-        match result {
-            Ok(candidate)
-                if cached
-                    && candidate.as_ref().is_none_or(|candidate| {
-                        let current = inner.release.as_ref().unwrap();
-                        candidate.manifest.version().ok() <= current.manifest.version().ok()
-                    }) =>
-            {
-                inner.status.phase = "ready".into();
-                inner.status.startup_release = automatic;
-                inner.status.message = previous_message;
+        if inner.busy() || (automatic && (!inner.automatic() || inner.next_check > now())) {
+            return Ok(inner.status.clone());
+        }
+        inner.preferences.last_check = now();
+        inner.status.last_check = inner.preferences.last_check;
+        // 检查期间保留已验签候选和角标，只有成功确认无新版才撤下。
+        let message = std::mem::take(&mut inner.status.message);
+        inner.status.check_error.clear();
+        inner.status.check_source.clear();
+        inner.status.phase = "checking".into();
+        inner.status.downloaded = 0;
+        inner.status.total = None;
+        inner.publish(app);
+        (inner.preferences.config.clone(), message)
+    };
+    let mut source = "";
+    let result = protocol::check(
+        &config,
+        &app.package_info().version.to_string(),
+        &mut source,
+    )
+    .await;
+    let mut inner = state.updater.0.lock().unwrap();
+    inner.checked(now(), result.is_ok());
+    if let Err(error) = inner.persist(&state.device_store.lock().unwrap()) {
+        log::warn!("保存更新检查时间失败：{error}");
+    }
+    inner.status.check_source = source.into();
+    let cached = inner.ready.is_some() || inner.manual_path.is_some();
+    match result {
+        Ok(candidate)
+            if cached
+                && candidate.as_ref().is_none_or(|candidate| {
+                    let current = inner.release.as_ref().unwrap();
+                    candidate.manifest.version().ok() <= current.manifest.version().ok()
+                }) =>
+        {
+            inner.status.phase = "ready".into();
+            inner.status.message = previous_message;
+        }
+        Ok(Some(release)) => {
+            inner.ready = None;
+            inner.manual_path = None;
+            inner.status.manual_install_available = false;
+            inner.status.release = Some(release.manifest.clone());
+            inner.release = Some(release);
+            inner.status.phase = "available".into();
+            inner.status.message = "发现新版本。".into();
+        }
+        Ok(None) => {
+            inner.release = None;
+            inner.status.release = None;
+            inner.status.phase = "current".into();
+            inner.status.message = if previous_message.starts_with("已升级到 ") {
+                previous_message
+            } else {
+                "此来源暂无更新的正式版。".into()
+            };
+        }
+        Err(e) => {
+            inner.status.check_error = e.clone();
+            inner.status.phase = if cached {
+                "ready"
+            } else if inner.release.is_some() {
+                "available"
+            } else {
+                "error"
             }
-            Ok(Some(release)) => {
-                inner.ready = None;
-                inner.manual_path = None;
-                inner.status.manual_install_available = false;
-                inner.status.release = Some(release.manifest.clone());
-                inner.release = Some(release);
-                inner.status.startup_release = automatic;
-                inner.status.phase = "available".into();
-                inner.status.message = "发现新版本。".into();
-            }
-            Ok(None) => {
-                inner.status.phase = "current".into();
-                inner.status.message = if previous_message.starts_with("已升级到 ") {
-                    previous_message
-                } else {
-                    "此来源暂无更新的正式版。".into()
-                };
-            }
-            Err(e) => {
-                inner.status.check_error = e.clone();
-                inner.status.phase = if cached { "ready" } else { "error" }.into();
-                inner.status.message = if cached || previous_message.starts_with("已升级到 ") {
+            .into();
+            inner.status.message =
+                if inner.release.is_some() || previous_message.starts_with("已升级到 ") {
                     previous_message
                 } else {
                     e
                 };
-            }
         }
-        inner.publish(&app);
-    });
-    Ok(snapshot)
+    }
+    Ok(inner.publish(app))
 }
 
 pub fn start_background(app: tauri::AppHandle) {
@@ -390,8 +448,32 @@ pub fn start_background(app: tauri::AppHandle) {
         if std::env::var_os("SHANYU_TEST_DATA_DIR").is_some() {
             return;
         }
-        if let Err(e) = start_check(&app, true) {
-            log::warn!("自动更新检查暂时无法启动：{e}");
+        // 一个进程只有一个调度任务。按墙钟计算到期时间，唤醒、还原和任务完成只触发复核。
+        let state = app.state::<AppState>();
+        let updater = &state.updater;
+        loop {
+            let wait = {
+                let mut inner = updater.0.lock().unwrap();
+                let at = now();
+                let wait = inner.wait_seconds(at);
+                if wait == Some(0) && inner.next_check > at {
+                    inner.publish(&app);
+                    continue;
+                }
+                wait
+            };
+            match wait {
+                None => updater.1.notified().await,
+                Some(0) => {
+                    let _ = start_check(&app, true).await;
+                }
+                Some(seconds) => {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(seconds)) => {},
+                        _ = updater.1.notified() => {},
+                    }
+                }
+            }
         }
     });
 }
@@ -511,7 +593,6 @@ pub fn download_update(app: tauri::AppHandle) -> Result<Status> {
     if inner.busy() {
         return Ok(inner.status.clone());
     }
-    inner.status.startup_release = false;
     inner.cancel = CancellationToken::new();
     let cancel = inner.cancel.clone();
     if inner.ready.is_some() || inner.manual_path.is_some() {
@@ -651,13 +732,74 @@ pub fn ensure_update_idle() -> Result<()> {
     update_activity::ensure_idle()
 }
 
+fn can_prompt(app: &tauri::AppHandle, source: &tauri::Window, version: &str) -> bool {
+    let state = app.state::<AppState>();
+    let sessions = app.state::<crate::window_sessions::Sessions>();
+    if source.label() != "main"
+        || !source.is_visible().unwrap_or(false)
+        || !source.is_focused().unwrap_or(false)
+        || state.native.busy.load(std::sync::atomic::Ordering::Acquire)
+        || state.native.management_windows.is_open()
+        || state.native.candidates.lock().unwrap().payload.is_some()
+        || app
+            .webview_windows()
+            .keys()
+            .any(|label| sessions.blocks_restart(label))
+    {
+        return false;
+    }
+    let inner = state.updater.0.lock().unwrap();
+    inner.reminder_at().is_some_and(|due| due <= now())
+        && inner
+            .status
+            .release
+            .as_ref()
+            .is_some_and(|release| release.version == version)
+}
+
+// 只在窗口真正显示后登记。手动查看和自动提醒共用本机记录，升级后无需迁移原设置。
+fn viewed(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let mut inner = state.updater.0.lock().unwrap();
+    let Some(version) = inner.status.release.as_ref().map(|r| r.version.clone()) else {
+        return;
+    };
+    let at = now();
+    inner
+        .preferences
+        .reminders
+        .retain(|_, last| at.saturating_sub(*last) < REMINDER_INTERVAL);
+    inner.preferences.reminders.insert(version, at);
+    if let Err(error) = inner.persist(&state.device_store.lock().unwrap()) {
+        log::warn!("更新提醒时间未能保存：{error}");
+    }
+    inner.publish(app);
+}
+
 #[tauri::command]
-pub async fn open_update_window(app: tauri::AppHandle, source: tauri::Window) -> Result<()> {
+pub async fn open_update_window(
+    app: tauri::AppHandle,
+    source: tauri::Window,
+    automatic_version: Option<String>,
+) -> Result<()> {
     const LABEL: &str = "update";
+    let deferred = || {
+        automatic_version
+            .as_deref()
+            .is_some_and(|version| !can_prompt(&app, &source, version))
+    };
+    if deferred() {
+        return Ok(());
+    }
     if let Some(window) = app.get_webview_window(LABEL) {
+        if automatic_version.is_some() {
+            return Ok(());
+        }
         window.unminimize().map_err(db_error)?;
         window.show().map_err(db_error)?;
-        return window.set_focus().map_err(db_error);
+        window.set_focus().map_err(db_error)?;
+        viewed(&app);
+        return Ok(());
     }
     let monitor = app
         .get_webview_window("main")
@@ -700,6 +842,7 @@ pub async fn open_update_window(app: tauri::AppHandle, source: tauri::Window) ->
     .min_inner_size(width.min(360.0), height.min(320.0))
     .decorations(false)
     .maximizable(false)
+    .focused(false)
     .visible(false)
     .general_autofill_enabled(false)
     .browser_accelerator_keys(false)
@@ -725,9 +868,16 @@ pub async fn open_update_window(app: tauri::AppHandle, source: tauri::Window) ->
         window.show().map_err(db_error)?;
         window.set_focus().map_err(db_error)
     };
+    // WebView 首帧加载期间可能已开始发消息，展示前再次确认前台与操作状态。
+    if deferred() {
+        let _ = window.destroy();
+        return Ok(());
+    }
     let result = show();
     if result.is_err() {
         let _ = window.destroy();
+    } else {
+        viewed(&app);
     }
     result
 }
@@ -1012,6 +1162,65 @@ mod tests {
         assert!(!installer.exists());
     }
 
+    #[test]
+    fn automatic_schedule_retries_and_reminders_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let version = semver::Version::new(1, 0, 0);
+        let updater = Updater::new(&store, &version);
+        let mut inner = updater.0.lock().unwrap();
+        let mut at = 100_000;
+        assert_eq!(inner.wait_seconds(at), Some(0));
+        for _ in 0..12 {
+            inner.checked(at, true);
+            assert!((CHECK_INTERVAL..=CHECK_INTERVAL + 120).contains(&(inner.next_check - at)));
+            assert_eq!(inner.wait_seconds(inner.next_check - 1), Some(1));
+            at = inner.next_check;
+            assert_eq!(inner.wait_seconds(at), Some(0));
+        }
+        // 睡眠跨过多个周期只补查一次，任务进行中不并发排队。
+        at += 2 * CHECK_INTERVAL;
+        assert_eq!(inner.wait_seconds(at), Some(0));
+        inner.status.phase = "checking".into();
+        assert_eq!(inner.wait_seconds(at), None);
+        inner.checked(at, true);
+        inner.status.phase = "current".into();
+        assert!(inner.wait_seconds(at).unwrap() >= CHECK_INTERVAL);
+        let success = inner.preferences.last_success;
+        for delay in [900, 3600, 10800, 21600] {
+            inner.checked(at, false);
+            assert_eq!(inner.next_check, at + delay);
+            assert_eq!(inner.preferences.last_success, success);
+            at = inner.next_check;
+        }
+        inner.preferences.reminders.insert("1.1.0".into(), at);
+        inner.persist(&store).unwrap();
+        drop(inner);
+        let reopened = Updater::new(&store, &version);
+        let mut inner = reopened.0.lock().unwrap();
+        inner.status.phase = "available".into();
+        inner.status.release = Some(Manifest {
+            version: "1.1.0".into(),
+            rid: "win-x64".into(),
+            release_channel: "stable".into(),
+            artifacts: vec![],
+            notes: String::new(),
+        });
+        assert_eq!(inner.reminder_at(), Some(at + 86400));
+        inner.next_check = at + 86500;
+        assert_eq!(inner.wait_seconds(at + 86399), Some(1));
+        assert_eq!(inner.wait_seconds(at + 86400), Some(0));
+        inner.status.prompt_due = true;
+        assert_eq!(inner.wait_seconds(at + 86400), Some(100));
+        inner.status.release.as_mut().unwrap().version = "1.2.0".into();
+        assert_eq!(inner.reminder_at(), Some(0));
+        inner.preferences.config.automatic = false;
+        assert_eq!(inner.wait_seconds(inner.next_check), None);
+        assert_eq!(inner.reminder_at(), None);
+        inner.preferences.config.automatic = true;
+        inner.status.manual_only = true;
+        assert_eq!(inner.reminder_at(), None);
+    }
     #[test]
     fn preference_roundtrip_is_device_local_and_failed_package_cannot_execute() {
         let dir = tempfile::tempdir().unwrap();

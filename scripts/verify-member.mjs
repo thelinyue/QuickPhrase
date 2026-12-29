@@ -397,7 +397,16 @@ async function verify() {
     assert.ok((await dialog.locator('tbody td:last-child').allTextContents()).every(text => text === '常用'));
     await dialog.getByRole('columnheader', { name: '使用分类', exact: true }).waitFor();
     assert.ok(await dialog.locator('.account-panel-body').evaluate(el => el.scrollHeight > el.clientHeight));
-    assert.equal(await dialog.locator('.account-panel-body').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
+    // 磨砂主题的表面色可为透明，名单背景应跟随当前主题。
+    const colors = await dialog.locator('.account-panel-body').evaluate(el => {
+      const surface = document.createElement('span');
+      surface.style.backgroundColor = 'var(--theme-surface)';
+      el.append(surface);
+      const expected = getComputedStyle(surface).backgroundColor;
+      surface.remove();
+      return { expected, actual: getComputedStyle(el).backgroundColor };
+    });
+    assert.equal(colors.actual, colors.expected);
     assert.ok(await dialog.evaluate(el => el.querySelector('.account-panel-body').getBoundingClientRect().bottom < el.querySelector('.dialog-actions').getBoundingClientRect().top));
     await view.screenshot({ path: path.join(evidence, 'usage-members.png') });
     await view.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' });

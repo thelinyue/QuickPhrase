@@ -1111,6 +1111,14 @@ mod platform {
         main_window: usize,
     ) -> LRESULT {
         use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+        if main_window != 0
+            && message == WM_POWERBROADCAST
+            && w.0 == PBT_APMRESUMEAUTOMATIC as usize
+        {
+            if let Some(app) = HOOK_STATE.get().and_then(|native| native.app.get()) {
+                app.state::<crate::AppState>().updater.wake();
+            }
+        }
         if message == WM_SYSCOMMAND && w.0 & 0xFFF0 == SC_KEYMENU as usize && l.0 == 0 {
             return LRESULT(0);
         }
@@ -1907,15 +1915,16 @@ mod platform {
                 was_owned = owned;
                 // 被钩子消费的键不会可靠更新异步键态；必须等实际 KeyUp 才能解除消费。
                 let current_context = shortcut_context(&state);
-                let trigger_context = candidates::input_context();
-                let invalid_trigger = state
-                    .trigger_input
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(|input| !input.valid_context(trigger_context));
-                if invalid_trigger && !state.filling_at(foreground.0 as i64) {
-                    state.invalidate_trigger_input();
+                {
+                    let mut trigger = state.trigger_input.lock().unwrap();
+                    if let Some(input) = trigger.as_ref() {
+                        let context = candidates::input_context();
+                        let form = state.variable_window.load(Ordering::Acquire);
+                        if !input.accepts_focus(context, GetForegroundWindow().0 as i64, form) {
+                            input.invalidate();
+                            *trigger = None;
+                        }
+                    }
                 }
                 let timed = {
                     let mut matcher = MATCHER
@@ -1943,17 +1952,21 @@ mod platform {
                     crate::search_history_confirm::poll(app, &state);
                 }
                 if let Some(windows) = state.windows.get() {
-                    state.preview.lock().unwrap().update(
-                        hwnd(windows.2),
-                        foreground,
-                        state.app.get(),
-                    );
+                    let mut preview = state.preview.lock().unwrap();
+                    if preview.should_hide(hwnd(windows.2), foreground) {
+                        preview.payload = None;
+                        drop(preview);
+                        state.queue_preview_hide();
+                    }
                 }
                 if state.main_frame_ready.load(Ordering::Acquire)
                     && dock.edge.ready()
                     && dock.floating.ready()
                 {
                     if let Some(action) = dock.show_action.take() {
+                        if let Some(app) = state.app.get() {
+                            app.state::<crate::AppState>().updater.wake();
+                        }
                         dock.show(&state, &action);
                     }
                 }

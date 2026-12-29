@@ -125,18 +125,16 @@ struct Metadata {
     verification: Verification,
 }
 
+pub(super) enum Query<'a> {
+    NewerThan(Version),
+    Fixed(&'a str),
+}
 pub(super) async fn release(
     store: &str,
-    version: Option<&str>,
-) -> std::result::Result<Release, Failure> {
-    release_with_key(store, version, PUBLIC_KEY).await
-}
-pub(super) async fn release_with_key(
-    store: &str,
-    version: Option<&str>,
+    query: Query<'_>,
     key: &str,
-) -> std::result::Result<Release, Failure> {
-    tokio::time::timeout(Duration::from_secs(5), read_release(store, version, key))
+) -> std::result::Result<Option<Release>, Failure> {
+    tokio::time::timeout(Duration::from_secs(5), read_release(store, query, key))
         .await
         .unwrap_or_else(|_| {
             Err(Failure {
@@ -147,13 +145,17 @@ pub(super) async fn release_with_key(
 }
 async fn read_release(
     store: &str,
-    version: Option<&str>,
+    query: Query<'_>,
     key: &str,
-) -> std::result::Result<Release, Failure> {
+) -> std::result::Result<Option<Release>, Failure> {
     let base = root(store)?
         .join("api/updates/v1/quickphrase/")
         .map_err(|_| "工具商店路径无效。".to_string())?;
     let client = connection(&base)?;
+    let version = match query {
+        Query::NewerThan(_) => None,
+        Query::Fixed(version) => Some(version),
+    };
     let route = version.map_or_else(
         || "latest".to_string(),
         |version| format!("versions/{version}"),
@@ -175,6 +177,10 @@ async fn read_release(
     let parsed = Version::parse(&metadata.version).map_err(|_| "工具商店版本无效。".to_string())?;
     if !parsed.pre.is_empty() || !parsed.build.is_empty() {
         return Err("工具商店版本不是正式版。".to_string().into());
+    }
+    // 未签名元数据只能结束无新版查询。任何可用候选及固定版本下载仍须验证全部材料。
+    if matches!(query, Query::NewerThan(current) if parsed <= current) {
+        return Ok(None);
     }
     let mut materials = Vec::new();
     for name in [
@@ -221,7 +227,7 @@ async fn read_release(
         name == &metadata.installer.name || name == &format!("ugreen_{}", metadata.installer.name)
     });
     release.store = Some(store.to_string());
-    Ok(release)
+    Ok(Some(release))
 }
 
 pub(super) async fn download(

@@ -515,7 +515,20 @@ impl WindowsDriver {
             .ok_or("恢复聊天窗口超时或已取消。")??;
         self.source = Some(form);
         let mut activated = false;
-        while !self.activation_ready(start, &mut activated)? {
+        while !self.activation_ready(start, &mut activated, Duration::from_millis(500))? {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // 自绘输入区恢复焦点后可能稍晚才重建系统光标。透传双键必须等原光标可核验，
+        // 否则后续范围检查会把瞬时缺失永久标成候选失效。等待期间不写剪贴板。
+        while self
+            .trigger_input
+            .as_ref()
+            .is_some_and(|input| !input.caret_restored())
+        {
+            self.ensure_target()?;
+            if start.elapsed() >= Duration::from_millis(500) {
+                return Err("无法恢复原输入光标，请点击聊天输入框后重试。".into());
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         self.target_handed_off = true;
@@ -563,12 +576,14 @@ impl WindowsDriver {
     }
     /// 素材等待期间允许闪语保有焦点，但切到其他目标、新复制或停止后不能恢复旧窗口继续发送。
     pub(crate) fn check_preparation(&self) -> Result<()> {
-        if self
-            .watch
-            .as_ref()
-            .is_some_and(|(native, _)| native.filling_at(unsafe { GetForegroundWindow() }.0 as i64))
-        {
-            self.valid()?;
+        // 打开表单时，Windows 可能先清空前台，再交给 WebView。只在本次填写窗
+        // 存活时容许该过渡，提交仍由 resume_from_form 核对真正的前台和原控件。
+        self.valid()?;
+        let foreground = unsafe { GetForegroundWindow() };
+        if self.watch.as_ref().is_some_and(|(native, _)| {
+            let form = native.variable_window.load(Ordering::Acquire);
+            form != 0 && (foreground.0.is_null() || foreground == hwnd(form))
+        }) {
             self.check_clipboard()?;
             let focus = self.input_focus()?;
             if self.cancelled.load(Ordering::Acquire)
@@ -579,16 +594,14 @@ impl WindowsDriver {
             return Ok(());
         }
         if self.target_handed_off {
-            self.ensure_focus()?;
+            self.ensure_focus_at(foreground)?;
             return self.check_clipboard();
         }
         if self.cancelled.load(Ordering::Acquire) {
             return Err("操作已停止，未投递的话术不会自动发送。".into());
         }
-        self.valid()?;
         self.check_clipboard()?;
         unsafe {
-            let foreground = GetForegroundWindow();
             // 浮窗等待素材时仍须占据前台；用户手动切回企微不能冒充发送流程主动恢复焦点。
             if self
                 .preparation_window
@@ -1060,7 +1073,12 @@ impl DeliveryDriver for WindowsDriver {
 impl WindowsDriver {
     // 顶层窗口先成为前台，输入控件随后恢复。仅允许本次激活期间的空焦点，
     // 若出现其他控件或窗口，立即中止，避免把话术粘贴到搜索框或其他会话。
-    fn activation_ready(&self, start: Instant, activated: &mut bool) -> Result<bool> {
+    fn activation_ready(
+        &self,
+        start: Instant,
+        activated: &mut bool,
+        timeout: Duration,
+    ) -> Result<bool> {
         let foreground = unsafe { GetForegroundWindow() };
         self.check_pending_activation()?;
         if foreground == hwnd(self.target.hwnd) {
@@ -1078,7 +1096,7 @@ impl WindowsDriver {
         {
             return Err("目标焦点已变化，操作已停止，已执行内容不会重发。".into());
         }
-        if start.elapsed() >= Duration::from_millis(300) {
+        if start.elapsed() >= timeout {
             return Err("无法恢复输入焦点，请重新点击聊天输入框。".into());
         }
         Ok(false)
@@ -1090,7 +1108,7 @@ impl WindowsDriver {
         }
         if let Some(start) = self.activation.take() {
             let mut activated = false;
-            while !self.activation_ready(start, &mut activated)? {
+            while !self.activation_ready(start, &mut activated, Duration::from_millis(300))? {
                 std::thread::sleep(Duration::from_millis(10));
             }
             return self.ensure_target();
@@ -1265,10 +1283,11 @@ impl WindowsDriver {
 
     fn ensure_focus(&self) -> Result<()> {
         self.valid()?;
-        unsafe {
-            if GetForegroundWindow() != hwnd(self.target.hwnd) {
-                return Err("目标焦点已变化，操作已停止，已执行内容不会重发。".into());
-            }
+        self.ensure_focus_at(unsafe { GetForegroundWindow() })
+    }
+    fn ensure_focus_at(&self, foreground: HWND) -> Result<()> {
+        if foreground != hwnd(self.target.hwnd) {
+            return Err("目标焦点已变化，操作已停止，已执行内容不会重发。".into());
         }
         self.ensure_input_focus()?;
         if self.cancelled.load(Ordering::Acquire) {

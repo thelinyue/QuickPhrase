@@ -50,6 +50,8 @@ mod platform {
     #[derive(Default)]
     pub struct PreviewState {
         pub payload: Option<PreviewPayload>,
+        pub request: u64,
+        pub pending: Option<String>,
         pub source: i64,
         source_bounds: RECT,
         anchor: RECT,
@@ -131,27 +133,9 @@ mod platform {
         ((work.bottom - y).max(y - work.top) - gap - vertical_inset).max(0) as f64 / scale
     }
     impl PreviewState {
-        unsafe fn hide(&mut self, preview: HWND, app: Option<&tauri::AppHandle>) {
-            self.payload = None;
-            // 隐藏后卸载图片和长正文，避免最后一条预览的解码缓冲常驻。
-            if let Some(app) = app {
-                let _ = app.emit_to(
-                    "phrase-preview",
-                    "phrase-preview",
-                    Option::<PreviewPayload>::None,
-                );
-            }
-            self.outside = None;
-            let _ = ShowWindow(preview, SW_HIDE);
-        }
-        pub unsafe fn update(
-            &mut self,
-            preview: HWND,
-            foreground: HWND,
-            app: Option<&tauri::AppHandle>,
-        ) {
+        pub unsafe fn should_hide(&mut self, preview: HWND, foreground: HWND) -> bool {
             if self.payload.is_none() {
-                return;
+                return false;
             }
             let source = hwnd(self.source);
             let mut current = RECT::default();
@@ -162,8 +146,7 @@ mod platform {
                 || (pid(foreground) != std::process::id() && pid(foreground) != self.foreground_pid)
                 || GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0
             {
-                self.hide(preview, app);
-                return;
+                return true;
             }
             let mut point = POINT::default();
             let mut popup = RECT::default();
@@ -176,17 +159,36 @@ mod platform {
             } else if self.outside.get_or_insert_with(Instant::now).elapsed()
                 >= Duration::from_millis(200)
             {
-                self.hide(preview, app);
+                return true;
             }
+            false
         }
     }
     impl NativeState {
+        pub fn preview_sizes(phrase: &Phrase) -> std::collections::HashMap<String, u64> {
+            // 只检查已授权话术的本地文件，避免悬停预览阻塞在网络共享路径上。
+            phrase
+                .segments
+                .iter()
+                .flat_map(|s| &s.blocks)
+                .filter_map(|block| {
+                    if let crate::model::Block::File { path, .. } = block {
+                        if !path.is_empty() && !path.starts_with(r"\\") {
+                            return Some((path.clone(), std::fs::metadata(path).ok()?.len()));
+                        }
+                    }
+                    None
+                })
+                .collect()
+        }
         pub fn show_preview(
             &self,
             source: &tauri::Window,
             phrase: Phrase,
             anchor: PreviewAnchor,
             source_label: Option<String>,
+            request: u64,
+            sizes: std::collections::HashMap<String, u64>,
         ) -> Result<()> {
             if ![anchor.left, anchor.top, anchor.right, anchor.bottom]
                 .iter()
@@ -274,20 +276,6 @@ mod platform {
                 self.hide_preview(None);
                 return Ok(());
             }
-            // 只检查已授权话术的本地文件，避免悬停预览阻塞在网络共享路径上。
-            let sizes = phrase
-                .segments
-                .iter()
-                .flat_map(|s| &s.blocks)
-                .filter_map(|block| {
-                    if let crate::model::Block::File { path, .. } = block {
-                        if !path.is_empty() && !path.starts_with(r"\\") {
-                            return Some((path.clone(), std::fs::metadata(path).ok()?.len()));
-                        }
-                    }
-                    None
-                })
-                .collect();
             let payload = PreviewPayload {
                 phrase,
                 source: source_label,
@@ -298,7 +286,13 @@ mod platform {
                 appearance: settings.appearance,
                 max_height,
             };
-            *self.preview.lock().unwrap() = PreviewState {
+            let mut state = self.preview.lock().unwrap();
+            if state.request != request {
+                return Ok(());
+            }
+            *state = PreviewState {
+                request,
+                pending: None,
                 payload: Some(payload.clone()),
                 source: source_handle,
                 source_bounds,
@@ -309,6 +303,7 @@ mod platform {
                 foreground_pid: unsafe { pid(GetForegroundWindow()) },
                 outside: None,
             };
+            drop(state);
             self.app
                 .get()
                 .and_then(|app| app.get_webview_window("phrase-preview"))
@@ -335,6 +330,8 @@ mod platform {
                         && GetWindowRect(focus, &mut rect).is_ok())
                     .then_some(rect)
                 });
+            let preview = hwnd(self.windows.get().ok_or("Windows服务尚未启动。")?.2);
+            let (horizontal_inset, vertical_inset) = unsafe { client_insets(preview)? };
             let mut state = self.preview.lock().unwrap();
             let Some(payload) = &state.payload else {
                 return Ok(());
@@ -342,14 +339,14 @@ mod platform {
             if payload.phrase.id != id {
                 return Ok(());
             }
-            let preview = hwnd(self.windows.get().ok_or("Windows服务尚未启动。")?.2);
-            let (horizontal_inset, vertical_inset) = unsafe { client_insets(preview)? };
             let width = ((width.clamp(160.0, 360.0) * state.scale).ceil() as i32
                 + horizontal_inset)
                 .min(state.work.right - state.work.left);
             let height =
                 (height.min(payload.max_height) * state.scale).ceil() as i32 + vertical_inset;
             let rect = bounds(&state, width, height, input);
+            state.outside = None;
+            drop(state);
             unsafe {
                 SetWindowPos(
                     preview,
@@ -362,22 +359,47 @@ mod platform {
                 )
                 .map_err(|e| format!("无法显示话术预览：{e}"))?;
             }
-            state.outside = None;
             Ok(())
         }
         pub fn hide_preview(&self, id: Option<&str>) {
             let mut state = self.preview.lock().unwrap();
-            if state.payload.is_none() {
+            if id.is_none() || state.pending.as_deref() == id {
+                state.pending = None;
+                state.request = state.request.wrapping_add(1);
+            }
+            if state
+                .payload
+                .as_ref()
+                .is_none_or(|p| id.is_some_and(|id| p.phrase.id != id))
+            {
                 return;
             }
-            if id.is_some_and(|id| state.payload.as_ref().is_none_or(|p| p.phrase.id != id)) {
-                return;
-            }
-            if let Some(windows) = self.windows.get() {
-                unsafe {
-                    state.hide(hwnd(windows.2), self.app.get());
+            state.payload = None;
+            state.outside = None;
+            drop(state);
+            self.queue_preview_hide();
+        }
+        // 巡检线程持锁调用 ShowWindow 会与 UI 的关闭/测量请求互等。仅在窗口线程执行，
+        // 已经切到下一条预览时，过期的隐藏任务也不能再卸载新内容。
+        pub(crate) fn queue_preview_hide(&self) {
+            let Some(app) = self.app.get() else { return };
+            let queued = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let native = &queued.state::<crate::AppState>().native;
+                if native.preview.lock().unwrap().payload.is_some() {
+                    return;
                 }
-            }
+                if let Some(windows) = native.windows.get() {
+                    unsafe {
+                        let _ = ShowWindow(hwnd(windows.2), SW_HIDE);
+                    }
+                }
+                let _ = queued.emit_to(
+                    "phrase-preview",
+                    "phrase-preview",
+                    Option::<PreviewPayload>::None,
+                );
+            });
         }
     }
     use tauri::{Emitter, Manager};

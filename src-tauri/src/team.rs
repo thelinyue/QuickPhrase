@@ -1607,17 +1607,21 @@ impl TeamClient {
             offline: inner.active.as_ref().unwrap().offline,
         })
     }
-    fn selected_phrase(&self, key: &str) -> Result<ClientPhrase> {
+    fn selected_phrase(&self, key: &str, for_delivery: bool) -> Result<ClientPhrase> {
         let reference = wire::ContentRef::from_key(key).ok_or("共享话术引用无效。")?;
         let ctx = self.context(&reference.team_id)?;
         let inner = self.inner.lock().unwrap();
         if !Self::valid(&inner, &ctx) {
             return Err("共享话术授权已变化。".into());
         }
-        let snapshot = inner.slots[&ctx.team]
+        let slot = &inner.slots[&ctx.team];
+        let snapshot = slot
             .snapshot
             .as_ref()
             .ok_or("正在加载共享话术，请稍后重试。")?;
+        if for_delivery && snapshot.version < slot.wanted {
+            return Err("共享话术正在同步，请稍后重新选择。".into());
+        }
         if snapshot.lifecycle_version != ctx.lifecycle_version {
             return Err("共享话术状态已变化，正在重新加载。".into());
         }
@@ -1632,10 +1636,12 @@ impl TeamClient {
         {
             return Err("屏幕上的话术版本已变化，请刷新后重新触发。".into());
         }
-        Ok(self.local_phrase(&ctx, phrase))
+        let phrase = phrase.clone();
+        drop(inner);
+        Ok(self.local_phrase(&ctx, &phrase))
     }
     pub fn phrase(&self, key: &str, require_ready: bool) -> Result<local::Phrase> {
-        let phrase = self.selected_phrase(key)?;
+        let phrase = self.selected_phrase(key, require_ready)?;
         if require_ready && !phrase.ready {
             return Err("整条话术的素材尚未就绪，请先下载，完成后重新点击投递。".into());
         }
@@ -2407,32 +2413,14 @@ impl TeamClient {
         progress: &crate::delivery_feedback::Progress,
     ) -> Result<local::Phrase> {
         let reference = wire::ContentRef::from_key(key).ok_or("共享话术引用无效。")?;
-        let active = self.active()?;
-        let _ = self.refresh_authorization(app).await;
+        // SSE 与后台版本巡检负责联网，投递以当前账号的授权快照为准。
         let ctx = self.context(&reference.team_id)?;
-        if ctx.active.epoch != active.epoch || ctx.lifecycle_version != reference.lifecycle_version
+        if ctx.active.authorization.user.disabled
+            || ctx.active.authorization.user.must_change_password
         {
-            return Err("账号或共享话术已变化，请重新选择话术。".into());
+            return Err("账号当前不可使用共享话术，请检查登录状态。".into());
         }
-        if !ctx.active.offline {
-            let remote = self
-                .request::<wire::Phrase>(
-                    &ctx.active,
-                    Method::GET,
-                    &format!("teams/{}/phrases/{}", reference.team_id, reference.id),
-                    None,
-                )
-                .await?;
-            if remote.revision != reference.revision {
-                self.schedule(
-                    app.clone(),
-                    &reference.team_id,
-                    self.cached_snapshot(&reference.team_id)?.version + 1,
-                );
-                return Err("话术已更新，请刷新后重新触发。".into());
-            }
-        }
-        let selected = self.selected_phrase(key)?;
+        let selected = self.selected_phrase(key, true)?;
         let phrase = if selected.ready {
             selected.phrase
         } else {
@@ -2452,16 +2440,15 @@ impl TeamClient {
         {
             return Err("共享话术授权已变化，请重新选择话术。".into());
         }
-        let unchanged = inner.slots[&ctx.team]
-            .snapshot
-            .as_ref()
-            .is_some_and(|snapshot| {
-                snapshot.lifecycle_version == reference.lifecycle_version
-                    && snapshot
-                        .phrases
-                        .iter()
-                        .any(|p| p.id == reference.id && p.revision == reference.revision)
-            });
+        let slot = &inner.slots[&ctx.team];
+        let unchanged = slot.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.version >= slot.wanted
+                && snapshot.lifecycle_version == reference.lifecycle_version
+                && snapshot
+                    .phrases
+                    .iter()
+                    .any(|p| p.id == reference.id && p.revision == reference.revision)
+        });
         if !unchanged {
             return Err("话术已更新，请重新选择。".into());
         }
@@ -3386,6 +3373,23 @@ mod tests {
         let reference = wire::ContentRef::from_key(&visible).unwrap();
         client.begin_delivery(&ctx, &reference).unwrap();
         client.end_delivery();
+        // 已收到下一版本的通知，旧快照仍可显示，但不能用它开始或继续投递。
+        {
+            let mut inner = client.inner.lock().unwrap();
+            let slot = inner.slots.get_mut(&ctx.team).unwrap();
+            slot.wanted = before.version + 1;
+        }
+        assert!(client.phrase(&visible, false).is_ok());
+        assert!(client.phrase(&visible, true).is_err());
+        assert!(client.begin_delivery(&ctx, &reference).is_err());
+        client
+            .inner
+            .lock()
+            .unwrap()
+            .slots
+            .get_mut(&ctx.team)
+            .unwrap()
+            .wanted = before.version;
         // 即使旧 Slot 暂时还在，当前授权生命周期也必须使它失效。
         client
             .inner

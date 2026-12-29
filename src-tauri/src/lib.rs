@@ -68,6 +68,7 @@ struct AppState {
     native: Arc<NativeState>,
     teams: Arc<team::TeamClient>,
     sequence_generation: Mutex<u64>,
+    member_shortcut_conflict: Mutex<Option<(u64, String)>>,
     search_requests: [Arc<std::sync::atomic::AtomicU64>; 2],
 }
 fn changed(app: &tauri::AppHandle, state: &AppState) -> Result<()> {
@@ -119,6 +120,7 @@ fn refresh_bindings(app: &tauri::AppHandle, state: &AppState) -> Result<()> {
     library
         .categories
         .extend(members.categories.into_iter().map(|c| c.category));
+    let mut conflict = None;
     for member in members.phrases {
         let phrase = member.phrase;
         if native::parse_shortcut(&phrase.shortcut).is_ok_and(|key| {
@@ -129,11 +131,28 @@ fn refresh_bindings(app: &tauri::AppHandle, state: &AppState) -> Result<()> {
                 })
         }) {
             library.phrases.push(phrase);
+        } else if !phrase.shortcut.is_empty() && conflict.is_none() {
+            conflict = Some((
+                members.session_epoch,
+                format!(
+                    "共享话术快捷键「{}」冲突或无效，已保留设置，请重新指定快捷键。",
+                    phrase.shortcut
+                ),
+            ));
         }
     }
     state
         .native
-        .update_bindings(&library, Some(members.session_epoch))
+        .update_bindings(&library, Some(members.session_epoch))?;
+    let mut previous = state.member_shortcut_conflict.lock().unwrap();
+    if *previous != conflict {
+        *previous = conflict.clone();
+        drop(previous);
+        if let Some((_, message)) = conflict {
+            let _ = app.emit("native-error", message);
+        }
+    }
+    Ok(())
 }
 
 // 广播只携带变化范围。主窗从当前库重读对应行，窗口重载、切库或通知重叠时回退全量刷新。
@@ -248,7 +267,7 @@ fn checked_phrase_shortcut(state: &AppState, id: &str, shortcut: &str) -> Result
     }
     Ok(canonical)
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn save_member_shortcut(
     app: tauri::AppHandle,
     state: State<AppState>,
@@ -333,7 +352,7 @@ fn set_shortcut_input(
     }
     Ok(())
 }
-#[tauri::command]
+#[tauri::command(async)]
 fn sync_sequence_map(
     state: State<AppState>,
     window: tauri::Window,
@@ -490,8 +509,8 @@ fn set_common_dock_height(
 }
 /// 浮层只接受列表窗口的悬停请求，内容从本地库按 ID 读取，前端不能伪造发送或修改数据。
 #[tauri::command]
-fn show_phrase_preview(
-    state: State<AppState>,
+async fn show_phrase_preview(
+    state: State<'_, AppState>,
     window: tauri::Window,
     id: String,
     anchor: native::PreviewAnchor,
@@ -502,25 +521,68 @@ fn show_phrase_preview(
     }
     #[cfg(windows)]
     {
-        if window.label() == "quick-search" {
-            quick_search::check_preview_source(&state, &window)?;
-        }
-        let mut source = source;
-        let phrase = if id.starts_with("member:") {
-            state.teams.member_phrase(&id, false)?
-        } else if shanyu_team_model::ContentRef::from_key(&id).is_some() {
-            state.teams.phrase(&id, false)?
-        } else {
-            let store = state.store.lock().unwrap();
-            let id = private_local::resolve_key(&store, &id, "phrase")?;
-            let phrase = store.phrase(&id)?;
-            if source.is_some() {
-                source = Some(phrase.preview_source("个人话术", store.categories()?.iter()));
-            }
-            phrase
+        let request = {
+            let mut preview = state.native.preview.lock().unwrap();
+            preview.request = preview.request.wrapping_add(1);
+            let row_id = if id.starts_with("private:") {
+                id.rsplit(':').nth(1).unwrap_or(&id)
+            } else {
+                &id
+            };
+            preview.pending = Some(row_id.to_owned());
+            preview.request
         };
-        state.cache_priority.lock().unwrap().preview = Some(id);
-        state.native.show_preview(&window, phrase, anchor, source)
+        let app = window.app_handle().clone();
+        // 在接收 IPC 时先记录顺序。数据库、共享缓存与附件元数据查询可能等待磁盘，不能阻塞窗口消息。
+        tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+            let started = std::time::Instant::now();
+            let state = app.state::<AppState>();
+            if state.native.preview.lock().unwrap().request != request {
+                return Ok(());
+            }
+            if window.label() == "quick-search" {
+                quick_search::check_preview_source(&state, &window)?;
+            }
+            let mut source = source;
+            let phrase = if id.starts_with("member:") {
+                state.teams.member_phrase(&id, false)?
+            } else if shanyu_team_model::ContentRef::from_key(&id).is_some() {
+                state.teams.phrase(&id, false)?
+            } else {
+                let store = state.store.lock().unwrap();
+                let id = private_local::resolve_key(&store, &id, "phrase")?;
+                let phrase = store.phrase(&id)?;
+                if source.is_some() {
+                    source = Some(phrase.preview_source("个人话术", store.categories()?.iter()));
+                }
+                phrase
+            };
+
+            let sizes = NativeState::preview_sizes(&phrase);
+            if started.elapsed().as_secs() >= 1 {
+                log::warn!("读取话术预览耗时 {} 毫秒", started.elapsed().as_millis());
+            }
+            if state.native.preview.lock().unwrap().request != request {
+                return Ok(());
+            }
+            state.cache_priority.lock().unwrap().preview = Some(id);
+            let native = state.native.clone();
+            app.run_on_main_thread(move || {
+                if native.preview.lock().unwrap().request != request
+                    || native.busy.load(Ordering::Acquire)
+                {
+                    return;
+                }
+                if let Err(error) =
+                    native.show_preview(&window, phrase, anchor, source, request, sizes)
+                {
+                    log::warn!("显示预览失败：{error}");
+                }
+            })
+            .map_err(|_| "无法刷新预览窗口。".to_string())
+        })
+        .await
+        .map_err(|_| "读取话术预览失败。".to_string())?
     }
     #[cfg(not(windows))]
     Err("话术预览仅支持 Windows。".into())
@@ -1203,7 +1265,14 @@ fn set_delivery_buttons(
 }
 #[tauri::command]
 fn native_status(state: State<AppState>) -> Option<String> {
-    state.native.error.lock().unwrap().clone()
+    state.native.error.lock().unwrap().clone().or_else(|| {
+        state
+            .member_shortcut_conflict
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(_, message)| message.clone())
+    })
 }
 
 #[tauri::command]
@@ -1293,6 +1362,7 @@ async fn deliver_content_checked(
         DeliveryOrigin::Button(..) | DeliveryOrigin::MainDock(Some(_))
     );
     let guard = state.delivery.acquire()?;
+    state.native.hide_preview(None);
     if !button {
         native::delivery_click::invalidate();
     }
@@ -1400,9 +1470,6 @@ async fn deliver_content_checked(
     })();
     let origin = accepted?;
     let remote = id.starts_with("member:") || id.starts_with("team:");
-    if remote {
-        progress.stage(Phase::Authorization, 0, 0);
-    }
     let prepared = delivery::await_preparation(
         delivery_feedback::ACTIVE_DOWNLOAD.scope(progress.download_feedback(), async {
             let phrase = if kind == "phrase" {
@@ -1487,6 +1554,7 @@ async fn deliver_content_checked(
     let prepared = match (prepared, confirmation.as_mut()) {
         (Ok((settings, mut segments)), Some(form)) => {
             let before = Instant::now();
+            progress.stage(Phase::Filling, 0, 0);
             let result = delivery::await_preparation(
                 variables::fill(
                     &app,
@@ -1927,7 +1995,7 @@ async fn copy_phrase(app: tauri::AppHandle, state: State<'_, AppState>, id: Stri
         .join("clipboard");
     let session = Session(Progress::new(&app, guard.operation(), Mode::Insert));
     let progress = &session.0;
-    progress.stage(Phase::Authorization, 0, 0);
+    progress.stage(Phase::Target, 0, 0);
     let _ = app.emit("delivery-busy", true);
     let prepared = delivery::await_preparation(
         async {
@@ -2446,6 +2514,7 @@ pub fn run() {
                 native: native.clone(),
                 teams,
                 sequence_generation: Mutex::new(0),
+                member_shortcut_conflict: Mutex::default(),
                 search_requests: Default::default(),
             });
             match native.window_size.lock().unwrap().load(window_size_dir) {
