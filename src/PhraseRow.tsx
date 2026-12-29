@@ -4,11 +4,12 @@ import { usePhraseHover } from './PhrasePreview';
 import { labelOf, textOf, type Phrase, type LinkedFile, type Settings } from './types';
 
 interface Props { canReorder?: boolean; previewSource?: string; material?: string; source?: string; snippet?: string; action?: 'working' | 'submitted' | 'interrupted'; deliveryKey?: string; searchSendOnly?: boolean; sendDirection?: 'left' | 'right'; phrase?: Phrase; file?: LinkedFile; index: number; selected: boolean; busy: boolean; settings: Settings; query?: string; onSelect: (e: MouseEvent) => void; onDeliver: (mode: 'insert' | 'send', triggerKey?: number) => void; onContext: (e: MouseEvent) => void;
+  onCopy?: () => void;
   onPhraseClick?: (detail: number) => void;
   reorder?: { drop?: string; picked: boolean; press: (e: PointerEvent<HTMLDivElement>) => void; key: (e: KeyboardEvent<HTMLButtonElement>) => void; clear: () => void };
 }
 /** 行内容和发送按钮分开处理。发送始终使用该行身份，固定按钮列保证显隐时文字不移动。 */
-export function PhraseRow({ canReorder, previewSource, material, source, snippet, action, deliveryKey, searchSendOnly = false, sendDirection = 'left', phrase, file, index, selected, busy, settings, query, onSelect, onDeliver, onContext, onPhraseClick, reorder }: Props) {
+export function PhraseRow({ onCopy, canReorder, previewSource, material, source, snippet, action, deliveryKey, searchSendOnly = false, sendDirection = 'left', phrase, file, index, selected, busy, settings, query, onSelect, onDeliver, onContext, onPhraseClick, reorder }: Props) {
   const hover = usePhraseHover(phrase, busy, previewSource || source);
   const enterSubmit = useEnterSubmit();
   const label = file?.name || (phrase ? labelOf(phrase) : '');
@@ -19,8 +20,8 @@ export function PhraseRow({ canReorder, previewSource, material, source, snippet
         if (!busy && !(e.ctrlKey || e.shiftKey || e.metaKey || e.altKey)) onPhraseClick(e.detail);
       } else if (!reorder || !(e.ctrlKey || e.shiftKey || e.metaKey)) onSelect(e);
     }} onContextMenu={onContext}
-    onDoubleClick={e => { if (!onPhraseClick && !searchSendOnly && !(e.target as HTMLElement).closest('.row-send,.reorder-grip') && !busy && !((file || reorder) && (e.ctrlKey || e.shiftKey || e.metaKey))) onDeliver(file ? 'insert' : settings.phraseDoubleClick || 'insert'); }}
-    onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && !(e.target as HTMLElement).closest('.row-send,.reorder-grip')) { e.preventDefault(); if (!busy && enterSubmit()) onDeliver(searchSendOnly ? 'send' : 'insert', 13); } }}>
+    onDoubleClick={e => { if (!onPhraseClick && !searchSendOnly && !(e.target as HTMLElement).closest('.row-send,.reorder-grip,.row-copy-button') && !busy && !((file || reorder) && (e.ctrlKey || e.shiftKey || e.metaKey))) onDeliver(file ? 'insert' : settings.phraseDoubleClick || 'insert'); }}
+    onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && !(e.target as HTMLElement).closest('.row-send,.reorder-grip,.row-copy-button')) { e.preventDefault(); if (!busy && enterSubmit()) onDeliver(searchSendOnly ? 'send' : 'insert', 13); } }}>
     <span className="row-slot">
       {settings.showNumbers && <span className="row-index" data-digits={String(index + 1).length}>{index + 1}</span>}
       <IconButton type="button" className={`row-send${reorder ? ' reorder-grip row-grip' : ''}`} data-can-reorder={canReorder || undefined} data-delivery-key={deliveryKey} data-material={file?.cloud?.assetId || (phrase?.ready === false ? deliveryKey : undefined)} title={reorder ? '点击发送，按住拖动。聊天窗口在前台时按 Alt 拖动，Ctrl／Shift 多选' : '直接发送'} aria-label={`直接发送 ${label}`} aria-keyshortcuts={reorder ? 'Alt+ArrowUp Alt+ArrowDown' : undefined} disabled={busy}
@@ -42,6 +43,9 @@ export function PhraseRow({ canReorder, previewSource, material, source, snippet
       </IconButton>
     </span>
     <RowContent {...{ phrase, file, settings, query, label, snippet, source, material }} highlighted={!onPhraseClick && selected} />
+    {onCopy && <IconButton className="row-copy-button" title="复制话术" aria-label={`复制话术 ${label}`} disabled={busy}
+      onPointerDown={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}
+      onClick={e => { e.stopPropagation(); if (e.detail < 2) onCopy(); }}><Icon name="copy" /></IconButton>}
   </div>;
 }
 

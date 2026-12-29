@@ -32,7 +32,7 @@ import { usePhraseDrag } from './usePhraseDrag';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
 import { showDoubleLine, categoryLabel, deliverySuccess, contentKey, searchHitKey, searchDeliveryKey, labelOf, type CompanyView, type Category, type DeliveryReport, type Library, type LinkedFile, type Phrase, type SearchHit, type TargetContext, type TeamView } from './types';
 
-type MenuItem = { label: string; action: () => unknown; enabled?: boolean; nextPage?: boolean; danger?: boolean; editor?: boolean; setting?: never }
+type MenuItem = { checked?: boolean; label: string; action: () => unknown; enabled?: boolean; nextPage?: boolean; danger?: boolean; editor?: boolean; setting?: never }
   | { label: string; setting: 'showCommon' | 'showSearch' } | null;
 type MainSetting = 'dock' | 'pinned' | 'showCommon' | 'showSearch';
 interface Menu {
@@ -164,6 +164,9 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const settingsSave = useSettingsSave(privateLibrary.settings, privateLibrary.libraryId, privateLibrary.settingsRevision);
   const settings = settingsSave.settings;
   const doubleLine = showDoubleLine(settings);
+  const searchSession = useRef<number | undefined>(undefined);
+  const [temporarySearch, setTemporarySearch] = useState(false);
+  const searchVisible = settings.showSearch || temporarySearch;
   const hasDockTarget = settings.dockWecom !== false || !!settings.dockDingTalk;
   const [materials, setMaterials] = useState(new Map<string, string>());
   useEffect(() => {
@@ -179,7 +182,13 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     });
     return () => { disposed = true; void off.then(stop => stop()); };
   }, [noticeScope]);
+  const [leftSide, setLeftSide] = useState(false);
+  const [strip, setStrip] = useState<[boolean, boolean] | null>(null);
   const [targetStatus, setTargetStatus] = useState('');
+  const followEnabled = hasDockTarget && settings.dock;
+  const panelSide = followEnabled ? settings.dockSide : leftSide ? 'left' : 'right';
+  const directionLabel = followEnabled ? (panelSide === 'left' ? '切换到右侧吸附' : '切换到左侧吸附') : (leftSide ? '移到屏幕右侧' : '移到屏幕左侧');
+  const needsTarget = targetStatus === '请先点击输入框' || targetStatus === '目标已切换，请重新选择';
   const [operationRow, setOperationRow] = useState<{ key: string; scope: string; state: 'working' | 'submitted' | 'interrupted' }>();
   useEffect(() => {
     if (operationRow?.state !== 'submitted') return;
@@ -219,7 +228,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     return () => observer.disconnect();
   }, [kind, displayRoot, fileCategory, categoryLayout, drag.dragging]);
   const workspaceRef = useRef<HTMLDivElement>(null), floatingToolsRef = useRef<HTMLDivElement>(null);
-  const showingResults = settings.showSearch && historyActive && !!query.trim();
+  const showingResults = searchVisible && historyActive && !!query.trim();
   useLayoutEffect(() => {
     const area = workspaceRef.current, tools = floatingToolsRef.current;
     if (!area) return;
@@ -229,10 +238,10 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       // 顶部分类可滚动，先给两行话术、短语和搜索框留位。用配置计算，避免被裁切后的工具高度反过来挤占布局。
       if (!leftCategories) {
         const commonSpace = settings.showCommon ? (settings.commonHeight < 70 ? 40 : 70) : 0;
-        const toolSpace = commonSpace + (settings.showSearch ? 36 : 0) + (commonSpace && settings.showSearch ? 6 : 0);
+        const toolSpace = commonSpace + (searchVisible ? 36 : 0) + (commonSpace && searchVisible ? 6 : 0);
         const rowSpace = doubleLine ? 2 * (2 * (settings.fontSize || 14) + 20) + 14 : 90;
         const heading = listRef.current?.querySelector<HTMLElement>('.group-heading');
-        const reserve = Math.max(toolSpace + rowSpace + (heading?.offsetHeight || 0), settings.showSearch ? 196 : 0);
+        const reserve = Math.max(toolSpace + rowSpace + (heading?.offsetHeight || 0), searchVisible ? 196 : 0);
         const available = area.clientHeight - (area.querySelector('.scope-bar')?.clientHeight || 32) - reserve;
         area.style.setProperty('--category-limit', Math.max(31, Math.min(200, available)) + 'px');
       }
@@ -254,7 +263,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       window.removeEventListener('resize', measure);
       document.removeEventListener('visibilitychange', measure);
     };
-  }, [settings.showCommon, settings.showSearch, settings.commonHeight, settings.fontSize, doubleLine, categoryLayout, historyActive, showingResults, kind, displayRoot, library.categories]);
+  }, [settings.showCommon, searchVisible, settings.commonHeight, settings.fontSize, doubleLine, categoryLayout, historyActive, showingResults, kind, displayRoot, library.categories]);
   useEffect(() => { scopeMemory.current.clear(); }, [teamStatus.server, teamStatus.user?.id]);
   const previousPrivateLibrary = useRef(privateLibrary.libraryId);
   useEffect(() => { if (previousPrivateLibrary.current === privateLibrary.libraryId) return; previousPrivateLibrary.current = privateLibrary.libraryId; setSelected(''); setQuery(''); setResults([]); setSearchSource(null); setRoot(''); scopeMemory.current.clear(); void call('sync_sequence_map', { ids: [], loading: true, generation: ++sequenceGeneration.current }); }, [privateLibrary.libraryId]);
@@ -315,11 +324,18 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   useEffect(() => { setCollapsed(settings.expand ? new Set() : new Set(library.categories.filter(c => c.parentId).map(c => c.id))); }, [settings.expand]);
   const run = (action: () => unknown) => { try { Promise.resolve(action()).catch(e => setMessage(String(e))); } catch (e) { setMessage(String(e)); } };
   const clearSearch = () => { setQuery(''); setResults([]); setSearchIndex(0); setSearching(false); };
+  function finishSearch(id = searchSession.current) {
+    if (id === undefined || id !== searchSession.current) return;
+    searchSession.current = undefined;
+    setTemporarySearch(false);
+    setHistoryActive(false);
+    run(() => call('window_action', { action: 'finish-search', searchId: id }));
+  }
   function changeSettings(key: MainSetting, value?: boolean) {
     void settingsSave.change({ [key]: value ?? !settings[key] });
   }
-  useEffect(() => { if (!settings.showSearch) { clearSearch(); setHistoryActive(false); } }, [settings.showSearch]);
-  useEffect(() => { if (focusSearch && settings.showSearch) { setHistoryActive(true); searchRef.current?.focus(); setFocusSearch(false); } }, [focusSearch, settings.showSearch]);
+  useEffect(() => { if (!searchVisible) { clearSearch(); setHistoryActive(false); } }, [searchVisible]);
+  useEffect(() => { if (focusSearch && searchVisible) { setHistoryActive(true); searchRef.current?.focus(); setFocusSearch(false); } }, [focusSearch, searchVisible]);
   useEffect(() => { const blur = () => setHistoryActive(false); window.addEventListener('blur', blur); return () => window.removeEventListener('blur', blur); }, []);
   useEffect(() => {
     if (focusCommon && settings.showCommon) {
@@ -331,6 +347,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const deliver = useCallback(async (id: string, kind: string, mode: 'insert' | 'send', triggerKey?: number, usage?: SearchUsage, fixedTarget?: TargetContext | null) => {
     if (usage && (searchGuard.current.pending || searchGuard.current.query !== usage.query || searchGuard.current.scope !== searchScope || searchGuard.current.source !== searchStamp)) return;
     if (localBusyRef.current || nativeBusyRef.current || sorting) return;
+    const session = searchSession.current;
     localBusyRef.current = true; setLocalBusy(true); const scope = noticeScopeRef.current;
     if (mode === 'send') setSending(scope);
     const sendProblem = (message: string, warning: boolean) => notices.show(message.replace(/^Error: /, ''), warning ? 'warning' : 'error');
@@ -346,18 +363,21 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       if (scope !== noticeScopeRef.current) return;
       setOperationRow(report.status === 'failed' ? undefined : { ...current, state: report.status });
       if (report.noticeStored) void pendingDeliveries.refresh();
+      if (report.status !== 'submitted' && usage && session === searchSession.current) setHistoryActive(true);
       if (report.status === 'submitted') {
         notices.success(deliverySuccess(report, mode));
         setSelected('');
         if (kind === 'file') setSelectedFiles([]);
         if (settings.exitSearch) clearSearch();
         if (usage) void history.record(usage);
+        if (session !== undefined) finishSearch(session);
       }
       else if (!report.noticeStored && mode === 'send') sendProblem(report.error || '请检查目标输入区和已发送内容。', report.status === 'interrupted');
       else if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '已中断，请核对聊天窗口');
       else if (!report.noticeStored) setMessage(report.error || '操作已停止');
     } catch (e) {
       if (scope === noticeScopeRef.current) {
+        if (usage && session === searchSession.current) setHistoryActive(true);
         if (mode === 'send') sendProblem(String(e), false); else setMessage(String(e));
       }
     } finally {
@@ -377,9 +397,14 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     let disposed = false; const unlisteners: (() => void)[] = [];
     const on = <T,>(name: string, fn: (payload: T) => void) => { void listen<T>(name, e => fn(e.payload)).then(un => disposed ? un() : unlisteners.push(un)); };
     const handleAction = (action: string) => {
-      if (action === 'search') {
+      const session = /^search:(\d+)$/.exec(action);
+      if (action !== 'settings') {
+        searchSession.current = session ? Number(session[1]) : undefined;
+        setTemporarySearch(!!session);
+      }
+      if (session || action === 'search') {
         setFocusSearch(true);
-        if (!libraryRef.current.settings.showSearch) void changeSettings('showSearch', true);
+        if (!session && !libraryRef.current.settings.showSearch) void changeSettings('showSearch', true);
       }
       if (action === 'show') { clearSearch(); setHistoryActive(false); listRef.current?.focus(); }
       if (action === 'common') {
@@ -398,6 +423,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     void listen<string>('search-history-focus', e => { if (e.payload === libraryRef.current.libraryId) { setQuery(''); setFocusSearch(true); } }).then(un => disposed ? un() : unlisteners.push(un));
     // Windows 切换前台窗口时 WebView 可能仍报告 DOM 有焦点，以原生窗口失焦补齐收起并清除话术选中态。
     void listen('tauri://blur', () => { setHistoryActive(false); setSelected(''); phraseClicks.blur(); }, { target: { kind: 'Window', label: 'main' } }).then(un => disposed ? un() : unlisteners.push(un));
+    on<[boolean, [boolean, boolean] | null]>('standalone-layout', ([left, edge]) => { setLeftSide(left); setStrip(edge); });
     on<string>('delivery-target-status', setTargetStatus);
     void call<string>('delivery_target_status').then(value => { if (!disposed) setTargetStatus(current => current || value); }).catch(() => {});
     on<string>('native-error', setMessage); on<boolean>('delivery-busy', value => { nativeBusyRef.current = value; setNativeBusy(value); });
@@ -418,7 +444,11 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     }).catch(e => { if (active) { setSearchSource(previous => previous ? { ...previous, valid: false } : null); setMessage(String(e)); setSearching(false); setSearchFailed(true); } }); }, 40);
     return () => { active = false; clearTimeout(timer); };
   }, [query, searchScope, searchStamp, compositionVersion, searchVersion]);
-  useEffect(() => { const close = (e: globalThis.MouseEvent) => { if (!(e.target as Element).closest('.context-menu,.display-options-trigger')) setMenu(null); }; const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !composing.current && !document.querySelector('dialog[open]')) { if (document.querySelector('.context-menu')) { e.preventDefault(); setMenu(null); menuTrigger.current?.focus(); } else { clearSearch(); setHistoryActive(false); } } }; const blur = () => setMenu(null); window.addEventListener('blur', blur); document.addEventListener('pointerdown', close); document.addEventListener('keydown', escape); return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); window.removeEventListener('blur', blur); }; }, []);
+  useEffect(() => { const close = (e: globalThis.MouseEvent) => { if (!(e.target as Element).closest('.context-menu,.display-options-trigger')) setMenu(null); }; const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !composing.current && !document.querySelector('dialog[open]')) { if (document.querySelector('.context-menu')) { e.preventDefault(); setMenu(null); menuTrigger.current?.focus(); } else if (!e.repeat && !localBusyRef.current && !nativeBusyRef.current) {
+      if (document.querySelector('.search-panel,.search-history')) {
+        clearSearch(); setHistoryActive(false); listRef.current?.focus();
+      } else { clearSearch(); finishSearch(); }
+    } } }; const blur = () => setMenu(null); window.addEventListener('blur', blur); document.addEventListener('pointerdown', close); document.addEventListener('keydown', escape); return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape); window.removeEventListener('blur', blur); }; }, []);
   const popup = (items: MenuItem[], x: number, y: number, options: Pick<Menu, 'primary' | 'bottom' | 'search' | 'phrase' | 'colors' | 'focusPanel'> = {}) => {
     const { primary, bottom, search, phrase, colors, focusPanel } = options;
     menuTrigger.current = document.activeElement as HTMLElement;
@@ -749,6 +779,19 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       { label: '搜索框', setting: 'showSearch' },
     ], anchor.left, anchor.top, { bottom: innerHeight - anchor.top + 4, focusPanel: e.detail > 0 });
   }
+  function dockMenu(e: MouseEvent) {
+    e.preventDefault();
+    const button = e.currentTarget as HTMLElement;
+    button.focus();
+    const box = button.getBoundingClientRect();
+    const option = (label: string, dock: boolean, dockCommon: boolean): MenuItem => ({
+      label, checked: settings.dock === dock && settings.dockCommon === dockCommon,
+      enabled: !settingsSave.busy('dock', 'dockCommon'),
+      action: () => settingsSave.change({ dock, dockCommon }),
+    });
+    popup([option('侧栏和底栏吸附', true, true), option('仅侧栏吸附', true, false),
+      option('仅底栏吸附', false, true), option('完全独立', false, false)], box.left, box.bottom + 4);
+  }
   function mainMenu(e: MouseEvent) {
     if (e.currentTarget instanceof HTMLElement) e.currentTarget.focus();
     const anchor = e.currentTarget.getBoundingClientRect();
@@ -771,7 +814,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     const specialSource = hit?.sourceLabel ?? (p?.contentRef?.source === 'team' ? teamView?.team.name : undefined);
     const path = p && (specialSource || p.contentRef?.source === 'member')
       ? [specialSource, categoryNames.get(p.rootId), categoryNames.get(p.groupId || '')].filter(Boolean).join(' / ') : undefined;
-    return <PhraseRow canReorder={canReorder} previewSource={hit?.previewSource || path} material={materials.get(f?.cloud?.assetId || deliveryKey)} source={hit?.sourceLabel} snippet={hit?.snippet} action={operationRow?.scope === noticeScope && operationRow.key === deliveryKey ? operationRow.state : undefined} key={hit ? searchHitKey(hit) : id} deliveryKey={sorting ? undefined : deliveryKey} sendDirection={settings.dockSide === 'left' ? 'right' : 'left'} phrase={p || undefined} file={f || undefined} index={index} settings={settings} selected={isSearch ? index === searchIndex : f ? selectedFiles.includes(id) : selected === id || phraseClicks.highlighted.includes(deliveryKey)} query={isSearch ? [query, hit?.matched].filter(Boolean).join(' ') : undefined} busy={busy || sorting || (isSearch && searchPending)} reorder={reorder}
+    return <PhraseRow canReorder={canReorder} previewSource={hit?.previewSource || path} material={materials.get(f?.cloud?.assetId || deliveryKey)} source={hit?.sourceLabel} snippet={hit?.snippet} action={operationRow?.scope === noticeScope && operationRow.key === deliveryKey ? operationRow.state : undefined} key={hit ? searchHitKey(hit) : id} deliveryKey={sorting ? undefined : deliveryKey} onCopy={needsTarget && p ? () => run(() => copyPhrase(deliveryKey)) : undefined} sendDirection={panelSide === 'left' ? 'right' : 'left'} phrase={p || undefined} file={f || undefined} index={index} settings={settings} selected={isSearch ? index === searchIndex : f ? selectedFiles.includes(id) : selected === id || phraseClicks.highlighted.includes(deliveryKey)} query={isSearch ? [query, hit?.matched].filter(Boolean).join(' ') : undefined} busy={busy || sorting || (isSearch && searchPending)} reorder={reorder}
       onPhraseClick={ordinaryPhrase ? detail => { setSelected(''); phraseClicks.press(deliveryKey, detail, p?.ready === false); } : undefined}
       onSelect={e => { if (f && !isSearch) selectFile(f, e); else setSelected(id); if (isSearch) setSearchIndex(index); }} onDeliver={(mode, triggerKey) => { if (isSearch && searchGuard.current.pending) return; if (ordinaryPhrase) phraseClicks.cancel(); void deliver(deliveryKey, f ? 'file' : 'phrase', mode, triggerKey, isSearch ? searchUsage() : undefined); }} onContext={e => { if (isSearch && searchPending) { e.preventDefault(); return; } p ? phraseMenu(p, e, isSearch) : fileMenu(f!, e, isSearch); }} />;
   };
@@ -824,10 +867,10 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     if (c) content.push(<div key={c.id} className="phrase-group" data-drop-group={dragEnabled && writableCategory(c.id) ? c.id : undefined}>{group}</div>);
     else content.push(...group);
   }
-  const sequenceIds = JSON.stringify(sorting ? [] : settings.showSearch && historyActive && query.trim()
+  const sequenceIds = JSON.stringify(sorting ? [] : searchVisible && historyActive && query.trim()
     ? results.slice(0, 10).map(hit => hit.kind === 'phrase' ? searchDeliveryKey(hit) : null)
     : visible.slice(0, 10).map(item => item.phrase ? contentKey(item.phrase) : null));
-  const sequenceLoading = sorting || !!(teamId && !teamView) || pendingScope.current !== null || !!(settings.showSearch && historyActive && query.trim() && searchPending);
+  const sequenceLoading = sorting || !!(teamId && !teamView) || pendingScope.current !== null || !!(searchVisible && historyActive && query.trim() && searchPending);
   useEffect(() => { void call('sync_sequence_map', { ids: JSON.parse(sequenceIds), loading: sequenceLoading, generation: ++sequenceGeneration.current }).catch(e => setMessage(String(e))); }, [sequenceIds, sequenceLoading]);
   function focusRow(event: React.FocusEvent<HTMLDivElement>) {
     // 鼠标选择由点击和拖动逻辑处理，避免在 Ctrl／Shift 单击前修改多选锚点。
@@ -859,7 +902,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     }
     if (event.key === 'Enter' && enterSubmit()) { event.preventDefault(); const item = visible.find(item => item.id === selected) || visible[0]; if (item) { phraseClicks.cancel(); void deliver(item.id, item.kind, 'insert', 13); } }
   }
-  return <section ref={mainRef} className={`client-window main-window${drag.dragging ? ' dragging-order' : ''}`} data-dock-side={settings.dockSide} onFocusCapture={e => {
+  return <section ref={mainRef} className={`client-window main-window${drag.dragging ? ' dragging-order' : ''}`} data-dock-side={panelSide} data-strip={strip ? (strip[0] ? 'left' : 'right') : undefined} data-strip-hover={strip?.[1]} onFocusCapture={e => {
     setHistoryActive(!!e.target.closest(searchInteractionSelector));
     setSearchSendFocused(e.target.matches('#search-results .row-send'));
   }} onBlurCapture={e => {
@@ -871,7 +914,14 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     if (picking || e.altKey || !target.closest('[data-phrase-click]') || target.closest('.row-send')) phraseClicks.cancel();
     if (!target.closest('.content-row,.context-menu,dialog')) setSelected('');
   }} onContextMenuCapture={phraseClicks.cancel} onContextMenu={e => { if (!(e.target as Element).closest('input,textarea')) e.preventDefault(); }}>
-    <header className="main-titlebar"><img className="app-symbol" src="/shanyu.png" alt="" draggable={false} data-tauri-drag-region /><UpdateBadge allowStartupPrompt={!busy && !dialog && !shortcutPhrase && !cloudTarget && !menu} /><span className="titlebar-spacer" data-tauri-drag-region /><div className="titlebar-actions"><IconButton className="dock-side-toggle" aria-label={settings.dockSide === 'left' ? '切换到右侧吸附' : '切换到左侧吸附'} title={settings.dockSide === 'left' ? '切换到右侧吸附' : '切换到左侧吸附'} disabled={settingsSave.busy('dockSide')} aria-busy={settingsSave.busy('dockSide')} onClick={() => void settingsSave.change({ dockSide: settings.dockSide === 'left' ? 'right' : 'left' })}><Icon name={settings.dockSide === 'left' ? 'dock-switch-right' : 'dock-switch-left'} /></IconButton><IconButton aria-label="吸附" title={!hasDockTarget ? '已暂停吸附，请在吸附设置中勾选软件' : settings.dock ? '关闭吸附 · ' + (targetStatus || '等待聊天窗口') : '开启聊天窗口吸附'} aria-pressed={hasDockTarget && settings.dock} disabled={!hasDockTarget || settingsSave.busy('dock')} aria-busy={settingsSave.busy('dock')} onClick={() => changeSettings('dock')}><Icon name={settings.dockSide === 'left' ? 'dock-left' : 'dock'} /></IconButton><IconButton aria-label="置顶" title={settings.pinned ? '取消置顶' : '置顶'} aria-pressed={settings.pinned} disabled={settingsSave.busy('pinned')} aria-busy={settingsSave.busy('pinned')} onClick={() => changeSettings('pinned')}><Icon name="pin" /></IconButton><IconButton aria-label="最小化" title="最小化" onClick={() => run(() => call('window_action', { action: 'minimize' }))}><Icon name="minus" /></IconButton></div></header>
+    <header className="main-titlebar"><img className="app-symbol" src="/shanyu.png" alt="" draggable={false} data-tauri-drag-region /><UpdateBadge allowStartupPrompt={!busy && !dialog && !shortcutPhrase && !cloudTarget && !menu} /><span className="titlebar-spacer" data-tauri-drag-region /><div className="titlebar-actions">
+      <IconButton className="dock-side-toggle" aria-label={directionLabel} title={directionLabel}
+        disabled={settingsSave.busy('dockSide', 'dock')} aria-busy={settingsSave.busy('dockSide')}
+        onClick={() => followEnabled ? void settingsSave.change({ dockSide: panelSide === 'left' ? 'right' : 'left' })
+          : run(() => call('window_action', { action: leftSide ? 'move-right' : 'move-left' }))}>
+        <Icon name={panelSide === 'left' ? 'dock-switch-right' : 'dock-switch-left'} />
+      </IconButton>
+      <IconButton aria-label="吸附" aria-haspopup="menu" onContextMenu={dockMenu} title={!hasDockTarget ? '已暂停吸附，请在吸附设置中勾选软件' : settings.dock ? '关闭吸附 · ' + (targetStatus || '等待聊天窗口') : '开启聊天窗口吸附 · 右键选择吸附方式'} aria-pressed={hasDockTarget && settings.dock} disabled={!hasDockTarget || settingsSave.busy('dock')} aria-busy={settingsSave.busy('dock')} onClick={() => changeSettings('dock')}><Icon name={settings.dockSide === 'left' ? 'dock-left' : 'dock'} /></IconButton><IconButton aria-label="置顶" title={settings.pinned ? '取消置顶' : '置顶'} aria-pressed={settings.pinned} disabled={settingsSave.busy('pinned')} aria-busy={settingsSave.busy('pinned')} onClick={() => changeSettings('pinned')}><Icon name="pin" /></IconButton><IconButton aria-label="最小化" title="最小化" onClick={() => run(() => call('window_action', { action: 'minimize' }))}><Icon name="minus" /></IconButton></div></header>
     <div ref={workspaceRef} className="main-search-content" data-category-layout={categoryLayout}>
     <div className="scope-bar">
       <MainScopeTabs order={mainTabOrder(settings)} onChange={async order => {
@@ -906,7 +956,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     {leftCategories && <CategorySplitter value={settings.categorySidebarWidth}
       save={width => void settingsSave.change({ categorySidebarWidth: width })} />}
     </div>
-    <div className={`list-area${settings.showSearch || settings.showCommon ? ' floating-tools-enabled' : ''}`}>
+    <div className={`list-area${searchVisible || settings.showCommon ? ' floating-tools-enabled' : ''}`}>
     {drag.draggingPhrases && displayRoot && <div className="ungrouped-drop-target" data-drop-ungrouped={displayRoot} data-drop={drag.mark('root', displayRoot)}><Icon name="folder" />未分组</div>}
     <div ref={listRef} tabIndex={awaitingTeam ? -1 : 0} className="content-list" data-double-line={kind === 'phrase' && doubleLine || undefined} role={awaitingTeam ? undefined : 'listbox'} aria-label={kind === 'phrase' ? '话术列表' : '文件列表'} aria-multiselectable={awaitingTeam ? undefined : kind === 'file' || dragEnabled} onFocus={focusRow} onKeyDown={awaitingTeam ? undefined : listKey} onContextMenu={awaitingTeam ? undefined : listMenu}>
       {awaitingTeam ? teamError
@@ -918,21 +968,21 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
           <Button variant="ghost" disabled={kind === 'phrase' && !canEdit} onPointerEnter={() => { if (kind === 'phrase' && hasCategory && canEdit) warmWindow('editor'); }} onClick={() => hasCategory ? run(newContent) : categoryDialog()}>{!hasCategory ? '新增一级分类' : kind === 'phrase' ? '新增话术' : '新增关联文件'}</Button>
         </div>}
     </div>
-    {settings.showSearch && historyActive && <div className="search-backdrop" aria-hidden="true" />}
+    {searchVisible && historyActive && <div className="search-backdrop" aria-hidden="true" />}
     {showingResults && <section className="search-panel" aria-label="搜索结果"><header><span>搜索结果{!searchPending && !searchFailed && <small className="search-result-count">{results.length}</small>}</span><IconButton aria-label="关闭搜索" onClick={clearSearch}><Icon name="close" /></IconButton></header><div id="search-results" onFocus={focusRow} role="listbox" aria-label="搜索结果" aria-busy={searchPending && !searchFailed}>{results.length ? <SearchResults doubleLine={doubleLine} selectedIndex={searchIndex} results={results} renderRow={(hit, i) => row(hit.phrase, hit.file, i, true, hit)} /> : <div className="no-results">{searchFailed ? '搜索失败，请重新输入关键词' : searchPending ? '正在搜索…' : '没有找到匹配的内容'}</div>}</div></section>}
-    {(settings.showCommon || settings.showSearch) && <div ref={floatingToolsRef} className="main-floating-tools">
-    {settings.showCommon && !(settings.showSearch && historyActive) && <CommonPhraseBar key={privateLibrary.libraryId} library={library} scope={noticeScope} busy={busy} onDeliver={(id, mode, triggerKey, target) => deliver(id, 'common', mode, triggerKey, undefined, target)} onError={setMessage} />}
-    {settings.showSearch && historyActive && !query.trim() && <SearchHistoryBar presentation="main" items={history.items} clearing={history.clearing} onSelect={chooseHistory} onClear={() => run(history.confirmClear)} />}
-    {settings.showSearch && <div className="search-bar" id="search-bar"><Icon name="search" /><input ref={searchRef} data-shortcut-search aria-label="搜索话术、文件" aria-controls={historyActive && query.trim() ? 'search-results' : undefined} aria-activedescendant={historyActive && !searchPending && results[searchIndex] ? 'search-option-' + searchIndex : undefined} placeholder="搜索话术、文件" value={query} onChange={e => { setHistoryActive(true); setQuery(e.target.value); setSearchIndex(0); setSearching(!!e.target.value.trim()); }} onCompositionStart={() => { composing.current = true; setSearching(true); }} onCompositionEnd={e => { composing.current = false; setQuery(e.currentTarget.value); endComposition(v => v + 1); }} onKeyDown={e => {
+    {(settings.showCommon || searchVisible) && <div ref={floatingToolsRef} className="main-floating-tools">
+    {settings.showCommon && !(searchVisible && historyActive) && <CommonPhraseBar key={privateLibrary.libraryId} library={library} scope={noticeScope} busy={busy} onDeliver={(id, mode, triggerKey, target) => deliver(id, 'common', mode, triggerKey, undefined, target)} onError={setMessage} />}
+    {searchVisible && historyActive && !query.trim() && <SearchHistoryBar presentation="main" items={history.items} clearing={history.clearing} onSelect={chooseHistory} onClear={() => run(history.confirmClear)} />}
+    {searchVisible && <div className="search-bar" id="search-bar"><Icon name="search" /><input ref={searchRef} data-shortcut-search aria-label="搜索话术、文件" aria-controls={historyActive && query.trim() ? 'search-results' : undefined} aria-activedescendant={historyActive && !searchPending && results[searchIndex] ? 'search-option-' + searchIndex : undefined} placeholder="搜索话术、文件" value={query} onChange={e => { setHistoryActive(true); setQuery(e.target.value); setSearchIndex(0); setSearching(!!e.target.value.trim()); }} onCompositionStart={() => { composing.current = true; setSearching(true); }} onCompositionEnd={e => { composing.current = false; setQuery(e.currentTarget.value); endComposition(v => v + 1); }} onKeyDown={e => {
       if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setSearchIndex(i => Math.max(0, Math.min(results.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1))));  }
       if (e.key === 'Enter' && !e.repeat && !searchPending && historyActive && query.trim() && !sequenceLoading && results[searchIndex] && enterSubmit()) { e.preventDefault(); const item = results[searchIndex]; void deliver(searchDeliveryKey(item), item.kind, 'insert', 13, searchUsage()); }
-      if (e.key === 'Escape') { e.preventDefault(); clearSearch(); e.currentTarget.blur(); listRef.current?.focus(); }
+      if (e.key === 'Escape') { e.preventDefault(); if (e.repeat || busy) return; clearSearch(); e.currentTarget.blur(); listRef.current?.focus(); }
     }} />{historyActive && !searchPending && results[searchIndex] && <small className="search-action">{searchSendFocused ? 'Enter 发送' : 'Enter 插入'}</small>}{query && <IconButton aria-label="清空搜索" onClick={clearSearch}><Icon name="close" /></IconButton>}</div>}
     </div>}
     </div>
     </div>
-    <footer className="main-footer"><IconButton aria-label="主菜单" onClick={mainMenu}><Icon name="menu" /></IconButton><IconButton className="display-options-trigger" aria-label="显示选项" title="显示选项" aria-haspopup="menu" aria-expanded={displayOptionsOpen} onClick={displayOptions}><Icon name={settings.showCommon || settings.showSearch ? 'eye' : 'eye-off'} /></IconButton>
+    <footer className="main-footer"><IconButton aria-label="主菜单" onClick={mainMenu}><Icon name="menu" /></IconButton><IconButton className="display-options-trigger" aria-label="显示选项" title="显示选项" aria-haspopup="menu" aria-expanded={displayOptionsOpen} onClick={displayOptions}><Icon name={settings.showCommon || searchVisible ? 'eye' : 'eye-off'} /></IconButton>
       {showSending ? <div className="footer-notice" role="status"><span className="footer-notice-summary">{deliveryProgress.summary || '正在发送话术…'}</span></div> : activeNotice || showProgress ? <FooterNotice
         key={showPending ? `pending-${pendingDelivery!.id}` : showDeliveryProblem ? 'delivery-problem' : showProgress ? `progress-${deliveryProgress.waiting!.operation}` : `notice-${notices.current!.id}`}
         message={activeNotice?.message || deliveryProgress.summary} title={activeNotice?.title} kind={activeNotice?.kind || 'progress'}
@@ -962,7 +1012,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : e.key === 'ArrowDown' ? (index + 1) % buttons.length : index < 0 ? buttons.length - 1 : (index - 1 + buttons.length) % buttons.length;
       buttons[next]?.focus();
     }}>{(menu.phrasePage?.title || (menu.categoryPage?.manage && menu.categoryPage.title)) && <Button variant="ghost" role="menuitem" aria-label={`返回，${menu.phrasePage?.title || menu.categoryPage?.title}`} className="category-menu-back" onClick={backFromMenuPage}><span aria-hidden="true">‹</span>{menu.phrasePage?.title || menu.categoryPage?.title}</Button>}
-      {menu.items.map((item, i) => item?.setting ? <Button variant="ghost" key={item.setting} role="menuitemcheckbox" aria-checked={!!settings[item.setting]} disabled={settingsSave.busy(item.setting)} aria-busy={settingsSave.busy(item.setting)} onClick={() => changeSettings(item.setting!)}>{item.label}</Button> : item ? <Button variant="ghost" key={i} role="menuitem" danger={item.danger} className={item.nextPage ? 'category-menu-next' : undefined} disabled={item.enabled === false} onPointerEnter={item.editor && item.enabled !== false ? () => warmWindow('editor') : undefined} onClick={() => { if (!item.nextPage) setMenu(null); run(item.action); }}>{item.label}</Button> : <div className="menu-separator" key={i} />)}
+      {menu.items.map((item, i) => item?.setting ? <Button variant="ghost" key={item.setting} role="menuitemcheckbox" aria-checked={!!settings[item.setting]} disabled={settingsSave.busy(item.setting)} aria-busy={settingsSave.busy(item.setting)} onClick={() => changeSettings(item.setting!)}>{item.label}</Button> : item ? <Button variant="ghost" key={i} role={item.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={item.checked} danger={item.danger} className={item.nextPage ? 'category-menu-next' : undefined} disabled={item.enabled === false} onPointerEnter={item.editor && item.enabled !== false ? () => warmWindow('editor') : undefined} onClick={() => { if (!item.nextPage) setMenu(null); run(item.action); }}>{item.label}</Button> : <div className="menu-separator" key={i} />)}
       {menu.colors && (!menu.categoryPage || menu.categoryPage.manage) && <div className="category-menu-colors" role="group" aria-label="分类背景色">
         <CategoryColorGrid menu value={displayedColor(menu.colors)} onPreview={setMenuPreview} onChange={color => applyCategoryColor(menu.colors!, color)} />
         <Button variant="ghost" role="menuitemradio" aria-checked={!displayedColor(menu.colors)} onClick={() => applyCategoryColor(menu.colors!, '')}>默认背景</Button>

@@ -16,10 +16,13 @@ export function MinimizedFloat() {
   const [error, setError] = useState('');
   const menu = useRef<Menu | null>(null);
   const menuOpening = useRef(false);
-  const open = () => invoke('window_action', { action: 'show' }).catch(() => setError('闪语暂时无法打开，请通过托盘或快捷键重试。'));
-  useEffect(() => () => { void menu.current?.close(); }, []);
+  const clickTimer = useRef<number | undefined>(undefined);
+  const cancelClick = () => window.clearTimeout(clickTimer.current);
+  const open = (action = 'show') => invoke('window_action', { action }).catch(() => setError('闪语暂时无法打开，请通过托盘或快捷键重试。'));
+  useEffect(() => () => { cancelClick(); void menu.current?.close(); }, []);
   function down(e: PointerEvent<HTMLButtonElement>) {
     if (e.button !== 0) return;
+    cancelClick();
     press.current = { id: e.pointerId, x: e.clientX, y: e.clientY, dragged: false, released: false };
     e.currentTarget.setPointerCapture(e.pointerId); setPressed(true);
   }
@@ -30,9 +33,9 @@ export function MinimizedFloat() {
     e.currentTarget.releasePointerCapture(e.pointerId);
     void getCurrentWindow().startDragging().catch(() => setError('悬浮窗暂时无法拖动，请重试。'));
   }
-  return <Button variant="ghost" className={`minimized-float${pressed ? ' pressed' : ''}`} aria-label="打开闪语" title={error || (appearanceError ? '外观暂时无法更新，仍可双击打开闪语。' : '双击打开闪语，拖动调整位置，右键显示菜单')}
+  return <Button variant="ghost" className={`minimized-float${pressed ? ' pressed' : ''}`} aria-label="打开闪语" title={error || (appearanceError ? '外观暂时无法更新，仍可双击打开闪语。' : '单击搜索，双击打开闪语，拖动调整位置，右键显示菜单')}
     onContextMenu={e => {
-      e.preventDefault(); setPressed(false); press.current = null;
+      e.preventDefault(); cancelClick(); setPressed(false); press.current = null;
       // WebView 的原生右键消息可能重复到达；创建及展示期间只允许一个系统菜单。
       if (menuOpening.current) return;
       menuOpening.current = true;
@@ -45,12 +48,19 @@ export function MinimizedFloat() {
           { text: '隐藏悬浮图标', action: () => hide(false) },
           { text: '永久隐藏悬浮图标', action: () => hide(true) },
           { text: '打开主界面（双击）', action: () => { void open(); } },
+          { text: '常用短语', action: () => { void open('common'); } },
+          { text: '设置', action: () => { void open('settings'); } },
         ] });
         await menu.current.popup(position);
       })().catch(() => setError('悬浮窗菜单暂时无法打开，请重试。')).finally(() => { menuOpening.current = false; });
     }} onPointerDown={down} onPointerMove={move}
-    onPointerUp={() => { if (press.current) press.current.released = true; setPressed(false); }} onPointerCancel={() => { if (press.current) press.current.dragged = true; setPressed(false); }}
+    onClick={() => {
+      if (press.current?.dragged) return;
+      cancelClick();
+      clickTimer.current = window.setTimeout(() => void open('search'), 500);
+    }} onPointerUp={() => { if (press.current) press.current.released = true; setPressed(false); }} onPointerCancel={() => { if (press.current) press.current.dragged = true; setPressed(false); }}
     onLostPointerCapture={() => { if (press.current && !press.current.released) press.current.dragged = true; setPressed(false); }} onDoubleClick={() => {
+      cancelClick();
       if (press.current?.dragged) return;
       press.current = null; setPressed(false);
       void open();

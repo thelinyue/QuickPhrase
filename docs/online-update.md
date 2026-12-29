@@ -1,4 +1,33 @@
-# 工具商店与 GitHub 在线更新
+# 闪语在线更新
+
+## Beta 本地构建与商店上架
+
+「设置 → 关于 → 更新设置」可切换更新通道，保存在本机 githubUpdater.config.channel。旧配置随首次安装的 Beta 客户端选中 Beta，明确选择的通道优先。切换会清除旧通道的候选与下载登记。版本使用 X.Y.Z-beta.N，N 从 1 开始，核心版本高于源码正式版。订阅 Beta 后，检查、下载和重试都只访问指定商店。已安装 Beta 时先查询同一商店的 quickphrase 正式通道，有高于当前的正式版就优先转正，保留 Beta 订阅。正式版尚未上架（latest 返回 404）或版本未超过当前时，继续检查 quickphrase-beta。已安装正式版的订阅者直接检查更高 Beta。两个通道各自固定版本与附件，分别使用 src-tauri/update.pub 和 src-tauri/update-beta.pub 验签。商店不可用或验证失败时报告错误。
+
+在本机准备对应的 docs/releases/vX.Y.Z-beta.N.md，使用独立的 QUICKPHRASE_BETA_PRIVATE_KEY 和 QUICKPHRASE_BETA_KEY_PASSWORD 签名。下面以 0.5.5-beta.1 为例。PowerShell 构建命令可按本机情况补充 -InnoCompiler。
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Version 0.5.5-beta.1
+cargo build --locked --manifest-path src-tauri/Cargo.toml --example update-sign --example update-probe
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version 0.5.5-beta.1 -UseBuiltSigner
+~~~
+
+首次上架，在已绑定 quickphrase 的工具中展开「启用 Beta 通道」，导入 artifacts/tool-store-beta.json，核对独立公钥并启用。可在后台上传签名目录中的安装器与三份验证材料，也可使用 ug-download 仓库的通用脚本。Beta 直接由本机上传工具商店，全程跳过 GitHub。
+
+脚本上架前设置 TOOL_STORE_URL（HTTPS 根地址）、TOOL_STORE_API_KEY（发布同步权限）和 UG_DOWNLOAD_DIR（本机商店仓库目录）。下面示例从闪语仓库根目录执行，使用客户端配置的局域网地址读回。上架后检查 latest 和固定版本，用客户端探针独立验签下载。重试时使用同一份已签名材料。
+
+~~~powershell
+$releaseDir = 'artifacts/release/0.5.5-beta.1'
+$store = 'http://192.168.101.104:9863'
+$probe = 'src-tauri/target/debug/examples/update-probe.exe'
+& $probe local $releaseDir
+if ($LASTEXITCODE -ne 0) { throw '本地验签失败' }
+python "$env:UG_DOWNLOAD_DIR/scripts/upload-release.py" --app quickphrase --channel beta --dir $releaseDir --verify-url $store
+if ($LASTEXITCODE -ne 0) { throw '请核对商店上架与下载状态' }
+& $probe store-beta $store 0.5.4
+~~~
+
+## 正式版更新
 
 工具商店根地址通过 `githubUpdater.storeUrl` 保存，默认 `http://192.168.101.104:9863`，可在关于设置中修改或清空。客户端自行附加 `api/updates/v1/quickphrase/`，支持反向代理子路径。清空后沿用原 GitHub 更新。下文 GitHub 线路说明适用于未配置商店或允许回退时。
 

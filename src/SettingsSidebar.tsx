@@ -53,7 +53,7 @@ const entries: [Tab, string, string, string?][] = [
   ['导入数据', '导入数据', '', '备份 恢复 导入话术 导入Excel 下载文字模板 预览导入 选择文件'], ['导入数据', '导入选项', 'importOptions'], ['导出数据', '导出数据', '', '完整备份 导出话术 Excel'],
   ['数据管理', '本地数据目录', 'directory', '存储 迁移 更换目录 打开数据文件夹'], ['数据管理', '本地缓存', 'cache', '清理缩略图 清理临时文件 打开缓存文件夹'],
   ['数据管理', '删除内容', 'remove', '清空 删除个人话术 删除常用短语'], ['关于', '关于闪语', '', '版本'],
-  ['关于', '软件更新', 'update', '检查更新 查看更新 检查正式版'], ['关于', '更新设置', 'updatePreferences', '启动时自动检查更新 工具商店'], ['关于', '下载线路', 'updateRoute', '自定义代理 恢复默认线路'],
+  ['关于', '软件更新', 'update', '检查更新 查看更新 检查正式版'], ['关于', '更新设置', 'updatePreferences', '启动时自动检查更新 工具商店'], ['关于', '更新通道', 'updateChannel', 'Beta 测试版 正式版'], ['关于', '下载线路', 'updateRoute', '自定义代理 恢复默认线路'],
 ];
 
 export function SettingsSidebar({ tab, version, onSelect }: { tab: string; version?: string; onSelect: (tab: string, target?: string) => void }) {

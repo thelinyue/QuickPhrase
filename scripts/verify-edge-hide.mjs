@@ -62,7 +62,14 @@ async function startApp() {
   app = spawn(path.join(repo, 'src-tauri/target/debug/QuickPhrase.exe'), ['--autostart'], { windowsHide: true, stdio: 'ignore', env: { ...process.env, SHANYU_TEST_DATA_DIR: path.join(evidence, 'data'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port } });
   browser = await poll(async () => { try { return await chromium.connectOverCDP('http://127.0.0.1:' + port); } catch { if (app.exitCode !== null) throw new Error('客户端提前退出'); return null; } }, 'WebView');
   page = await poll(() => browser.contexts()[0].pages().find(p => !new URL(p.url()).hash), '主页面'); await page.locator('.main-window').waitFor();
+  await invoke('mark_usage_guide_shown'); // 首次使用指引由后台启动专项独立验收，避免争夺宿主焦点。
   handles.main = (await native(['-ProcessId', String(app.pid), '-Title', '闪语'])).handle;
+  const saved = await fs.readFile(path.join(evidence, 'data', 'window-size.json'), 'utf8').then(JSON.parse).catch(() => null);
+  if (saved?.standalone) {
+    await invoke('window_action', { action: 'show' });
+    await poll(async () => main(await inspect()).visible, '恢复独立位置');
+    return;
+  }
   await check('首次显示全程位于右侧，不先显示左侧再跳转', async () => {
     await control('trace-start', { handle: handles.main });
     await invoke('window_action', { action: 'show' }); await delay(600);
@@ -418,6 +425,7 @@ try {
     await page.locator('.search-bar input').evaluate(el => el.blur()); await hidden('left');
   });
   await check('关闭立即展开并可自由移动，设置页默认及窄窗口无横向溢出', async () => {
+    await drag('left'); await hidden('left');
     await save({ edgeAutoHide: false }); await expanded('left'); await delay(400); await expanded('left');
     await page.getByRole('button', { name: '设置', exact: true }).evaluate(el => el.click());
     const settingsPage = await poll(() => browser.contexts()[0].pages().find(p => p.url().includes('#settings')), '设置窗口');
@@ -467,29 +475,32 @@ try {
     await save({ searchHotkey: '8', windowHotkey: '9', commonHotkey: '0', customHotkeys: false });
     for (const key of ['57', '56']) {
       await drag('right'); await hidden('right'); await control('focus');
-      // 窗口快捷键沿用显示／隐藏切换语义；贴边仍是可见窗口，第一次会手动隐藏。
-      if (key === '57') {
-        await native(['-Action', 'key', '-Key', key, '-Alt']);
-        await poll(async () => !main(await inspect()).visible, '快捷键手动隐藏');
-      }
+      // 边条已收起，一次快捷键就应展开。
       await native(['-Action', 'key', '-Key', key, '-Alt']); await expanded('right');
       await poll(async () => (await inspect()).foreground === handles.main, '快捷键激活主窗口');
-      if (key === '56') assert.equal(await page.locator('.search-bar input').evaluate(el => el === document.activeElement), true);
+      if (key === '56') {
+        await poll(() => page.locator('.search-bar input').evaluate(el => el === document.activeElement), '搜索已聚焦');
+        await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await hidden('right');
+      }
     }
     await page.locator('.search-bar input').evaluate(el => el.blur());
   });
   await check('贴边收起后切换聊天吸附恢复完整侧栏，退出吸附恢复正常独立宽度', async () => {
     await drag('right'); const h = await hidden('right'); await save({ dock: true, dockSide: 'right' });
     await control('focus'); await poll(async () => { const s = await inspect(), m = main(s); return m.visible && m.frame.left === s.windows[0].frame.right && m.frame.top === s.windows[0].frame.top; }, '吸附');
-    const m = main(await inspect()); assert.equal(m.rect.right - m.rect.left, h.rect.right - h.rect.left);
-    await save({ dock: false }); await delay(250); const restored = main(await inspect()); assert.ok(restored.frame.right <= restored.work.right + 1);
+    // 侧栏宽度单独记忆，解除吸附后先恢复边条，再检查展开状态的完整宽度。
+    await save({ dock: false }); await away(); await hidden('right');
+    await atEdge('right'); const restored = await expanded('right');
+    assert.equal(restored.rect.right - restored.rect.left, h.rect.right - h.rect.left);
+    assert.equal(restored.frame.right, restored.work.right);
   });
-  await check('取消左右吸附保留最新宽高，目标调整高度及重复切换不恢复旧尺寸', async () => {
+  await check('取消左右吸附恢复独立宽高，目标调整高度及重复切换不覆盖独立尺寸', async () => {
     await save({ dock: false, edgeAutoHide: false });
     const size = m => [m.rect.right - m.rect.left, m.rect.bottom - m.rect.top];
     for (const dockSide of ['left', 'right']) {
       for (const height of [540, 820]) {
         await control('move', { handle: handles.main, x: 1400, y: 90, width: height === 540 ? 360 : 420, height: 700 });
+        await delay(150); const independent = main(await inspect());
         await control('move', { x: 600, y: 90, width: 640, height });
         await save({ dock: true, dockSide }); await control('click', { x: 650, y: 160 });
         await poll(async () => { const s = await inspect(); return s.foreground === s.windows[0].handle; }, '隔离目标取得前台');
@@ -501,12 +512,13 @@ try {
         await save({ dock: false });
         await delay(300);
         const detached = main(await inspect());
-        assert.deepEqual(size(detached), size(docked), '取消吸附必须保留最新宽高');
-        await delay(300); assert.deepEqual(size(main(await inspect())), size(docked), '后续刷新不回退旧尺寸');
+        assert.notEqual(size(independent)[1], size(docked)[1]);
+        assert.deepEqual(size(detached), size(independent), '取消吸附恢复独立宽高');
+        await delay(300); assert.deepEqual(size(main(await inspect())), size(independent), '后续刷新保持独立尺寸');
       }
     }
   });
-  await check('解除吸附保持当前屏幕并保留尺寸，旧位置越界不把窗口送出屏幕', async () => {
+  await check('解除吸附恢复独立屏幕与尺寸，旧位置越界不把窗口送出屏幕', async () => {
     const source = monitors[0].work;
     // 单屏也覆盖失效的屏外旧位置；有多屏时再真实跨屏跟随，不能将单屏结果称作跨屏验收。
     const targets = monitors.length > 1 ? monitors.slice(1).map(m => m.work) : [source];
@@ -533,16 +545,16 @@ try {
         await save({ dock: false }); await delay(600);
         const state = await control('trace-stop'), detached = main(state);
         snapshots.push({ name: 'undock-monitor', dockSide, original, docked, detached, trace: state.trace });
-        assert.deepEqual(detached.work, work, '解除吸附不能跳回旧显示器');
-        assert.equal(detached.dpi, docked.dpi, '留在当前屏幕不能套用旧屏幕DPI');
+        assert.deepEqual(detached.work, source, '独立布局恢复至原来的屏幕');
+        assert.equal(detached.dpi, original.dpi);
         assert.ok(state.trace.length > 0);
+        assert.equal(detached.clientRect.right, original.clientRect.right);
+        assert.equal(detached.clientRect.bottom, original.clientRect.bottom);
+        assert.ok(detached.frame.left >= source.left && detached.frame.right <= source.right);
+        assert.ok(detached.frame.top >= source.top && detached.frame.bottom <= source.bottom);
         for (const sample of state.trace.filter(s => s.visible)) {
-          assert.ok(sample.rect.left >= work.left && sample.rect.right <= work.right, '不能短暂跳回旧位置再恢复');
-          assert.ok(sample.rect.top >= work.top && sample.rect.bottom <= work.bottom);
-          assert.equal(sample.rect.right - sample.rect.left, docked.rect.right - docked.rect.left);
-          assert.equal(sample.rect.bottom - sample.rect.top, docked.rect.bottom - docked.rect.top);
+          assert.ok(sample.rect.left >= Math.min(source.left, work.left) - 12 && sample.rect.right <= Math.max(source.right, work.right) + 12, '不能短暂跳到屏外');
         }
-        if (monitors.length > 1) assert.deepEqual(detached.rect, docked.rect, '跨屏旧位置失效后保留当前可见位置');
         await control('unpin', { handle: target.handle });
       }
     }
@@ -550,7 +562,7 @@ try {
   await check('重启保留窗口大小，贴边隐藏和最小化不覆盖记录', async () => {
     const sizeFile = path.join(evidence, 'data', 'window-size.json');
     const clientSize = async () => { const m = main(await inspect()); return { width: m.clientRect.right * 96 / m.dpi, height: m.clientRect.bottom * 96 / m.dpi }; };
-    const savedSize = async () => JSON.parse(await fs.readFile(sizeFile, 'utf8'));
+    const savedSize = async () => { const { width, height } = JSON.parse(await fs.readFile(sizeFile, 'utf8')); return { width, height }; };
     const restart = async expected => {
       await invoke('window_action', { action: 'exit' }); await poll(() => app.exitCode !== null, '退出保存');
       await browser.close(); await control('minimize'); await startApp();
@@ -563,7 +575,10 @@ try {
     await control('move', { handle: handles.main, x: 1300, y: 100, width: 460, height: 760 });
     const expected = await clientSize();
     await poll(async () => JSON.stringify(await savedSize().catch(() => null)) === JSON.stringify(expected), '本机尺寸落盘');
+    await invoke('window_action', { action: 'move-left' });
+    const left = await poll(async () => { const m = main(await inspect()); return Math.abs(m.frame.left-m.work.left-12*m.dpi/96) <= 1 && m; }, '标题栏移到左侧');
     await restart(expected);
+    assert.deepEqual(main(await inspect()).frame, left.frame, '重启恢复手动选择的屏幕位置');
     await invoke('window_action', { action: 'minimize' }); await delay(120); await restart(expected);
     await save({ edgeAutoHide: true }); await drag('right'); await hidden('right');
     await delay(350); assert.deepEqual(await savedSize(), expected, '隐藏边条不改写宽高');
@@ -571,15 +586,36 @@ try {
     await save({ edgeAutoHide: false });
     await control('move', { handle: handles.main, x: 1300, y: 100, width: 500, height: 790 });
     const immediate = await clientSize(); await restart(immediate);
-    // 吸附产生的新高度同样是最新窗口大小；下次独立启动不能回到吸附前尺寸。
+    // 吸附产生的新高度只属于侧栏，不覆盖独立尺寸。
     await control('move', { x: 600, y: 90, width: 640, height: 650 });
     await save({ dock: true, dockSide: 'right' }); await control('click', { x: 650, y: 160 });
     await poll(async () => { const s = await inspect(), m = main(s); return m.frame.top === s.windows[0].frame.top && m.frame.bottom === s.windows[0].frame.bottom; }, '吸附最新高度');
-    const docked = await clientSize(); await delay(350); await restart(docked);
+    const docked = await clientSize(); assert.notDeepEqual(docked, immediate); await delay(350); await restart(immediate);
     await save({ dock: false }); await control('minimize');
     const m = main(await inspect());
     await control('move', { handle: handles.main, x: m.work.left + 100, y: m.work.top, width: 500, height: m.work.bottom - m.work.top + 120 });
     const oversized = await clientSize(); await restart(oversized);
+  });
+  await check('七套主题与用户色下最小独立窗口的边条和标题栏', async () => {
+    await save({ dock: false, edgeAutoHide: true, edgeRevealDelay: 1000, windowsTheme: false, titleColor: '#652f7b' });
+    const m = main(await inspect());
+    await control('move', { handle: handles.main, x: m.work.left + 80, y: m.work.top + 80, width: 300, height: 400 });
+    await drag('right'); await hidden('right');
+    for (const theme of ['default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange']) {
+      await save({ theme });
+      await poll(() => page.evaluate(value => document.documentElement.dataset.theme === value, theme), theme);
+      const panel = page.locator('.main-window[data-strip="right"]');
+      await panel.waitFor();
+      const style = await panel.evaluate(el => {
+        const bar = el.querySelector('.main-titlebar');
+        return { color: getComputedStyle(el, '::after').backgroundColor, fits: bar.scrollWidth <= bar.clientWidth && el.scrollWidth <= el.clientWidth };
+      });
+      assert.notEqual(style.color, 'rgba(0, 0, 0, 0)', theme);
+      assert.equal(style.fits, true, theme);
+    }
+    await atEdge('right');
+    await poll(() => page.locator('.main-window[data-strip-hover="true"]').count(), '悬停高亮');
+    await expanded('right');
   });
 
 } catch (error) {

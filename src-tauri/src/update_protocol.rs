@@ -12,6 +12,47 @@ use tokio_util::sync::CancellationToken;
 pub type Result<T> = std::result::Result<T, String>;
 pub const RELEASES: &str = "https://github.com/thelinyue/QuickPhrase/releases";
 pub const PUBLIC_KEY: &str = include_str!("../update.pub");
+pub const BETA_PUBLIC_KEY: &str = include_str!("../update-beta.pub");
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    #[default]
+    Stable,
+    Beta,
+}
+impl Channel {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Stable => PUBLIC_KEY,
+            Self::Beta => BETA_PUBLIC_KEY,
+        }
+    }
+    fn app_id(self) -> &'static str {
+        match self {
+            Self::Stable => "quickphrase",
+            Self::Beta => "quickphrase-beta",
+        }
+    }
+    pub fn accepts(self, version: &Version) -> bool {
+        if !version.build.is_empty() {
+            return false;
+        }
+        match self {
+            Self::Stable => version.pre.is_empty(),
+            Self::Beta => {
+                [version.major, version.minor, version.patch]
+                    .iter()
+                    .all(|v| *v <= u16::MAX.into())
+                    && version.pre.as_str().strip_prefix("beta.").is_some_and(|n| {
+                        n.bytes().all(|b| b.is_ascii_digit())
+                            && n.parse::<u64>().is_ok_and(|v| v > 0)
+                    })
+            }
+        }
+    }
+}
+
 pub const MAX_INSTALLER: u64 = 512 * 1024 * 1024;
 #[path = "update_store.rs"]
 mod store;
@@ -20,6 +61,7 @@ mod store;
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
     pub automatic: bool,
+    pub channel: Channel,
     pub route: String,
     pub custom_proxy: String,
     pub store_url: String,
@@ -28,6 +70,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             automatic: true,
+            channel: Channel::Stable,
             route: "default".into(),
             custom_proxy: String::new(),
             store_url: "http://192.168.101.104:9863".into(),
@@ -37,6 +80,9 @@ impl Default for Config {
 impl Config {
     pub fn normalize(mut self) -> Result<Self> {
         self.store_url = self.store_url.trim().trim_end_matches('/').to_string();
+        if self.channel == Channel::Beta && self.store_url.is_empty() {
+            return Err("Beta 更新仅来自工具商店，请先填写商店地址。".into());
+        }
         if !self.store_url.is_empty() {
             store::root(&self.store_url)?;
         }
@@ -69,6 +115,9 @@ impl Config {
         Ok(self)
     }
     pub fn url(&self, original: &str) -> Result<String> {
+        if self.channel == Channel::Beta {
+            return Err("Beta 更新仅支持工具商店。".into());
+        }
         if !original.starts_with(&format!("{RELEASES}/")) {
             return Err("更新地址不属于官方发布仓库。".into());
         }
@@ -96,12 +145,13 @@ pub struct Manifest {
 impl Manifest {
     pub fn version(&self) -> Result<Version> {
         let v = Version::parse(&self.version).map_err(|_| "更新版本号无效。")?;
-        if !v.pre.is_empty()
-            || !v.build.is_empty()
-            || self.release_channel != "stable"
-            || self.rid != "win-x64"
-        {
-            return Err("更新不是 Windows x64 正式版。".into());
+        let channel = match self.release_channel.as_str() {
+            "stable" => Channel::Stable,
+            "beta" => Channel::Beta,
+            _ => return Err("更新通道无效。".into()),
+        };
+        if !channel.accepts(&v) || self.rid != "win-x64" {
+            return Err("更新版本、通道或 Windows x64 平台不匹配。".into());
         }
         Ok(v)
     }
@@ -235,11 +285,32 @@ pub async fn check(
     current: &str,
     source: &mut &'static str,
 ) -> Result<Option<Release>> {
-    check_using(config, current, PUBLIC_KEY, source, || {
+    if config.channel == Channel::Beta {
+        *source = "工具商店";
+        let installed = Version::parse(current).map_err(|_| "当前应用版本无效。")?;
+        if Channel::Beta.accepts(&installed) {
+            // 优先转到已发布的正式版本。即使 Beta 已停用也能转正，订阅偏好仍保留。
+            if let Some(release) =
+                store_promotion(&config.store_url, &installed, PUBLIC_KEY).await?
+            {
+                return Ok(Some(release));
+            }
+        }
+    }
+    check_using(config, current, config.channel.key(), source, || {
         check_github(config, current)
     })
     .await
 }
+async fn store_promotion(root: &str, current: &Version, key: &str) -> Result<Option<Release>> {
+    match store::release_with_key(root, Channel::Stable, None, key).await {
+        Ok(release) => Ok((release.manifest.version()? > *current).then_some(release)),
+        // 新工具尚未上架正式版时继续查 Beta。签名材料缺失等其他错误必须报告。
+        Err(error) if error.latest_missing => Ok(None),
+        Err(error) => Err(error.message),
+    }
+}
+
 async fn check_using<F, Fut>(
     config: &Config,
     current: &str,
@@ -251,15 +322,18 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<Option<Release>>>,
 {
+    if config.channel == Channel::Beta && config.store_url.trim().is_empty() {
+        return Err("Beta 更新需要工具商店地址。".into());
+    }
     if !config.store_url.trim().is_empty() {
         *source = "工具商店";
-        match store::release_with_key(&config.store_url, None, key).await {
+        match store::release_with_key(&config.store_url, config.channel, None, key).await {
             Ok(release) => {
                 return Ok((release.manifest.version()?
                     > Version::parse(current).map_err(|_| "当前应用版本无效。")?)
                 .then_some(release))
             }
-            Err(error) if error.retryable => {}
+            Err(error) if error.retryable && config.channel == Channel::Stable => {}
             Err(error) => return Err(error.message),
         }
     }
@@ -282,6 +356,9 @@ async fn check_github(config: &Config, current: &str) -> Result<Option<Release>>
     let candidate: Manifest = serde_json::from_slice(&discovery)
         .map_err(|_| "更新线路返回了无效内容，请切换线路重试。")?;
     let current = Version::parse(current).map_err(|_| "当前应用版本无效。")?;
+    if candidate.release_channel != "stable" {
+        return Err("官方线路只支持正式版。".into());
+    }
     if candidate.version()? <= current {
         return Ok(None);
     }
@@ -291,7 +368,7 @@ async fn check_github(config: &Config, current: &str) -> Result<Option<Release>>
 }
 pub async fn fixed_release(client: &Client, config: &Config, version: &str) -> Result<Release> {
     let v = Version::parse(version).map_err(|_| "更新版本号无效。")?;
-    if !v.pre.is_empty() || !v.build.is_empty() {
+    if config.channel != Channel::Stable || !v.pre.is_empty() || !v.build.is_empty() {
         return Err("只能下载正式版本。".into());
     }
     let base = format!("{RELEASES}/download/v{version}");
@@ -315,6 +392,22 @@ pub async fn fixed_release(client: &Client, config: &Config, version: &str) -> R
     .await?;
     verify_metadata(PUBLIC_KEY, &sums, &signature, &manifest, version)
 }
+/// Beta 的发现、复查和安装器都必须来自同一个商店，任何失败均不得切换到 GitHub。
+fn check_origin(config: &Config, release: &Release) -> Result<Channel> {
+    let version = release.manifest.version()?;
+    let channel = if Channel::Stable.accepts(&version) {
+        Channel::Stable
+    } else {
+        Channel::Beta
+    };
+    if (config.channel == Channel::Stable && channel != Channel::Stable)
+        || (config.channel == Channel::Beta
+            && (config.store_url.is_empty() || release.store.as_ref() != Some(&config.store_url)))
+    {
+        return Err("更新来源或通道已变化，请重新检查。".into());
+    }
+    Ok(channel)
+}
 pub async fn download(
     config: &Config,
     release: &Release,
@@ -322,6 +415,7 @@ pub async fn download(
     cancel: &CancellationToken,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<std::path::PathBuf> {
+    check_origin(config, release)?;
     let path = directory.join(release.manifest.installer());
     if let Some(root) = &release.store {
         match store::download(root, release, &path, cancel, &mut progress).await {
@@ -337,7 +431,11 @@ pub async fn download(
                 }
                 return Ok(path);
             }
-            Err(error) if error.retryable && !cancel.is_cancelled() => {
+            Err(error)
+                if config.channel == Channel::Stable
+                    && error.retryable
+                    && !cancel.is_cancelled() =>
+            {
                 let verified = fixed_release(&client()?, config, &release.manifest.version).await?;
                 if verified.hash != release.hash {
                     return Err("官方同版本安装器与商店不一致，已停止下载。".into());
@@ -362,10 +460,18 @@ pub async fn download(
 }
 
 pub async fn refresh(config: &Config, release: &Release) -> Result<Release> {
+    let channel = check_origin(config, release)?;
     if let Some(root) = &release.store {
-        match store::release(root, Some(&release.manifest.version)).await {
+        match store::release_with_key(
+            root,
+            channel,
+            Some(&release.manifest.version),
+            channel.key(),
+        )
+        .await
+        {
             Ok(verified) => return Ok(verified),
-            Err(error) if error.retryable => {}
+            Err(error) if error.retryable && config.channel == Channel::Stable => {}
             Err(error) => return Err(error.message),
         }
     }
@@ -540,6 +646,22 @@ pub(super) mod tests {
         let (key, sums, signature, manifest) = fixture();
         let metadata = serde_json::to_vec(&serde_json::json!({"app_id":"quickphrase","version":"1.2.3","platform":"windows","arch":"x64","installer":{"name":"QuickPhrase-Setup-1.2.3-x64.exe","url":"./1.2.3/QuickPhrase-Setup-1.2.3-x64.exe","size":9,"sha256":sha256(b"installer")},"verification":{"type":"minisign-sha256sums","files":[{"name":"SHA256SUMS.txt","url":"./1.2.3/SHA256SUMS.txt"},{"name":"SHA256SUMS.txt.minisig","url":"./1.2.3/SHA256SUMS.txt.minisig"},{"name":"release-manifest.json","url":"./1.2.3/release-manifest.json"}]}})).unwrap();
         let prefix = "/prefix/api/updates/v1/quickphrase/";
+        for status in [404, 503] {
+            let (url, worker) = serve(status, HashMap::new(), 1);
+            let config = Config {
+                channel: Channel::Beta,
+                store_url: url,
+                ..Config::default()
+            };
+            let mut source = "";
+            assert!(check_using(&config, "1.0.0", &key, &mut source, || async {
+                panic!("Beta 不得回退官方")
+            })
+            .await
+            .is_err());
+            assert_eq!(source, "工具商店");
+            worker.join().unwrap();
+        }
         let files = HashMap::from([
             (
                 format!("{prefix}latest?platform=windows&arch=x64"),
@@ -549,6 +671,24 @@ pub(super) mod tests {
             (format!("{prefix}1.2.3/SHA256SUMS.txt.minisig"), signature),
             (format!("{prefix}1.2.3/release-manifest.json"), manifest),
         ]);
+        for (current, promote) in [("1.2.3-beta.2", true), ("1.2.4-beta.1", false)] {
+            let (url, worker) = serve(200, files.clone(), 4);
+            let release = store_promotion(&url, &Version::parse(current).unwrap(), &key)
+                .await
+                .unwrap();
+            assert_eq!(release.is_some(), promote);
+            if let Some(mut stable) = release {
+                let config = Config {
+                    channel: Channel::Beta,
+                    store_url: url,
+                    ..Config::default()
+                };
+                assert_eq!(check_origin(&config, &stable).unwrap(), Channel::Stable);
+                stable.store = None;
+                assert!(check_origin(&config, &stable).is_err());
+            }
+            worker.join().unwrap();
+        }
         for current in ["1.0.0", "2.0.0"] {
             let (url, worker) = serve(200, files.clone(), 4);
             let config = Config {
@@ -618,6 +758,30 @@ pub(super) mod tests {
         assert!(verify_metadata(&key, &sums, &bad_signature, &manifest, "1.2.3").is_err());
         assert!(verify_metadata(&key, &sums, &sig, b"forged manifest", "1.2.3").is_err());
         assert!(verify_metadata(&key, &sums, &sig, &manifest, "1.2.4").is_err());
+    }
+    #[test]
+    fn beta_is_store_only_and_never_crosses_stable_trust() {
+        let mut config = Config {
+            channel: Channel::Beta,
+            ..Config::default()
+        };
+        assert!(config.url(RELEASES).is_err());
+        config.store_url.clear();
+        assert!(config.normalize().is_err());
+        assert_ne!(Channel::Beta.key(), Channel::Stable.key());
+        for text in [
+            "1.0.0",
+            "1.0.0-rc.1",
+            "1.0.0-beta.0",
+            "1.0.0-beta.1+rev",
+            "1.0.0-beta.1.2",
+        ] {
+            assert!(!Channel::Beta.accepts(&Version::parse(text).unwrap()));
+        }
+        let beta = Version::parse("1.0.0-beta.10").unwrap();
+        assert!(Channel::Beta.accepts(&beta));
+        assert!(!Channel::Stable.accepts(&beta));
+        assert!(beta > Version::parse("1.0.0-beta.2").unwrap());
     }
     #[test]
     fn semver_filters_prerelease_platform_and_lexical_order() {

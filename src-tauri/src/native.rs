@@ -38,6 +38,9 @@ mod popups;
 #[path = "native/preview.rs"]
 mod preview;
 #[cfg(windows)]
+#[path = "native/standalone.rs"]
+mod standalone;
+#[cfg(windows)]
 #[path = "native/wecom.rs"]
 mod wecom;
 pub use preview::{PreviewAnchor, PreviewPayload};
@@ -202,6 +205,8 @@ pub struct NativeState {
     pub common_menu: Mutex<crate::common_menu::MenuState>,
     pub search_history_confirm: Mutex<Option<crate::search_history_confirm::Session>>,
     pub target: Mutex<Option<TargetContext>>,
+    /// 底栏可预览前台程序，但不得把所有外部程序写成快捷键投递目标。
+    target_status: Mutex<String>,
     main_dock_delivery: Mutex<Option<(i64, u32)>>,
     pub(crate) delivery_buttons: [RwLock<DeliveryButtons>; 2],
     pub(crate) session_watch: Mutex<Option<(u64, i64, u32)>>,
@@ -255,6 +260,8 @@ enum Control {
     Hide,
     Minimize,
     HideFloat,
+    MoveSide(bool),
+    FinishSearch(u64),
 }
 impl NativeState {
     pub(crate) fn glass(&self, saved: u8) -> crate::windows_theme::Glass {
@@ -303,6 +310,7 @@ impl NativeState {
         Self {
             quick_search: Mutex::new(crate::quick_search::QuickSearchState::default()),
             target: Mutex::new(None),
+            target_status: Mutex::new(String::new()),
             main_dock_delivery: Mutex::new(None),
             delivery_buttons: Default::default(),
             session_watch: Mutex::new(None),
@@ -345,20 +353,24 @@ impl NativeState {
         }
     }
     pub(crate) fn delivery_target_status(&self) -> String {
-        if self.settings.read().unwrap().dock_active() {
-            let binding = *self.main_dock_delivery.lock().unwrap();
-            return match binding {
-                Some((window, _))
-                    if unsafe { dock_target::is_ding_talk(platform::hwnd(window)) } =>
-                {
-                    "钉钉 · 已吸附"
-                }
-                Some(_) => "企微 · 已吸附",
-                None => "等待聊天窗口",
+        self.target_status.lock().unwrap().clone()
+    }
+    fn describe_target(
+        binding: Option<(i64, u32)>,
+        target: Option<TargetContext>,
+        valid: bool,
+    ) -> String {
+        if let Some((window, _)) = binding {
+            return if unsafe { dock_target::is_ding_talk(platform::hwnd(window)) } {
+                "钉钉 · 已吸附"
+            } else {
+                "企微 · 已吸附"
             }
             .into();
         }
-        let target = self.target.lock().unwrap().clone();
+        if !valid {
+            return "目标已切换，请重新选择".into();
+        }
         if let Some(target) = target {
             let window = platform::hwnd(target.hwnd);
             unsafe {
@@ -374,13 +386,22 @@ impl NativeState {
                         .into();
                     }
                     if let Some(name) = clipboard::process_name(target.pid) {
-                        return format!("目标 · {}", name.trim_end_matches(".exe"));
+                        let name = name.trim_end_matches(".exe");
+                        let label = match name.to_ascii_lowercase().as_str() {
+                            "weixin" | "wechat" => "微信",
+                            "notepad" => "记事本",
+                            "chrome" => "Chrome",
+                            "msedge" => "Edge",
+                            "qq" => "QQ",
+                            _ => name,
+                        };
+                        return format!("目标 · {label}");
                     }
                     return "已定位输入窗口".into();
                 }
             }
         }
-        "请先聚焦输入框".into()
+        "请先点击输入框".into()
     }
     /// 非激活点击不会触发“进入闪语”的巡检。此时只接受当前已识别的企微实焦点，
     /// 不把其他前台应用加入默认快捷键范围，也不把空焦点降级成整窗。
@@ -525,7 +546,8 @@ impl NativeState {
             };
             let main = platform::hwnd(windows.0);
             let mut size = self.window_size.lock().unwrap();
-            if IsWindowVisible(main).as_bool()
+            if !platform::is_docked()
+                && IsWindowVisible(main).as_bool()
                 && !IsIconic(main).as_bool()
                 && !IsZoomed(main).as_bool()
                 && !self.minimized.load(Ordering::Acquire)
@@ -565,15 +587,11 @@ impl NativeState {
                         client.bottom - client.top,
                         GetDpiForWindow(main),
                     ) {
-                        if size.observe(current, std::time::Instant::now()) {
-                            if let Err(error) = size.persist() {
-                                log::warn!("{error}");
-                            }
-                        }
+                        size.observe(current, std::time::Instant::now());
                     }
                 }
             }
-            if flush {
+            if flush || size.due(std::time::Instant::now()) {
                 if let Err(error) = size.persist() {
                     log::warn!("{error}");
                 }
@@ -734,6 +752,12 @@ impl NativeState {
             self.show("show");
         }
     }
+    pub fn move_side(&self, left: bool) {
+        self.send_control(Control::MoveSide(left));
+    }
+    pub fn finish_search(&self, id: u64) {
+        self.send_control(Control::FinishSearch(id));
+    }
     fn notify_error(&self, message: String) {
         let mut previous = self.error.lock().unwrap();
         if previous.as_ref() != Some(&message) {
@@ -802,7 +826,11 @@ mod platform {
     static MATCHER: OnceLock<Mutex<ShortcutMatcher>> = OnceLock::new();
     // 仅表示主窗口已经进入目标吸附；开关开启但独立显示时仍可自由拖动。
     // 子类回调只读原子状态，不等待跟随线程或设置锁，避免系统移动消息相互阻塞。
+    pub(super) fn is_docked() -> bool {
+        MAIN_DOCKED.load(Ordering::Acquire)
+    }
     static MAIN_DOCKED: AtomicBool = AtomicBool::new(false);
+    static STANDALONE_MOVED: AtomicBool = AtomicBool::new(false);
     static CUSTOM_DOCK_HEIGHT: AtomicBool = AtomicBool::new(false);
     // 原生移动循环中让系统持有矩形，松手后再由跟随线程读取最终结果，避免轮询抢回旧位置。
     static DOCK_DRAGGING: AtomicBool = AtomicBool::new(false);
@@ -1115,6 +1143,10 @@ mod platform {
             return LRESULT(0);
         }
         let docked = main_window != 0 && MAIN_DOCKED.load(Ordering::Acquire);
+        if main_window != 0 && !docked && message == WM_EXITSIZEMOVE {
+            STANDALONE_MOVED.store(true, Ordering::Release);
+            wake_monitor();
+        }
         let custom = docked && CUSTOM_DOCK_HEIGHT.load(Ordering::Acquire);
         if docked && !custom && message == WM_SYSCOMMAND {
             let command = w.0 & 0xFFF0;
@@ -1748,7 +1780,21 @@ mod platform {
                         }
                         match msg.wParam.0 {
                             1 => state.show("search"),
-                            2 => state.toggle(),
+                            2 => {
+                                if let Some(windows) = state.windows.get() {
+                                    let main = hwnd(windows.0);
+                                    // 被遮挡或仅剩边条时，Windows 仍报告可见。仅展开且在前台时才隐藏独立窗。
+                                    if IsWindowVisible(main).as_bool()
+                                        && !IsIconic(main).as_bool()
+                                        && !dock.edge.collapsed()
+                                        && (is_docked() || foreground == windows.0)
+                                    {
+                                        state.hide();
+                                    } else {
+                                        state.show("show");
+                                    }
+                                }
+                            }
                             3 => state.show("common"),
                             _ => {}
                         }
@@ -1760,6 +1806,35 @@ mod platform {
                 while let Ok(control) = rx.try_recv() {
                     let (next, ack) = match control {
                         Control::Settings(next, ack) => (*next, ack),
+                        Control::MoveSide(left) => {
+                            if !is_docked() {
+                                dock.move_side = Some(left);
+                                dock.search_return = None;
+                            }
+                            continue;
+                        }
+                        Control::FinishSearch(id) => {
+                            if dock.search_id == id && dock.show_action.is_none() && !is_docked() {
+                                match dock.search_return.take() {
+                                    Some(SearchReturn::Hidden) => state.hide(),
+                                    Some(SearchReturn::Minimized(dismissed)) => {
+                                        state.float_dismissed.store(dismissed, Ordering::Release);
+                                        state.minimized.store(true, Ordering::Release);
+                                        let tray = state.settings.read().unwrap().tray;
+                                        dock.minimize = Some(tray);
+                                        if tray {
+                                            *state.display_mode.lock().unwrap() =
+                                                DisplayMode::Hidden;
+                                        }
+                                        state.hide_preview(None);
+                                        state.cancel_candidates();
+                                    }
+                                    Some(SearchReturn::Edge) => dock.edge.collapse(),
+                                    None => {}
+                                }
+                            }
+                            continue;
+                        }
                         Control::Show(action) => {
                             if action == "settings" {
                                 if let Some(app) = state.app.get() {
@@ -1776,6 +1851,15 @@ mod platform {
                                     last_external = Some(external);
                                 }
                                 dock.refresh_target(&state, GetForegroundWindow());
+                                // 记录本次搜索的来源。旧投递异步返回时不能收起后来主动打开的窗口。
+                                if action == "search" {
+                                    dock.search_id += 1;
+                                    if dock.search_return.is_none() {
+                                        dock.search_return = dock.before_search(&state);
+                                    }
+                                } else {
+                                    dock.search_return = None;
+                                }
                                 // 等待已排队的贴边／最小化动作结束，再真正显示并激活。
                                 if action != "common" {
                                     state.minimized.store(false, Ordering::Release);
@@ -1786,6 +1870,8 @@ mod platform {
                             continue;
                         }
                         Control::Hide => {
+                            dock.search_return = None;
+                            dock.move_side = None;
                             state.minimized.store(false, Ordering::Release);
                             dock.minimize = None;
                             dock.show_action = None;
@@ -1799,6 +1885,8 @@ mod platform {
                             continue;
                         }
                         Control::Minimize => {
+                            dock.search_return = None;
+                            dock.move_side = None;
                             let tray = state.settings.read().unwrap().tray;
                             if !state.minimized.swap(true, Ordering::AcqRel) {
                                 state.float_dismissed.store(false, Ordering::Release);
@@ -1903,6 +1991,10 @@ mod platform {
                         *state.target.lock().unwrap() = Some(external.clone());
                     }
                     last_external = Some(external);
+                } else if !owned && !foreground.0.is_null() && GetForegroundWindow() == foreground {
+                    // 桌面、任务栏等没有输入目标。保留快捷键自身的范围判断，
+                    // 但下次返回独立主窗时不能再把更早的输入框当成当前目标。
+                    last_external = None;
                 }
                 was_owned = owned;
                 // 被钩子消费的键不会可靠更新异步键态；必须等实际 KeyUp 才能解除消费。
@@ -1976,23 +2068,35 @@ mod platform {
                     // 启动即吸附时由侧栏高度模式决定纵向尺寸，只沿用已恢复的逻辑宽度。
                     state.window_size.lock().unwrap().restore_pending = false;
                 }
-                state.remember_main_size(false);
+                if !dock.standalone_pending.load(Ordering::Acquire) {
+                    state.remember_main_size(false);
+                }
+                dock.notify_layout(&state);
                 if let Some(windows) = state.windows.get() {
                     dock.floating.update(&state, hwnd(windows.0));
                 }
                 dock.update_common(&state, foreground);
                 dock.notify_delivery_visibility(&state);
-                let dock_enabled = state.settings.read().unwrap().dock_active();
-                let current = state.target.lock().unwrap().clone();
-                let target = (binding, dock_enabled, current);
+                let current = if owned {
+                    state.target.lock().unwrap().clone()
+                } else {
+                    last_external.clone()
+                };
+                let valid = current.as_ref().is_none_or(|t| {
+                    let window = hwnd(t.hwnd);
+                    IsWindowVisible(window).as_bool()
+                        && !IsIconic(window).as_bool()
+                        && pid(window) == t.pid
+                        && pid(hwnd(t.focus)) == t.pid
+                        && (owned || foreground == window || foreground.0.is_null())
+                });
+                let target = (binding, current, valid);
                 if last_delivery_target.as_ref() != Some(&target) {
+                    let status = NativeState::describe_target(binding, target.1.clone(), valid);
                     last_delivery_target = Some(target);
+                    *state.target_status.lock().unwrap() = status.clone();
                     if let Some(app) = state.app.get() {
-                        let _ = app.emit_to(
-                            "main",
-                            "delivery-target-status",
-                            state.delivery_target_status(),
-                        );
+                        let _ = app.emit_to("main", "delivery-target-status", status);
                     }
                 }
                 // 移动事件丢失时短时补采，停稳后恢复常规巡检。
@@ -2007,10 +2111,17 @@ mod platform {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum SearchReturn {
+        Hidden,
+        Minimized(bool),
+        Edge,
+    }
+
     /// 企业微信识别仅出现在吸附模块。位置使用物理像素，内容尺寸按各面板自身 DPI 换算。
     /// 目标与面板可分处不同显示器；始终固定贴在外侧，自定义高度只调整纵向位置。
     #[derive(Default)]
-    struct Dock {
+    pub(super) struct Dock {
         target: Option<HWND>,
         target_frame: Option<(HWND, RECT)>,
         confirmed_target: Option<(i64, u32)>,
@@ -2036,9 +2147,46 @@ mod platform {
         /// 托盘选择在主动最小化时固定；小条开关可在最小化期间独立更新。
         minimize: Option<bool>,
         show_action: Option<String>,
+        move_side: Option<bool>,
+        left_side: bool,
+        refresh_side: bool,
+        last_layout: Option<(bool, Option<(bool, bool)>)>,
+        search_id: u64,
+        search_return: Option<SearchReturn>,
+        restore_edge: bool,
         floating: super::minimized_float::FloatingWindow,
     }
     impl Dock {
+        unsafe fn before_search(&self, state: &NativeState) -> Option<SearchReturn> {
+            let main = hwnd(state.windows.get()?.0);
+            if state.settings.read().unwrap().dock_active()
+                && self.visible_target(GetForegroundWindow()).is_some()
+            {
+                return None;
+            }
+            if state.minimized.load(Ordering::Acquire) || IsIconic(main).as_bool() {
+                Some(SearchReturn::Minimized(
+                    state.float_dismissed.load(Ordering::Acquire),
+                ))
+            } else if !IsWindowVisible(main).as_bool()
+                || *state.display_mode.lock().unwrap() == DisplayMode::Hidden
+            {
+                Some(SearchReturn::Hidden)
+            } else if self.edge.collapsed() {
+                Some(SearchReturn::Edge)
+            } else {
+                None
+            }
+        }
+        fn notify_layout(&mut self, state: &NativeState) {
+            let layout = (self.left_side, self.edge.strip());
+            if self.last_layout != Some(layout) {
+                self.last_layout = Some(layout);
+                if let Some(app) = state.app.get() {
+                    let _ = app.emit_to("main", "standalone-layout", layout);
+                }
+            }
+        }
         /// 无激活显示不保证触发 WebView 的可见性事件，按实际窗口状态刷新回执去向。
         unsafe fn notify_delivery_visibility(&mut self, state: &NativeState) {
             let Some(windows) = state.windows.get() else {
@@ -2182,7 +2330,11 @@ mod platform {
                 }
                 app.state::<Arc<crate::startup::LaunchIntent>>()
                     .mark_shown();
-                let _ = app.emit("ui-action", action);
+                if action == "search" && self.search_return.is_some() {
+                    let _ = app.emit("ui-action", format!("search:{}", self.search_id));
+                } else {
+                    let _ = app.emit("ui-action", action);
+                }
             }
         }
         /// 排除 Windows 阴影与不可见的调整大小边框，以屏幕上实际可见的边缘贴齐。
@@ -2194,7 +2346,7 @@ mod platform {
             self.target_frame = Some((target, rect));
             Ok(rect)
         }
-        unsafe fn frame(target: HWND) -> windows::core::Result<RECT> {
+        pub(super) unsafe fn frame(target: HWND) -> windows::core::Result<RECT> {
             let mut rect = RECT::default();
             if DwmGetWindowAttribute(
                 target,
@@ -2371,7 +2523,12 @@ mod platform {
             );
         }
         /// 返回异步恢复使用的矩形及 DPI，首次独立定位不再读回尚未处理的旧侧栏位置。
-        unsafe fn restore(&mut self, main: HWND, pinned: bool) -> Result<Option<(RECT, u32)>> {
+        unsafe fn restore(
+            &mut self,
+            main: HWND,
+            pinned: bool,
+            restore_layout: bool,
+        ) -> Result<Option<(RECT, u32)>> {
             if let Some(original) = self.original_rect {
                 let mut current = RECT::default();
                 GetWindowRect(main, &mut current)
@@ -2399,12 +2556,18 @@ mod platform {
                     rect.top,
                     rect.right - rect.left,
                     rect.bottom - rect.top,
-                    SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                    SWP_NOACTIVATE
+                        | SWP_ASYNCWINDOWPOS
+                        | if restore_layout {
+                            SWP_NOSIZE | SWP_NOMOVE
+                        } else {
+                            SET_WINDOW_POS_FLAGS(0)
+                        },
                 )
                 .map_err(|e| format!("无法恢复闪语独立窗口的位置和尺寸：{e}"))?;
                 self.original_rect = None;
                 self.width = Default::default();
-                return Ok(Some((rect, dpi)));
+                return Ok((!restore_layout).then_some((rect, dpi)));
             }
             Ok(None)
         }
@@ -2420,7 +2583,11 @@ mod platform {
             if self.standalone_positioned.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let monitor = if !foreground.0.is_null() && IsWindow(Some(foreground)).as_bool() {
+            let placement = state.window_size.lock().unwrap().standalone.clone();
+            let saved_monitor = placement.as_ref().and_then(|p| standalone::monitor_for(p));
+            let monitor = if let Some(saved) = saved_monitor {
+                saved
+            } else if !foreground.0.is_null() && IsWindow(Some(foreground)).as_bool() {
                 MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST)
             } else {
                 let mut point = POINT::default();
@@ -2461,6 +2628,10 @@ mod platform {
             }
             let app = state.app.get().ok_or("Windows服务尚未启动。")?;
             let handle = main.0 as i64;
+            let placement = placement.filter(|_| saved_monitor.is_some());
+            self.refresh_side = true;
+            self.restore_edge =
+                placement.as_ref().is_some_and(|p| p.edge.is_some()) && saved_monitor.is_some();
             let pending = self.standalone_pending.clone();
             let positioned = self.standalone_positioned.clone();
             let native = state.clone();
@@ -2511,6 +2682,19 @@ mod platform {
                             bounds.bottom = bounds.top + height;
                         }
                     }
+                    if let Some(saved) = placement {
+                        let mut outer = RECT::default();
+                        if GetWindowRect(main, &mut outer).is_ok() {
+                            let scale = f64::from(dpi) / f64::from(GetDpiForWindow(main).max(96));
+                            bounds = standalone::place(
+                                &saved,
+                                info.rcWork,
+                                dpi,
+                                bounds,
+                                standalone::insets(main, outer, scale),
+                            );
+                        }
+                    }
                     // 不在后台先排异步定位再同步显示，否则第一帧可能暴露左侧默认坐标。
                     if let Err(error) = SetWindowPos(
                         main,
@@ -2532,6 +2716,74 @@ mod platform {
                 return Err(format!("无法安排主窗口首次显示：{error}"));
             }
             Ok(())
+        }
+        unsafe fn update_standalone(&mut self, state: &NativeState, main: HWND, foreground: HWND) {
+            if self.restore_edge {
+                self.restore_edge = false;
+                self.edge.restore();
+            }
+            if self.move_side.is_some() && !self.edge.clear(state, main) {
+                return;
+            }
+            let moved = STANDALONE_MOVED.swap(false, Ordering::AcqRel);
+            if moved {
+                self.edge.restore();
+                self.search_return = None;
+            }
+            self.edge.update(state, main, foreground);
+            if IsIconic(main).as_bool() || IsZoomed(main).as_bool() {
+                return;
+            }
+            if !moved
+                && self.move_side.is_none()
+                && self.last_layout.is_some()
+                && !self.refresh_side
+            {
+                return;
+            }
+            let Ok(mut frame) = Self::frame(main) else {
+                return;
+            };
+            let Some(work) = dock_work_area(&frame) else {
+                return;
+            };
+            let dpi = GetDpiForWindow(main).max(96);
+            let side = self.move_side.take();
+            if let Some(left) = side {
+                let mut outer = RECT::default();
+                if GetWindowRect(main, &mut outer).is_err() {
+                    return;
+                }
+                let margin = (12.0 * f64::from(dpi) / 96.0).round() as i32;
+                let dx = if left {
+                    work.left + margin - frame.left
+                } else {
+                    work.right - margin - frame.right
+                };
+                if SetWindowPos(
+                    main,
+                    None,
+                    outer.left + dx,
+                    outer.top,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                )
+                .is_err()
+                {
+                    state.notify_error("移动窗口失败，请重新拖动到屏幕边缘。".into());
+                    return;
+                }
+                frame.left += dx;
+                frame.right += dx;
+            }
+            self.refresh_side = false;
+            self.left_side = frame.left - work.left < work.right - frame.right;
+            if moved || side.is_some() {
+                if let Some(placement) = standalone::record(frame, dpi, self.edge.edge_side()) {
+                    state.window_size.lock().unwrap().set_placement(placement);
+                }
+            }
         }
         unsafe fn update(&mut self, state: &Arc<NativeState>, foreground: HWND) {
             let Some(windows) = state.windows.get() else {
@@ -2584,14 +2836,20 @@ mod platform {
                 if !show && !self.edge.clear(state, main) {
                     return;
                 }
-                let restored = match self.restore(main, settings.pinned) {
+                let restore_layout = self.original_rect.is_some()
+                    && state.window_size.lock().unwrap().current.is_some();
+                let restored = match self.restore(main, settings.pinned, restore_layout) {
                     Ok(restored) => restored,
                     Err(error) => {
                         state.notify_error(error);
                         return;
                     }
                 };
-                if !settings.dock_active() && restored.is_some() {
+                if restore_layout {
+                    // 重新使用首次定位路径，按独立窗口所属屏幕的 DPI 恢复客户区尺寸。
+                    self.standalone_positioned.store(false, Ordering::Release);
+                    state.window_size.lock().unwrap().restore_pending = true;
+                } else if !settings.dock_active() && restored.is_some() {
                     // 主动解除吸附已经选定当前位置；首次独立显示也不能再按其他前台窗口跨屏定位。
                     self.standalone_positioned.store(true, Ordering::Release);
                 }
@@ -2613,7 +2871,7 @@ mod platform {
                     let _ = ShowWindow(main, SW_HIDE);
                 }
                 if show {
-                    self.edge.update(state, main, foreground);
+                    self.update_standalone(state, main, foreground);
                 }
                 return;
             }
@@ -2662,7 +2920,24 @@ mod platform {
                 let _ = ShowWindowAsync(main, SW_SHOWNOACTIVATE);
                 return;
             }
+            self.search_return = None;
+            self.move_side = None;
             if self.original_rect.is_none() {
+                let mut size = state.window_size.lock().unwrap();
+                // 首次启动即跟随时，隐藏窗口尚有系统标题栏，使用配置的独立客户区尺寸。
+                if size.current.is_none() {
+                    if let Some(window) = state
+                        .app
+                        .get()
+                        .and_then(|app| app.config().app.windows.iter().find(|w| w.label == "main"))
+                    {
+                        size.current = Some(crate::window_size::Size {
+                            width: window.width,
+                            height: window.height,
+                        });
+                    }
+                }
+                self.width.restore(size.dock_width);
                 self.original_rect = Some(m);
             }
             MAIN_DOCKED.store(true, Ordering::Release);
@@ -2681,6 +2956,9 @@ mod platform {
                 dpi,
                 settings.free_resize && (resizing || adjusted),
             );
+            if let Some(width) = self.width.logical() {
+                state.window_size.lock().unwrap().set_dock_width(width);
+            }
             // 逻辑外框宽度与侧栏自身的界面缩放一致；目标窗口 DPI 可能固定，或目标与侧栏分处不同屏幕。
             // DPI 通知完成后下一轮自动校正，边框补偿和跟随定位不反写用户宽度。
             let width = (self.width.physical(dpi)

@@ -125,6 +125,7 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
   const ready = !!(library && Page && (!teamEditor || editorReady)) || !!error || !!loadError || (showSkeleton && !!layout);
   const present = reusable || params.has('present');
   const shown = useRef(false);
+  const [guidePresented, setGuidePresented] = useState(false);
   // 控件和外观提交后立即预约首帧，避免隐藏窗口绘制完内容后再等下一帧。
   useLayoutEffect(() => {
     const native = !route || route === 'update' || route === 'search-history-confirm' || route === 'common-dock';
@@ -150,6 +151,7 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
       }
       const current = getCurrentWindow();
       await current.show();
+      if (!disposed && route === 'usage-guide') setGuidePresented(true);
       if (!disposed) await current.setFocus();
     }).catch(e => { if (!disposed) setLoadError('窗口显示失败：' + String(e)); });
     return () => { disposed = true; };
@@ -176,8 +178,9 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
     // 先订阅再读取快照，覆盖原生窗口先显示和页面先订阅两种顺序。
     void listen<string>('ui-action', e => {
       // 首帧可见后快捷键已经生效。主窗接管前只保留最后一次定位意图，避免重复执行。
-      if (pendingAction.current !== null && ['show', 'search', 'common', 'settings'].includes(e.payload)) pendingAction.current = e.payload;
-      if (['launch', 'show', 'search', 'common'].includes(e.payload)) void check();
+      const action = e.payload.startsWith('search:') ? 'search' : e.payload;
+      if (pendingAction.current !== null && ['show', 'search', 'common', 'settings'].includes(action)) pendingAction.current = e.payload;
+      if (['launch', 'show', 'search', 'common'].includes(action)) void check();
     }).then(fn => { if (disposed) fn(); else { stop = fn; void check(); } }).catch(e => { if (!disposed) setGuideError(String(e)); });
     return () => { disposed = true; stop?.(); };
   }, [route]);
@@ -200,7 +203,7 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
     const observer = new MutationObserver(changeFocus); observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] }); updateInput();
     return () => { observer.disconnect(); document.removeEventListener('focusin', changeFocus); document.removeEventListener('focusout', changeFocus); window.removeEventListener('focus', changeFocus); window.removeEventListener('blur', changeFocus); };
   }, [route]);
-  if (route === 'usage-guide') return <UsageGuideWindow settings={library?.settings} />;
+  if (route === 'usage-guide') return <UsageGuideWindow settings={library?.settings} presented={guidePresented} />;
   if (!library || !Page) {
     const retry = loadError ? undefined : () => { setStartedAt(performance.now()); void refresh(); };
     if (teamEditor) return <TeamEditorLoading id={params.get('id') || ''} phase={phase} error={loadError || error} retry={retry} />;

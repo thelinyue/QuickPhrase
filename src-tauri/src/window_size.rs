@@ -34,13 +34,26 @@ pub struct DockPlacement {
     pub height: f64,
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// 屏幕名只保存在本机。位置以工作区左上角为原点，贴边时另记方向，避开收起动画的屏外坐标。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Placement {
+    pub monitor: String,
+    pub x: f64,
+    pub y: f64,
+    pub edge: Option<bool>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct WindowRecord {
     // 保留旧版及安装器直接读写的顶层 width、height。
     #[serde(flatten)]
     size: Size,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dock: Option<DockPlacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    standalone: Option<Placement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dock_width: Option<f64>,
 }
 
 /// 拖动结束后等待尺寸稳定再落盘；退出时直接保存最新观测值，避免升级关闭丢掉最后一次调整。
@@ -50,6 +63,8 @@ pub struct WindowSize {
     pub current: Option<Size>,
     pub restore_pending: bool,
     pub dock: Option<DockPlacement>,
+    pub standalone: Option<Placement>,
+    pub dock_width: Option<f64>,
     saved: Option<WindowRecord>,
     changed: Option<Instant>,
 }
@@ -73,6 +88,8 @@ impl WindowSize {
         self.dock = record
             .dock
             .filter(|dock| dock.top >= 0.0 && dock.height > 0.0);
+        self.standalone = record.standalone.clone();
+        self.dock_width = record.dock_width.filter(|v| *v >= 300.0 && *v <= 65535.0);
         self.restore_pending = true;
         self.saved = Some(record);
         Ok(self.current)
@@ -83,10 +100,24 @@ impl WindowSize {
             self.changed = Some(Instant::now());
         }
     }
+    pub fn set_placement(&mut self, placement: Placement) {
+        if self.standalone.as_ref() != Some(&placement) {
+            self.standalone = Some(placement);
+            self.changed = Some(Instant::now());
+        }
+    }
+    pub fn set_dock_width(&mut self, width: f64) {
+        if self.dock_width != Some(width) {
+            self.dock_width = Some(width);
+            self.changed = Some(Instant::now());
+        }
+    }
     fn record(&self) -> Option<WindowRecord> {
         self.current.map(|size| WindowRecord {
             size,
             dock: self.dock,
+            standalone: self.standalone.clone(),
+            dock_width: self.dock_width,
         })
     }
     pub fn observe(&mut self, size: Size, now: Instant) -> bool {
@@ -94,7 +125,11 @@ impl WindowSize {
             self.current = Some(size);
             self.changed = Some(now);
         }
-        self.saved != self.record()
+        self.due(now)
+    }
+    pub fn due(&self, now: Instant) -> bool {
+        self.changed.is_some()
+            && self.saved != self.record()
             && self
                 .changed
                 .is_some_and(|changed| now.duration_since(changed) >= Duration::from_millis(250))
@@ -103,11 +138,12 @@ impl WindowSize {
         let (Some(path), Some(record)) = (&self.path, self.record()) else {
             return Ok(());
         };
-        if self.saved == Some(record) {
+        if self.saved.as_ref() == Some(&record) {
             return Ok(());
         }
         // 同一尺寸失败只提示一次；后续调整仍可重试，避免磁盘故障时每轮跟随都刷屏。
-        self.saved = Some(record);
+        self.saved = Some(record.clone());
+        self.changed = None;
         let write = || -> std::result::Result<(), Box<dyn std::error::Error>> {
             std::fs::create_dir_all(path.parent().ok_or("窗口大小保存目录无效")?)?;
             let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
@@ -165,12 +201,22 @@ mod tests {
             top: 46.0,
             height: 620.0,
         };
+        let placement = Placement {
+            monitor: "DISPLAY2".into(),
+            x: 80.0,
+            y: 120.0,
+            edge: Some(false),
+        };
+        state.set_placement(placement.clone());
+        state.set_dock_width(352.0);
         state.set_dock(dock);
         assert!(state.observe(size, Instant::now() + Duration::from_millis(250)));
         state.persist().unwrap();
         let mut loaded = WindowSize::default();
         assert_eq!(loaded.load(dir.path().into()).unwrap(), Some(size));
         assert_eq!(loaded.dock, Some(dock));
+        assert_eq!(loaded.standalone, Some(placement));
+        assert_eq!(loaded.dock_width, Some(352.0));
         loaded.observe(Size::from_physical(304, 410, 96).unwrap(), Instant::now());
         loaded.persist().unwrap();
         state.load(dir.path().into()).unwrap();

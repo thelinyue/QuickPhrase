@@ -38,7 +38,7 @@ it('跨栏目搜索下载线路，异步配置加载后展开并聚焦线路', a
 it('四种线路可选，自定义地址完整后自动保存，保存不触发检查或下载', async () => {
   await mount();
   vi.mocked(call).mockImplementation(async (name, args) => name === 'save_update_config' ? { ...initial, config: args?.config, revision: 2 } : initial);
-  expect(screen.getAllByRole('option')).toHaveLength(4);
+  expect(screen.getByLabelText('下载线路').querySelectorAll('option')).toHaveLength(4);
   fireEvent.change(screen.getByLabelText('下载线路'), { target: { value: 'custom' } });
   fireEvent.change(screen.getByLabelText('代理地址'), { target: { value: 'https://example.com/proxy/' } });
   fireEvent.click(screen.getByRole('checkbox'));
@@ -222,4 +222,17 @@ it('启动提示等待当前弹窗关闭，只自动打开一次独立更新窗�
     publish({ revision: 3, phase: 'available', startupRelease: true, release });
     expect(openWindow).toHaveBeenCalledTimes(1);
   } finally { existing.remove(); }
+});
+
+it('Beta 通道只显示商店地址，清空地址不能提交检查', async () => {
+  await mount({ ...initial, config: { ...initial.config, storeUrl: 'https://store.example/' } });
+  vi.mocked(call).mockImplementation(async (name, args) => name === 'save_update_config' ? { ...initial, config: args?.config, revision: 2 } : initial);
+  fireEvent.change(screen.getByLabelText('下载线路'), { target: { value: 'custom' } });
+  fireEvent.change(screen.getByLabelText('更新通道'), { target: { value: 'beta' } });
+  await waitFor(() => expect(call).toHaveBeenCalledWith('save_update_config', { config: expect.objectContaining({ channel: 'beta' }) }));
+  expect(screen.queryByLabelText('下载线路')).toBeNull();
+  fireEvent.change(screen.getByLabelText('工具商店'), { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: '检查 Beta 版' }));
+  await screen.findByText('Beta 更新仅来自工具商店，请先填写商店地址。');
+  expect(call).not.toHaveBeenCalledWith('check_update');
 });

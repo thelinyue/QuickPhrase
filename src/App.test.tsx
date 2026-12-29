@@ -1029,8 +1029,8 @@ it('左侧吸附配置更新主窗口方向标记、发送箭头与吸附图标�
   expect(screen.getByRole('button', { name: '吸附' }).querySelector('path')?.getAttribute('d')).toBe('M17 4H9a6 6 0 0 0 0 12h8v-3H9a3 3 0 0 1 0-6h8V4Z');
 });
 
-it('标题栏左右吸附切换按钮在关闭吸附时仍可点，防连点并在保存失败时回滚', async () => {
-  let saved: Library = { ...library, libraryId: 'private-dock', settingsRevision: 1, settings: { ...library.settings, dock: false, dockSide: 'right' } };
+it('标题栏开启吸附时切换方向，防连点并在保存失败时回滚', async () => {
+  let saved: Library = { ...library, libraryId: 'private-dock', settingsRevision: 1, settings: { ...library.settings, dock: true, dockSide: 'right' } };
   let release: (() => void) | undefined; let fail = false;
   vi.mocked(call).mockImplementation(async (name, args) => {
     if (name !== 'patch_settings') return null;
@@ -1057,4 +1057,48 @@ it('标题栏左右吸附切换按钮在关闭吸附时仍可点，防连点并�
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('写入失败'));
   expect(document.querySelector('.main-window')?.getAttribute('data-dock-side')).toBe('left');
   expect((screen.getByRole('button', { name: '切换到右侧吸附' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('独立窗口移动到屏幕另一侧，右键磁铁一次保存两个吸附开关', async () => {
+  const settings = { ...library.settings, dock: false, dockCommon: true, dockSide: 'right' as const };
+  render(<MainWindow library={{ ...library, settings }} refresh={vi.fn(async () => {})} />);
+  fireEvent.click(screen.getByRole('button', { name: '移到屏幕左侧' }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith('window_action', { action: 'move-left' }));
+  expect(call).not.toHaveBeenCalledWith('patch_settings', expect.anything());
+  fireEvent.contextMenu(screen.getByRole('button', { name: '吸附' }));
+  expect(screen.getByRole('menuitemradio', { name: '仅底栏吸附' }).getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(screen.getByRole('menuitemradio', { name: '完全独立' }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith('patch_settings', expect.objectContaining({ patch: { dock: false, dockCommon: false } })));
+});
+
+it('独立窗口无目标时主动复制，只触发复制操作', async () => {
+  vi.mocked(call).mockImplementation(async name => name === 'delivery_target_status' ? '请先点击输入框' : null);
+  view();
+  const copy = (await screen.findAllByRole('button', { name: /^复制话术 / }))[0];
+  fireEvent.click(copy); fireEvent.doubleClick(copy);
+  await waitFor(() => expect(call).toHaveBeenCalledWith('copy_phrase', expect.anything()));
+  expect(call).not.toHaveBeenCalledWith('deliver_content', expect.anything());
+});
+
+it('临时搜索失败后保留结果，重试成功才收回当前窗口', async () => {
+  const previous = vi.mocked(call).getMockImplementation()!;
+  let failed = true;
+  vi.mocked(call).mockImplementation(async (name, args) => {
+    if (name === 'search_scoped_content') return [{ id: 'A', kind: 'phrase', phrase: library.phrases[0], file: null }];
+    if (name === 'deliver_content' && failed) return { status: 'failed', error: '输入目标已失效' };
+    return previous(name, args);
+  });
+  view();
+  await act(async () => callbacks.get('ui-action')?.({ payload: 'search:51' }));
+  const input = screen.getByLabelText('搜索话术、文件');
+  fireEvent.change(input, { target: { value: 'A' } });
+  await screen.findByText('Enter 插入');
+  fireEvent.keyDown(input, { key: 'Enter' });
+  fireEvent.keyUp(input, { key: 'Enter' });
+  await screen.findByText(/输入目标已失效/);
+  expect(screen.getByRole('listbox', { name: '搜索结果' })).toBeTruthy();
+  expect(call).not.toHaveBeenCalledWith('window_action', expect.objectContaining({ action: 'finish-search' }));
+  failed = false;
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(call).toHaveBeenCalledWith('window_action', { action: 'finish-search', searchId: 51 }));
 });

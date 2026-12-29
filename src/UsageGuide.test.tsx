@@ -18,8 +18,12 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 it('只有内容完成首帧且原生窗口可见后才保存本机已展示状态', async () => {
   native.isVisible.mockResolvedValueOnce(false); const first = render(<UsageGuideWindow />);
   expect(screen.getByRole('heading', { name: '创建分类' })).toBeTruthy(); expect(screen.getByRole('heading', { name: '添加话术' })).toBeTruthy(); expect(screen.getByRole('heading', { name: '填写正文并保存' })).toBeTruthy();
-  expect(call).not.toHaveBeenCalled(); await act(async () => frame(0)); expect(call).not.toHaveBeenCalled(); first.unmount();
-  render(<UsageGuideWindow />); await act(async () => frame(0)); expect(call).toHaveBeenCalledWith('mark_usage_guide_shown');
+  expect(call).not.toHaveBeenCalled(); await act(async () => frame(0)); expect(call).not.toHaveBeenCalled();
+  first.unmount();
+  const guide = render(<UsageGuideWindow presented={false} />);
+  expect(native.isVisible).toHaveBeenCalledTimes(1);
+  guide.rerender(<UsageGuideWindow presented />);
+  await act(async () => frame(0)); expect(call).toHaveBeenCalledWith('mark_usage_guide_shown');
 });
 
 it('指引显示当前快捷键及点击设置，查看主题不提交投递或示例数据', () => {

@@ -2255,9 +2255,19 @@ fn hide_minimized_float(
     Ok(())
 }
 #[tauri::command]
-fn window_action(app: tauri::AppHandle, state: State<AppState>, action: String) -> Result<()> {
+fn window_action(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    action: String,
+    search_id: Option<u64>,
+) -> Result<()> {
     match action.as_str() {
         "hide" => state.native.hide(),
+        "search" | "common" | "settings" => state.native.show(&action),
+        "move-left" | "move-right" => state.native.move_side(action == "move-left"),
+        "finish-search" => state
+            .native
+            .finish_search(search_id.ok_or("搜索已结束，请重新打开。")?),
         "show" => state.native.show("show"),
         "start-using" => {
             if let Some(guide) = app.get_webview_window("usage-guide") {

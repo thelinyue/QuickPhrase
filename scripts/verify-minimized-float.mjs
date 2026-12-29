@@ -53,6 +53,7 @@ async function launch() {
   app = spawn(exe, ['--autostart'], { windowsHide: true, stdio: 'ignore', env });
   browser = await poll(async () => { try { return await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 1500 }); } catch { if (app.exitCode !== null) throw new Error('客户端提前退出'); return null; } }, 'WebView');
   page = await poll(() => browser.contexts()[0].pages().find(p => !new URL(p.url()).hash), '主页面'); await page.locator('.main-window').waitFor();
+  await invoke('mark_usage_guide_shown'); // 首次使用指引由后台启动专项独立验收，避免争夺宿主焦点。
   for (const [name, title] of [['main', '闪语'], ['float', '悬浮窗 · 闪语']]) handles[name] = (await native(['-ProcessId', String(app.pid), '-Title', title])).handle;
 }
 async function stop() {
@@ -80,7 +81,12 @@ try {
         const f = win(s, 'float'); assert.ok(f.toolWindow && !f.appWindow && f.noActivate && f.topmost);
         assert.equal(f.clientRect.right, Math.round(88 * f.dpi / 96)); assert.equal(f.clientRect.bottom, Math.round(34 * f.dpi / 96));
         await control('click', { x: f.rect.left + 25, y: f.rect.top + 20 });
-        await delay(550); await minimized(true);
+        await restored();
+        await poll(() => page.locator('.search-bar input').evaluate(el => el === document.activeElement), '单击临时搜索');
+        await page.keyboard.press('Escape');
+        await page.keyboard.press('Escape');
+        await minimized(true);
+        await delay(550);
         await control('double-click', { x: f.rect.left + 25, y: f.rect.top + 20 });
         const restoredState = await restored(); assert.equal(restoredState.foreground, handles.main);
       } else await show();
@@ -88,10 +94,10 @@ try {
   }
   await check('最小化期间切换开关立即生效，并同步主题', async () => {
     await minimize(); await save({ showFloatingOnMinimize: false }); await minimized(false);
-    await save({ showFloatingOnMinimize: true, theme: 'green' }); await minimized(true);
+    await save({ showFloatingOnMinimize: true, windowsTheme: false, theme: 'green' }); await minimized(true);
     const screenshot = name => native(['-Handle', String(handles.float), '-Screenshot', path.join(evidence, name)]);
     await screenshot('float-green.png');
-    await save({ theme: 'default' }); await delay(100); await screenshot('float.png');
+    await save({ theme: 'default', windowsTheme: true }); await delay(100); await screenshot('float.png');
     assert.notDeepEqual(await fs.readFile(path.join(evidence,'float-green.png')), await fs.readFile(path.join(evidence,'float.png')));
   });
   await check('原生悬浮条圆角外不拦截鼠标', async () => {
@@ -109,6 +115,9 @@ try {
     assert.deepEqual((await invoke('get_library')).settings, before);
     await minimize(false); await show(); await minimize(true);
     await floatMenu(2); await restored(); await minimize();
+    await floatMenu(3); await restored();
+    await poll(() => page.evaluate(() => !!document.activeElement?.matches('[data-common],.add-common')), '常用短语定位');
+    await minimize();
   });
   await check('永久隐藏保存失败回滚设置并保留可用悬浮入口', async () => {
     const db = path.join(data, 'shanyu.sqlite3');

@@ -20,6 +20,11 @@ $signer = Join-Path $repo 'src-tauri\target\debug\examples\update-sign.exe'
 if (($ValidateOnly -or $UseBuiltSigner) -and !(Test-Path -LiteralPath $signer -PathType Leaf)) { throw '缺少预编译的更新签名工具。' }
 $revision = & git -C $repo rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw '无法读取发布来源提交。' }
+if ($release.ReleaseChannel -eq 'beta') {
+  $changes = & git -C $repo status --porcelain
+  if ($LASTEXITCODE -ne 0) { throw '无法读取本地构建状态。' }
+  if ($changes) { $revision += '-dirty' }
+}
 $output = Join-Path $repo "artifacts\release\$Version"
 $setup = Join-Path $output "QuickPhrase-Setup-$Version-x64.exe"
 New-Item -ItemType Directory -Force -Path $output | Out-Null
@@ -50,11 +55,19 @@ $hashLines = foreach ($asset in $assets) { '{0}  {1}' -f (Get-FileHash -Algorith
 $checksums = Join-Path $output 'SHA256SUMS.txt'
 [IO.File]::WriteAllLines($checksums, [string[]]$hashLines, [Text.UTF8Encoding]::new($false))
 if ($ValidateOnly) { Write-Host '发布产物版本和校验清单验证完成，未签名。'; return }
-if (-not $env:QUICKPHRASE_UPDATE_PRIVATE_KEY -or -not $env:QUICKPHRASE_UPDATE_KEY_PASSWORD) { throw '缺少更新签名私钥或密码，不能生成可发布更新包。' }
+$signAction = 'sign'
+$publicKey = Join-Path $repo 'src-tauri/update.pub'
+if ($release.ReleaseChannel -eq 'beta') {
+  $signAction = 'sign-beta'
+  $publicKey = Join-Path $repo 'src-tauri/update-beta.pub'
+  $config = @{ app_id = 'quickphrase-beta'; channel = 'beta'; protocol = 'minisign-sha256sums'; public_key = [IO.File]::ReadAllText($publicKey).Trim() }
+  [IO.File]::WriteAllText((Join-Path $repo 'artifacts\tool-store-beta.json'), ($config | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+  if (-not $env:QUICKPHRASE_BETA_PRIVATE_KEY -or -not $env:QUICKPHRASE_BETA_KEY_PASSWORD) { throw '缺少独立的 Beta 签名私钥或密码。' }
+} elseif (-not $env:QUICKPHRASE_UPDATE_PRIVATE_KEY -or -not $env:QUICKPHRASE_UPDATE_KEY_PASSWORD) { throw '缺少更新签名私钥或密码，不能生成可发布更新包。' }
 if ($UseBuiltSigner) {
-  & $signer sign $checksums (Join-Path $repo 'src-tauri/update.pub')
+  & $signer $signAction $checksums $publicKey
 } else {
-& cargo run --locked --quiet --manifest-path (Join-Path $repo 'src-tauri/Cargo.toml') --example update-sign -- sign $checksums (Join-Path $repo 'src-tauri/update.pub')
+  & cargo run --locked --quiet --manifest-path (Join-Path $repo 'src-tauri/Cargo.toml') --example update-sign -- $signAction $checksums $publicKey
 }
 if ($LASTEXITCODE -ne 0) { throw '更新清单签名失败，不能发布。' }
 Write-Host "发布资产已打包：$output（更新清单已签名，程序未附带Windows代码签名；尚未发布）"

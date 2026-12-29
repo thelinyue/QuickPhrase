@@ -79,3 +79,13 @@ test('打包拒绝错误程序版本', t => {
   writeFileSync(path.join(dir, 'src-tauri/target/release/QuickPhrase.exe'), 'not an executable');
   rejected(dir, [], '构建产物版本不一致', 'package-release.ps1');
 });
+
+test('Beta 使用更高的版本号，拒绝走候选与正式流程', t => {
+  const dir = fixture(t);
+  const beta = ['-Version', '0.1.2-beta.1'];
+  const result = run(dir, beta);
+  if (process.env.GITHUB_ACTIONS === 'true') assert.notEqual(result.status, 0);
+  else { assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /0[.]1[.]2[.]0/); }
+  for (const channel of ['prerelease', 'stable']) rejected(dir, [...beta, '-Channel', channel], 'Beta 仅允许本地构建');
+  for (const version of ['0.1.2-beta.0', '0.1.2-beta.01', '0.1.2-beta.1+test']) rejected(dir, ['-Version', version], '版本必须是');
+});

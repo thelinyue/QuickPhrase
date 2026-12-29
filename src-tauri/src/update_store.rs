@@ -4,18 +4,21 @@ use super::*;
 pub(super) struct Failure {
     pub message: String,
     pub retryable: bool,
+    pub latest_missing: bool,
 }
 impl From<String> for Failure {
     fn from(message: String) -> Self {
         Self {
             message,
             retryable: false,
+            latest_missing: false,
         }
     }
 }
 fn network(error: reqwest::Error) -> Failure {
     Failure {
         // reqwest 将响应流截断归为 decode；JSON 解析和验签错误单独返回，不进入网络回退。
+        latest_missing: false,
         retryable: error.is_connect() || error.is_timeout() || error.is_body() || error.is_decode(),
         message: format!("工具商店连接失败：{error}"),
     }
@@ -76,6 +79,8 @@ async fn response(client: &Client, url: Url) -> std::result::Result<reqwest::Res
     let response = client.get(url).send().await.map_err(network)?;
     if response.status() != reqwest::StatusCode::OK {
         return Err(Failure {
+            latest_missing: response.status() == reqwest::StatusCode::NOT_FOUND
+                && response.url().path().ends_with("/latest"),
             retryable: response.status().is_server_error(),
             message: format!(
                 "工具商店返回 HTTP {}，请检查商店地址和匿名访问设置。",
@@ -125,34 +130,37 @@ struct Metadata {
     verification: Verification,
 }
 
-pub(super) async fn release(
-    store: &str,
-    version: Option<&str>,
-) -> std::result::Result<Release, Failure> {
-    release_with_key(store, version, PUBLIC_KEY).await
+fn app_base(store: &str, channel: Channel) -> Result<Url> {
+    root(store)?
+        .join(&format!("api/updates/v1/{}/", channel.app_id()))
+        .map_err(|_| "工具商店路径无效。".to_string())
 }
 pub(super) async fn release_with_key(
     store: &str,
+    channel: Channel,
     version: Option<&str>,
     key: &str,
 ) -> std::result::Result<Release, Failure> {
-    tokio::time::timeout(Duration::from_secs(5), read_release(store, version, key))
-        .await
-        .unwrap_or_else(|_| {
-            Err(Failure {
-                message: "工具商店检查超时，请重试或修改地址。".into(),
-                retryable: true,
-            })
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        read_release(store, channel, version, key),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        Err(Failure {
+            message: "工具商店检查超时，请重试或修改地址。".into(),
+            retryable: true,
+            latest_missing: false,
         })
+    })
 }
 async fn read_release(
     store: &str,
+    channel: Channel,
     version: Option<&str>,
     key: &str,
 ) -> std::result::Result<Release, Failure> {
-    let base = root(store)?
-        .join("api/updates/v1/quickphrase/")
-        .map_err(|_| "工具商店路径无效。".to_string())?;
+    let base = app_base(store, channel)?;
     let client = connection(&base)?;
     let route = version.map_or_else(
         || "latest".to_string(),
@@ -164,7 +172,7 @@ async fn read_release(
     let data = material(&client, url).await?;
     let metadata: Metadata =
         serde_json::from_slice(&data).map_err(|_| "工具商店响应格式错误。".to_string())?;
-    if metadata.app_id != "quickphrase"
+    if metadata.app_id != channel.app_id()
         || metadata.platform != "windows"
         || metadata.arch != "x64"
         || metadata.verification.r#type != "minisign-sha256sums"
@@ -173,8 +181,8 @@ async fn read_release(
         return Err("工具商店的软件、版本或验证协议不匹配。".to_string().into());
     }
     let parsed = Version::parse(&metadata.version).map_err(|_| "工具商店版本无效。".to_string())?;
-    if !parsed.pre.is_empty() || !parsed.build.is_empty() {
-        return Err("工具商店版本不是正式版。".to_string().into());
+    if !channel.accepts(&parsed) {
+        return Err("工具商店版本与所选通道不符。".to_string().into());
     }
     let mut materials = Vec::new();
     for name in [
@@ -231,9 +239,12 @@ pub(super) async fn download(
     cancel: &CancellationToken,
     progress: &mut impl FnMut(u64, Option<u64>),
 ) -> std::result::Result<(), Failure> {
-    let base = root(store)?
-        .join("api/updates/v1/quickphrase/")
-        .map_err(|_| "工具商店路径无效。".to_string())?;
+    let channel = if release.manifest.release_channel == "beta" {
+        Channel::Beta
+    } else {
+        Channel::Stable
+    };
+    let base = app_base(store, channel)?;
     let client = connection(&base)?;
     let request = response(
         &client,

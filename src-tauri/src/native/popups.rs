@@ -502,12 +502,19 @@ unsafe extern "system" fn proc(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         SetWindowLongPtrW(window, GWLP_USERDATA, -1);
         let _ = InvalidateRect(Some(window), None, false);
     }
+    // 单击等到系统双击间隔结束；拖动、菜单及其他还原入口均撤销未执行的搜索。
+    const SEARCH_TIMER: usize = 1;
+    if msg == WM_SHOWWINDOW && w.0 == 0 {
+        let _ = KillTimer(Some(window), SEARCH_TIMER);
+        PRESS.set(None);
+    }
     if msg == WM_MOUSEACTIVATE {
         return LRESULT(MA_NOACTIVATE as isize);
     }
     if !matches!(
         msg,
         WM_PAINT
+            | WM_TIMER
             | WM_LBUTTONDOWN
             | WM_LBUTTONUP
             | WM_LBUTTONDBLCLK
@@ -530,8 +537,21 @@ unsafe extern "system" fn proc(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     let y = (l.0 >> 16) as i16 as i32 * 96 / scale;
     match msg {
         WM_PAINT => paint(window, &state, floating),
-        WM_LBUTTONDBLCLK if floating => native.show("show"),
+        WM_TIMER if floating && w.0 == SEARCH_TIMER => {
+            let _ = KillTimer(Some(window), SEARCH_TIMER);
+            if IsWindowVisible(window).as_bool()
+                && native.minimized.load(std::sync::atomic::Ordering::Acquire)
+            {
+                native.show("search");
+            }
+        }
+        WM_LBUTTONDBLCLK if floating => {
+            let _ = KillTimer(Some(window), SEARCH_TIMER);
+            PRESS.set(None);
+            native.show("show");
+        }
         WM_LBUTTONDOWN if floating => {
+            let _ = KillTimer(Some(window), SEARCH_TIMER);
             PRESS.set(Some(POINT { x, y }));
             let _ = SetCapture(window);
         }
@@ -552,10 +572,17 @@ unsafe extern "system" fn proc(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_CAPTURECHANGED if floating => PRESS.set(None),
         WM_LBUTTONUP if floating => {
-            PRESS.set(None);
+            if PRESS
+                .take()
+                .is_some_and(|p| (p.x - x).abs() <= 6 && (p.y - y).abs() <= 6)
+                && GetCapture() == window
+            {
+                SetTimer(Some(window), SEARCH_TIMER, GetDoubleClickTime(), None);
+            }
             let _ = ReleaseCapture();
         }
         WM_RBUTTONUP if floating => {
+            let _ = KillTimer(Some(window), SEARCH_TIMER);
             let mut point = POINT::default();
             let _ = GetCursorPos(&mut point);
             match crate::common_menu::popup(
@@ -566,6 +593,8 @@ unsafe extern "system" fn proc(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                     (1, "隐藏悬浮图标", true),
                     (2, "永久隐藏悬浮图标", true),
                     (3, "打开主界面（双击）", true),
+                    (4, "常用短语", true),
+                    (5, "设置", true),
                 ],
             ) {
                 Ok(action @ (1 | 2)) => {
@@ -576,6 +605,8 @@ unsafe extern "system" fn proc(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                     }
                 }
                 Ok(3) => native.show("show"),
+                Ok(4) => native.show("common"),
+                Ok(5) => native.show("settings"),
                 Err(error) => native.notify_error(error),
                 _ => {}
             }

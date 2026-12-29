@@ -63,7 +63,7 @@ it('右键不打开主窗口，原生菜单分别隐藏本次、永久隐藏及�
   await waitFor(() => expect(Menu.new).toHaveBeenCalledTimes(1));
   expect(invoke).not.toHaveBeenCalledWith('window_action', expect.anything());
   const items = vi.mocked(Menu.new).mock.calls[0][0]!.items as { text: string; action: () => void }[];
-  expect(items.map(item => item.text)).toEqual(['隐藏悬浮图标', '永久隐藏悬浮图标', '打开主界面（双击）']);
+  expect(items.map(item => item.text)).toEqual(['隐藏悬浮图标', '永久隐藏悬浮图标', '打开主界面（双击）', '常用短语', '设置']);
   items[0].action(); expect(invoke).toHaveBeenCalledWith('hide_minimized_float', { permanent: false });
   items[1].action(); expect(invoke).toHaveBeenCalledWith('hide_minimized_float', { permanent: true });
   items[2].action(); expect(invoke).toHaveBeenCalledWith('window_action', { action: 'show' });
@@ -74,4 +74,14 @@ it('永久隐藏失败保留入口并显示中文提示', async () => {
   vi.mocked(invoke).mockRejectedValueOnce('设置无法保存');
   const items = vi.mocked(Menu.new).mock.calls[0][0]!.items as { text: string; action: () => void }[]; items[1].action();
   await waitFor(() => expect(button().title).toContain('设置无法保存'));
+});
+
+it('单击等待双击间隔后进入临时搜索，双击只恢复主窗口', async () => {
+  render(<MinimizedFloat />);
+  fireEvent.click(button());
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith('window_action', { action: 'search' }));
+  fireEvent.click(button()); fireEvent.doubleClick(button());
+  expect(invoke).toHaveBeenCalledWith('window_action', { action: 'show' });
+  await new Promise(resolve => setTimeout(resolve, 550));
+  expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === 'window_action')).toHaveLength(2);
 });

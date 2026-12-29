@@ -7,7 +7,7 @@ import { Button, Titlebar } from './ui';
 import { useEditorEscape } from './close';
 import { SettingInput, useSettingsCommit, useSettingsPreparation } from './settingsAutosave';
 
-export interface UpdateConfig { automatic: boolean; route: 'default' | 'backup' | 'custom' | 'direct'; customProxy: string; storeUrl?: string }
+export interface UpdateConfig { channel?: 'stable' | 'beta'; automatic: boolean; route: 'default' | 'backup' | 'custom' | 'direct'; customProxy: string; storeUrl?: string }
 export interface UpdateStatus {
   manualInstallAvailable?: boolean; startupRelease?: boolean; manualOnly?: boolean; checkSource?: string; checkError?: string;
   config: UpdateConfig; phase: 'idle' | 'checking' | 'available' | 'current' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error';
@@ -72,17 +72,19 @@ export function UpdateSettings({ location }: { location?: { target: string } }) 
   const [showConfig, setShowConfig] = useState(false);
   const config = draft ?? status?.config;
   const ready = !!config;
+  const channelControl = useRef<HTMLSelectElement>(null);
   const routeControl = useRef<HTMLSelectElement>(null);
   const preferences = useRef<HTMLButtonElement>(null);
   // 更新配置异步返回，首次从其它栏目搜索时控件尚未挂载。
   useEffect(() => {
     if (!ready || !location) return;
     if (location.target === 'updatePreferences') preferences.current?.focus();
-    if (location.target !== 'updateRoute') return;
+    if (location.target !== 'updateRoute' && location.target !== 'updateChannel') return;
     setShowConfig(true);
     const frame = requestAnimationFrame(() => {
-      routeControl.current?.focus();
-      routeControl.current?.scrollIntoView?.({ block: 'center' });
+      const control = location.target === 'updateChannel' || !routeControl.current ? channelControl.current : routeControl.current;
+      control?.focus();
+      control?.scrollIntoView?.({ block: 'center' });
     });
     return () => cancelAnimationFrame(frame);
   }, [location, ready]);
@@ -90,6 +92,7 @@ export function UpdateSettings({ location }: { location?: { target: string } }) 
   function validation(value: UpdateConfig) {
     try {
       const store = value.storeUrl?.trim();
+      if (!store && value.channel === 'beta') return 'Beta 更新仅来自工具商店，请先填写商店地址。';
       if (store) { const url = new URL(store); if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return '工具商店请填写不含账号、密码和参数的 HTTP 或 HTTPS 地址。'; }
       if (value.route === 'custom' && !value.customProxy.trim()) return '请填写自定义代理地址。';
       if (value.customProxy.trim()) { const url = new URL(value.customProxy.trim()); if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return '代理地址请使用不含账号、密码和参数的 HTTPS 地址。'; }
@@ -122,6 +125,13 @@ export function UpdateSettings({ location }: { location?: { target: string } }) 
     return Promise.resolve(true);
   }
   function edit(patch: Partial<UpdateConfig>) { void mark(patch); return saveConfig(); }
+  function changeChannel(channel: 'stable' | 'beta') {
+    // 切换到 Beta 时仅沿用已保存的正式线路，避免未填完的代理草稿被隐藏后阻止保存。
+    const saved = savedConfig.current;
+    void edit(channel === 'beta' && saved
+      ? { channel, route: saved.route, customProxy: saved.customProxy }
+      : { channel });
+  }
   async function flushConfig() {
     const ok = await saveConfig();
     if (!ok) setShowConfig(true);
@@ -144,10 +154,10 @@ export function UpdateSettings({ location }: { location?: { target: string } }) 
   const checking = phase === 'checking';
   return <><section className="setting-block update-settings" data-setting="update" aria-label="软件更新">
     <div className="settings-section-heading">
-      <h2 className="settings-heading" tabIndex={-1}>软件更新{status?.manualOnly ? ' · 体验版' : ''}</h2>
+      <h2 className="settings-heading" tabIndex={-1}>软件更新{config?.channel === 'beta' ? ' · Beta' : status?.manualOnly ? ' · 体验版' : ''}</h2>
       <div className="setting-buttons">
         {status?.release && <Button disabled={!!draft || pending} onClick={() => void run(() => openWindow('update'))}>查看更新</Button>}
-        {status && <Button disabled={busy} onClick={() => void check()}>{checking ? '检查中…' : status.manualOnly ? '检查正式版' : phase === 'error' && !status.release ? '重试检查' : '检查更新'}</Button>}
+        {status && <Button disabled={busy} onClick={() => void check()}>{checking ? '检查中…' : config?.channel === 'beta' ? '检查 Beta 版' : status.manualOnly ? '检查正式版' : phase === 'error' && !status.release ? '重试检查' : '检查更新'}</Button>}
       </div>
     </div>
     {!status && !error && <p>正在读取更新状态…</p>}
@@ -166,12 +176,17 @@ export function UpdateSettings({ location }: { location?: { target: string } }) 
       {status?.manualOnly ? <span>体验版仅手动检查</span> : <label><input type="checkbox" disabled={busy} checked={config.automatic} onChange={e => { void edit({ automatic: e.target.checked }); }} />启动时自动检查更新</label>}
     </div>
     <fieldset id="update-config" hidden={!showConfig} disabled={busy} className="update-config">
+      <label>更新通道<select ref={channelControl} data-setting="updateChannel" aria-label="更新通道" value={config.channel ?? 'stable'} onChange={e => changeChannel(e.target.value === 'beta' ? 'beta' : 'stable')}>
+        <option value="stable">正式版</option><option value="beta">Beta 版 · 仅工具商店</option>
+      </select></label>
       <label>工具商店<SettingInput type="url" label="工具商店" value={config.storeUrl ?? ''} placeholder="http://192.168.101.104:9863" onEdit={value => { void mark({ storeUrl: value }); }} save={value => edit({ storeUrl: value })}/></label>
+      {config.channel !== 'beta' && <>
       <label>下载线路<select ref={routeControl} data-setting="updateRoute" aria-label="下载线路" value={config.route} onChange={e => { void edit({ route: e.target.value as UpdateConfig['route'] }); }}>
         <option value="default">默认代理 · gh-proxy.com</option><option value="backup">备用代理 · ghfast.top</option><option value="custom">自定义代理</option><option value="direct">不使用 GitHub 代理</option>
       </select></label>
       {config.route === 'custom' && <><label>代理地址<SettingInput type="url" label="代理地址" value={config.customProxy} placeholder="https://代理地址/" title="地址后拼接完整 GitHub 网址" onEdit={value => { void mark({ customProxy: value }); }} save={value => edit({ customProxy: value })} /></label></>}
       {config.route !== 'default' && <Button onClick={() => { void edit({ route: 'default', customProxy: '' }); }}>恢复默认线路</Button>}
+      </>}
       <p className="settings-hint">更新包验证发布签名，程序和安装器无 Windows 代码签名。</p>
     </fieldset>
   </section>}

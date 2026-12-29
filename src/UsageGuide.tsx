@@ -29,7 +29,7 @@ function useGuideSearch(term: string) {
   return results.sort((a, b) => Number(b.title.toLowerCase().includes(term)) - Number(a.title.toLowerCase().includes(term)));
 }
 
-export function UsageGuideWindow({ settings }: { settings?: Settings }) {
+export function UsageGuideWindow({ settings, presented = true }: { settings?: Settings; presented?: boolean }) {
   const [topic, setTopic] = useState<Topic>('快速上手');
   const [section, setSection] = useState(0);
   const [message, setMessage] = useState('');
@@ -47,27 +47,24 @@ export function UsageGuideWindow({ settings }: { settings?: Settings }) {
 
   useEffect(() => {
     let disposed = false;
-    // 指引真正可见后才记录首次展示，避免窗口创建失败吞掉下次入门提示。
-    let frame = 0;
-    const markVisible = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => { void getCurrentWindow().isVisible().then(visible => {
-        if (visible && !disposed) {
-          document.removeEventListener('visibilitychange', markVisible);
-          return call('mark_usage_guide_shown');
-        }
-      }).catch(e => { if (!disposed) setMessage(String(e)); }); });
-    };
+    // WebView2 首帧和 focus 都可能早于原生 show 回执，等窗口真正展示后再记录。
+    if (!presented) return;
+    const frame = requestAnimationFrame(() => {
+      void getCurrentWindow().isVisible().then(visible => {
+        if (visible && !disposed) return call('mark_usage_guide_shown');
+      }).catch(e => { if (!disposed) setMessage(String(e)); });
+    });
+    return () => { disposed = true; cancelAnimationFrame(frame); };
+  }, [presented]);
+  useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
       event.preventDefault();
       if (search.current?.value) { setQuery(''); setSelected(0); search.current.focus(); }
       else void closeWindow();
     };
-    document.addEventListener('visibilitychange', markVisible);
     document.addEventListener('keydown', escape);
-    markVisible();
-    return () => { disposed = true; document.removeEventListener('visibilitychange', markVisible); cancelAnimationFrame(frame); document.removeEventListener('keydown', escape); };
+    return () => document.removeEventListener('keydown', escape);
   }, []);
   useEffect(() => {
     const panel = main.current;

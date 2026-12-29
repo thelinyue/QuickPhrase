@@ -63,7 +63,7 @@ async function startApp(args) {
   if (!args.includes('--autostart')) await authorizeLaunch(app.pid);
   browser = await poll(async () => { try { return await chromium.connectOverCDP('http://127.0.0.1:' + port); } catch { if (app.exitCode !== null) throw new Error('隔离客户端提前退出'); return null; } }, '客户端 WebView');
   const context = browser.contexts()[0]; context.setDefaultTimeout(5000);
-  page = await poll(() => context.pages().find(p => !new URL(p.url()).hash), '主窗口页面');
+  page = await poll(() => context.pages().find(p => p.url() !== 'about:blank' && !new URL(p.url()).hash), '主窗口页面');
   await page.locator('.main-window').waitFor({ timeout: 15000 });
   for (const [name, title] of [['main', '闪语'], ['preview', '话术预览 · 闪语']]) handles[name] = (await native(['-ProcessId', String(app.pid), '-Title', title])).handle;
   const library = await invoke('get_library'); assert.equal(library.dataDir, dataDir);
@@ -158,7 +158,7 @@ try {
         await invoke('save_settings', { settings });
       }
     });
-    await check(name + '先吸附再首次独立显示保留最新宽高，超出工作区也不压缩', async () => {
+    await check(name + '先吸附再独立显示恢复独立宽高，超高目标不会覆盖记录', async () => {
       const before = (await inspect()).windows[0].rect;
       await control('move', { x: before.left, y: before.top, width: before.right - before.left, height: 1200 });
       const docked = await poll(async () => { const s = await inspect(), m = windowOf(s, 'main'); return m.frame.bottom === s.windows[0].frame.bottom && m; }, '超高目标吸附');
@@ -167,8 +167,10 @@ try {
       const detached = windowOf(await inspect(), 'main');
       assert.deepEqual(detached.work, docked.work, '首次解除吸附也必须留在侧栏当前显示器');
       assert.equal(detached.dpi, docked.dpi, '解除吸附不能恢复旧屏幕DPI');
-      assert.equal(detached.rect.right - detached.rect.left, docked.rect.right - docked.rect.left);
-      assert.equal(detached.rect.bottom - detached.rect.top, docked.rect.bottom - docked.rect.top);
+      const savedSize = JSON.parse(await fs.readFile(path.join(dataDir, 'window-size.json'), 'utf8'));
+      assert.equal(detached.clientRect.right, Math.round(savedSize.width * detached.dpi / 96));
+      assert.equal(detached.clientRect.bottom, Math.round(savedSize.height * detached.dpi / 96));
+      assert.ok(detached.rect.bottom - detached.rect.top < docked.rect.bottom - docked.rect.top);
       settings = { ...settings, dock: true }; await invoke('save_settings', { settings });
       await control('move', { x: before.left, y: before.top, width: before.right - before.left, height: before.bottom - before.top });
       await focus(hostHandle);
@@ -356,16 +358,21 @@ try {
       await focus(neutralHandle); await focus(hostHandle); assert.equal(windowOf(await inspect(), 'main').visible, false);
       await invoke('window_action', { action: 'show' }); await poll(async () => windowOf(await inspect(), 'main').visible, '重新唤起');
     });
-    await check(name + '快捷键恢复非托盘最小化，关闭吸附保留最新尺寸且旧设置兼容保留', async () => {
+    await check(name + '快捷键恢复非托盘最小化，关闭吸附恢复独立尺寸且旧设置兼容保留', async () => {
       settings = { ...settings, tray: false, customHotkeys: false, searchHotkey: '8', windowHotkey: '9', commonHotkey: '0', autoHide: true, hideDelay: 1000 };
       await invoke('save_settings', { settings }); await invoke('window_action', { action: 'minimize' });
       await poll(async () => windowOf(await inspect(), 'main').iconic, '非托盘最小化');
       await native(['-Action', 'key', '-Key', '57', '-Alt']);
       await poll(async () => { const main = windowOf(await inspect(), 'main'); return main.visible && !main.iconic; }, '快捷键还原');
       await focus(hostHandle);
-      const docked = await poll(async () => { const s = await inspect(), m = windowOf(s, 'main'); return m.visible && m.frame.top === s.windows[0].frame.top && m.frame.bottom === s.windows[0].frame.bottom && m; }, '还原后吸附尺寸');
+      await poll(async () => { const s = await inspect(), m = windowOf(s, 'main'); return m.visible && m.frame.top === s.windows[0].frame.top && m.frame.bottom === s.windows[0].frame.bottom; }, '还原后吸附尺寸');
+      const savedSize = JSON.parse(await fs.readFile(path.join(dataDir, 'window-size.json'), 'utf8'));
       settings = { ...settings, tray: true, dock: false }; await invoke('save_settings', { settings });
-      const main = await poll(async () => { const m = windowOf(await inspect(), 'main'); return m.visible && m.rect.right - m.rect.left === docked.rect.right - docked.rect.left && m.rect.bottom - m.rect.top === docked.rect.bottom - docked.rect.top && m; }, '关闭吸附保留最新宽高');
+      const main = await poll(async () => {
+        const m = windowOf(await inspect(), 'main');
+        return m.visible && m.clientRect.right === Math.round(savedSize.width * m.dpi / 96)
+          && m.clientRect.bottom === Math.round(savedSize.height * m.dpi / 96) && m;
+      }, '关闭吸附恢复独立宽高');
       assert.equal(main.iconic, false);
       const saved = (await invoke('get_library')).settings; assert.equal(saved.autoHide, true); assert.equal(saved.hideDelay, 1000);
       for (const freeResize of [false, true]) {

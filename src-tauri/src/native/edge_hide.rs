@@ -189,6 +189,10 @@ pub(super) struct EdgeHide {
     failed: Arc<AtomicBool>,
     /// 显式唤起还可能发生在上一帧移动未完成时，保留意图到界面线程回执之后。
     reveal: bool,
+    left_at: Option<Instant>,
+    hovering: bool,
+    shared_edge: bool,
+    restore_edge: bool,
 }
 
 fn contains(rect: RECT, point: POINT) -> bool {
@@ -212,6 +216,25 @@ fn interaction_blocks_hide(
 }
 
 impl EdgeHide {
+    pub fn collapsed(&self) -> bool {
+        self.anchor.is_some() && self.motion.hidden
+    }
+    pub fn strip(&self) -> Option<(bool, bool)> {
+        self.anchor
+            .filter(|a| self.motion.hidden && self.last_rect.is_some_and(|r| r.left == a.hidden_x))
+            .map(|a| (a.hidden_x < a.expanded.left, self.hovering))
+    }
+    pub fn edge_side(&self) -> Option<bool> {
+        self.anchor.map(|a| a.hidden_x < a.expanded.left)
+    }
+    pub fn restore(&mut self) {
+        self.restore_edge = true;
+    }
+    pub fn collapse(&mut self) {
+        self.reveal = false;
+        self.motion.hold = false;
+        self.left_at = Instant::now().checked_sub(Duration::from_millis(200));
+    }
     pub fn ready(&self) -> bool {
         !self.pending.load(Ordering::Acquire)
     }
@@ -317,6 +340,8 @@ impl EdgeHide {
         }
         self.motion = Motion::default();
         self.moving = false;
+        self.restore_edge = false;
+        self.left_at = None;
         self.reveal = false;
         self.last_rect = None;
         !self.pending.load(Ordering::Acquire)
@@ -375,8 +400,9 @@ impl EdgeHide {
             return;
         }
         let dpi = GetDpiForWindow(main).max(96);
-        if self.moving {
+        if self.moving || self.restore_edge {
             self.moving = false;
+            self.restore_edge = false;
             let mut frame = rect;
             let _ = DwmGetWindowAttribute(
                 main,
@@ -385,6 +411,19 @@ impl EdgeHide {
                 size_of::<RECT>() as u32,
             );
             self.anchor = Anchor::new(rect, frame, monitor.rcWork, dpi);
+            self.left_at = None;
+            if let Some(anchor) = self.anchor {
+                // 只有紧邻另一块显示器的边缘需要抑制指针穿越造成的短暂命中。
+                let point = POINT {
+                    x: if anchor.hidden_x < anchor.expanded.left {
+                        monitor.rcMonitor.left - 1
+                    } else {
+                        monitor.rcMonitor.right
+                    },
+                    y: (frame.top + frame.bottom) / 2,
+                };
+                self.shared_edge = !MonitorFromPoint(point, MONITOR_DEFAULTTONULL).is_invalid();
+            }
             self.last_rect = None;
         }
         let Some(anchor) = self.anchor else {
@@ -412,7 +451,11 @@ impl EdgeHide {
         if GetCursorPos(&mut pointer).is_err() {
             return;
         }
-        let inside = contains(anchor.hover_region(rect, self.motion.hidden), pointer);
+        // 原生缩放边框可能超出工作区，Windows 实际命中时仍视作停留在展开面板内。
+        let pointer_on_main =
+            contains(rect, pointer) && GetAncestor(WindowFromPoint(pointer), GA_ROOT) == main;
+        let inside = contains(anchor.hover_region(rect, self.motion.hidden), pointer)
+            || (!self.motion.hidden && pointer_on_main);
         let preview_open = state.preview.lock().unwrap().source == main.0 as i64
             && state
                 .windows
@@ -421,8 +464,7 @@ impl EdgeHide {
         // 同一 UI 线程也承载设置等辅助窗口；用根窗口核对 WebView 子窗口的实际归属。
         // 命中检查同时排除遮挡主窗口的其他软件，不能仅靠鼠标坐标或前台状态判断点击归属。
         let blocked = interaction_blocks_hide(
-            contains(anchor.clip(rect), pointer)
-                && GetAncestor(WindowFromPoint(pointer), GA_ROOT) == main,
+            pointer_on_main,
             GetAncestor(gui.hwndCapture, GA_ROOT) == main,
             gui.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0 | GUI_SYSTEMMENUMODE.0) != 0
                 && GetAncestor(gui.hwndMenuOwner, GA_ROOT) == main,
@@ -441,13 +483,27 @@ impl EdgeHide {
             self.place(state, main, anchor.expanded, None, anchor.expanded, false);
             return;
         }
+        let now = Instant::now();
+        self.hovering = inside;
+        // 离开后稍等一会再开始动画；重新进入或正在交互时取消离开计时。
+        let grace = if inside || blocked || self.motion.hidden {
+            self.left_at = None;
+            false
+        } else {
+            now.duration_since(*self.left_at.get_or_insert(now)) < Duration::from_millis(180)
+        };
+        let delay = if self.shared_edge {
+            settings.edge_reveal_delay.max(200)
+        } else {
+            settings.edge_reveal_delay
+        };
         let was_hidden = self.motion.hidden;
         let progress = self.motion.step(
-            Instant::now(),
+            now,
             inside,
-            blocked,
+            blocked || grace,
             foreground == main,
-            settings.edge_reveal_delay,
+            delay,
             anchor.progress(rect),
         );
         let raise = (was_hidden && !self.motion.hidden)

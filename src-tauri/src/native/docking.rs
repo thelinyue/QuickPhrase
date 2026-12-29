@@ -182,6 +182,12 @@ pub struct DockWidth {
     logical: Option<f64>,
 }
 impl DockWidth {
+    pub fn restore(&mut self, saved: Option<f64>) {
+        self.logical = saved;
+    }
+    pub fn logical(&self) -> Option<f64> {
+        self.logical
+    }
     pub fn observe(&mut self, width: i32, dpi: u32, resizing: bool) {
         if self.logical.is_none() || (resizing && width != self.physical(dpi)) {
             self.logical = Some((f64::from(width) * 96.0 / f64::from(dpi.max(96))).max(300.0));

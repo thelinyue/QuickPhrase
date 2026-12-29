@@ -4,7 +4,7 @@ use crate::{
     private_local,
     store::{db_error, Store},
     update_activity,
-    update_protocol::{self as protocol, Config, Manifest, Release},
+    update_protocol::{self as protocol, Channel, Config, Manifest, Release},
     AppState,
 };
 use serde::{Deserialize, Serialize};
@@ -67,21 +67,24 @@ struct Inner {
 pub struct Updater(Mutex<Inner>);
 impl Updater {
     pub fn new(store: &Store, version: &semver::Version) -> Self {
-        let loaded = private_local::meta(store, META)
-            .and_then(|value| {
-                if value.is_empty() {
-                    Ok(Preferences::default())
-                } else {
-                    serde_json::from_str::<Preferences>(&value)
-                        .map_err(|_| "更新设置无法读取。".into())
+        let beta_build = Channel::Beta.accepts(version);
+        let loaded = private_local::meta(store, META).and_then(|value| {
+            let raw: serde_json::Value =
+                serde_json::from_str(if value.is_empty() { "{}" } else { &value })
+                    .map_err(|_| "更新设置无法读取。".to_string())?;
+            let legacy = raw["config"].get("channel").is_none();
+            let mut prefs: Preferences =
+                serde_json::from_value(raw).map_err(|_| "更新设置无法读取。".to_string())?;
+            // 从商店手动安装 Beta 时沿用原线路和自动检查偏好；主动切回正式版的选择优先。
+            if legacy && beta_build {
+                prefs.config.channel = Channel::Beta;
+                if prefs.config.store_url.trim().is_empty() {
+                    prefs.config.store_url = Config::default().store_url;
                 }
-            })
-            .and_then(|preferences| {
-                Ok(Preferences {
-                    config: preferences.config.normalize()?,
-                    ..preferences
-                })
-            });
+            }
+            prefs.config = prefs.config.normalize()?;
+            Ok(prefs)
+        });
         let message = if loaded.is_err() {
             log::warn!("更新设置无法读取，已暂停自动检查，请在关于页重新保存设置。");
             "更新设置无法读取，已暂停自动检查，请重新保存设置。".to_string()
@@ -91,6 +94,11 @@ impl Updater {
         let preferences = loaded.unwrap_or_else(|_| Preferences {
             config: Config {
                 automatic: false,
+                channel: if beta_build {
+                    Channel::Beta
+                } else {
+                    Channel::Stable
+                },
                 ..Config::default()
             },
             ..Preferences::default()
@@ -112,7 +120,7 @@ impl Updater {
                 revision: 0,
                 manual_install_available: false,
                 startup_release: false,
-                manual_only: !version.pre.is_empty(),
+                manual_only: !version.pre.is_empty() && !beta_build,
                 check_source: String::new(),
                 check_error: String::new(),
             },
@@ -271,14 +279,30 @@ pub fn save_update_config(
     let route_changed = previous.config.route != config.route
         || previous.config.custom_proxy != config.custom_proxy
         || previous.config.store_url != config.store_url;
+    let channel_changed = previous.config.channel != config.channel;
+    if channel_changed {
+        inner.preferences.cached = None;
+        inner.preferences.last_check = 0;
+    }
     inner.preferences.config = config.clone();
     if let Err(e) = inner.persist(&state.device_store.lock().unwrap()) {
         inner.preferences = previous;
         return Err(e);
     }
     inner.status.config = config;
+    if channel_changed {
+        // 配置和缓存登记在同一事务成功后才释放旧包，防止换通道后仍可安装旧候选。
+        inner.ready = None;
+        inner.manual_path = None;
+        inner.status.manual_install_available = false;
+        inner.status.last_check = 0;
+        inner.status.check_source.clear();
+        if let Some(old) = previous.cached {
+            old.remove(&state.device_store.lock().unwrap().dir);
+        }
+    }
     // 已验证的完整安装包与线路设置独立；未下载的候选需按新线路重新检查。
-    if route_changed && inner.ready.is_none() && inner.manual_path.is_none() {
+    if (route_changed || channel_changed) && inner.ready.is_none() && inner.manual_path.is_none() {
         inner.release = None;
         inner.status.release = None;
         inner.status.phase = "idle".into();
@@ -293,6 +317,14 @@ pub fn save_update_config(
 pub fn check_update(app: tauri::AppHandle) -> Result<Status> {
     start_check(&app, false)
 }
+fn prefer_cached(cached: &semver::Version, candidate: &semver::Version) -> bool {
+    // 已发现转正包时优先转正，包括之前已经下载更高 Beta 的情形。
+    if cached.pre.is_empty() != candidate.pre.is_empty() {
+        return cached.pre.is_empty();
+    }
+    cached >= candidate
+}
+
 fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
     let state = app.state::<AppState>();
     let mut inner = state.updater.0.lock().unwrap();
@@ -342,7 +374,12 @@ fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
                 if cached
                     && candidate.as_ref().is_none_or(|candidate| {
                         let current = inner.release.as_ref().unwrap();
-                        candidate.manifest.version().ok() <= current.manifest.version().ok()
+                        current
+                            .manifest
+                            .version()
+                            .ok()
+                            .zip(candidate.manifest.version().ok())
+                            .is_some_and(|(cached, next)| prefer_cached(&cached, &next))
                     }) =>
             {
                 inner.status.phase = "ready".into();
@@ -363,6 +400,8 @@ fn start_check(app: &tauri::AppHandle, automatic: bool) -> Result<Status> {
                 inner.status.phase = "current".into();
                 inner.status.message = if previous_message.starts_with("已升级到 ") {
                     previous_message
+                } else if config.channel == Channel::Beta {
+                    "工具商店暂无可用更新。".into()
                 } else {
                     "此来源暂无更新的正式版。".into()
                 };
@@ -464,17 +503,24 @@ async fn restore_cache(app: &tauri::AppHandle) {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
-    let result = if installed {
-        None
-    } else {
+    let channel = state.updater.0.lock().unwrap().preferences.config.channel;
+    // 订阅 Beta 时缓存也可能是商店提供的转正包，按目标版本选择实际签名公钥。
+    let signing_channel = target.as_ref().and_then(|version| {
+        [Channel::Stable, channel]
+            .into_iter()
+            .find(|candidate| candidate.accepts(version))
+    });
+    let result = if let Some(signing_channel) = signing_channel.filter(|_| !installed) {
         let cached = cached.clone();
         let root = root.clone();
         Some(
             tauri::async_runtime::spawn_blocking(move || {
-                cached.restore(&root, protocol::PUBLIC_KEY)
+                cached.restore(&root, signing_channel.key())
             })
             .await,
         )
+    } else {
+        None
     };
     let mut inner = state.updater.0.lock().unwrap();
     if let Some(Ok(Ok((release, package)))) = result {
@@ -776,7 +822,9 @@ pub fn qa_load_update(app: tauri::AppHandle, state: State<AppState>) -> Result<S
     let fixture = root.join("update-fixture");
     let manifest = fs::read(fixture.join("release-manifest.json")).map_err(db_error)?;
     let candidate: Manifest = serde_json::from_slice(&manifest).map_err(db_error)?;
-    if candidate.version()? <= app.package_info().version {
+    if !Channel::Stable.accepts(&candidate.version()?)
+        || candidate.version()? <= app.package_info().version
+    {
         return Err("夹具版本必须高于当前版本。".into());
     }
     let release = protocol::verify_metadata(
@@ -963,6 +1011,19 @@ async fn install_ready(app: &tauri::AppHandle, automatic: bool) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn cached_beta_does_not_mask_a_promotion() {
+        let stable = semver::Version::new(1, 2, 3);
+        let beta = semver::Version::parse("1.3.0-beta.2").unwrap();
+        assert!(!prefer_cached(&beta, &stable));
+        assert!(prefer_cached(&stable, &beta));
+        assert!(prefer_cached(&beta, &beta));
+        assert!(!prefer_cached(
+            &beta,
+            &semver::Version::parse("1.3.0-beta.3").unwrap()
+        ));
+    }
+
+    #[test]
     fn cached_installer_survives_reopen_and_rechecks_signed_files() {
         let root = tempfile::tempdir().unwrap();
         let store = Store::open(root.path()).unwrap();
@@ -1012,6 +1073,28 @@ mod tests {
         assert!(!installer.exists());
     }
 
+    #[test]
+    fn beta_first_start_and_explicit_channel_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let version = semver::Version::parse("0.5.5-beta.1").unwrap();
+        let updater = Updater::new(&store, &version);
+        let mut inner = updater.0.lock().unwrap();
+        assert_eq!(inner.status.config.channel, Channel::Beta);
+        assert!(!inner.status.manual_only);
+        inner.preferences.config.channel = Channel::Stable;
+        inner.persist(&store).unwrap();
+        assert_eq!(
+            Updater::new(&store, &version)
+                .0
+                .lock()
+                .unwrap()
+                .status
+                .config
+                .channel,
+            Channel::Stable
+        );
+    }
     #[test]
     fn preference_roundtrip_is_device_local_and_failed_package_cannot_execute() {
         let dir = tempfile::tempdir().unwrap();

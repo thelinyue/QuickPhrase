@@ -7,8 +7,16 @@ use update_protocol::*;
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
-    if args.get(1).is_some_and(|value| value == "store") {
+    if args
+        .get(1)
+        .is_some_and(|value| value == "store" || value == "store-beta")
+    {
         let config = Config {
+            channel: if args[1] == "store-beta" {
+                Channel::Beta
+            } else {
+                Channel::Stable
+            },
             store_url: args.get(2).ok_or("请提供商店根地址")?.clone(),
             route: "direct".into(),
             ..Default::default()
@@ -51,7 +59,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let manifest = std::fs::read(root.join("release-manifest.json"))?;
         let candidate: Manifest = serde_json::from_slice(&manifest)?;
         let release = verify_metadata(
-            PUBLIC_KEY,
+            if candidate.release_channel == "beta" {
+                BETA_PUBLIC_KEY
+            } else {
+                PUBLIC_KEY
+            },
             &std::fs::read(root.join("SHA256SUMS.txt"))?,
             &std::fs::read(root.join("SHA256SUMS.txt.minisig"))?,
             &manifest,

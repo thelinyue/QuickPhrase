@@ -22,8 +22,16 @@ if (-not $Version) {
   $Version = $baseVersion
 }
 $candidatePattern = '^' + [regex]::Escape($baseVersion) + '-rc\.[1-9]\d*$'
+# Beta 仅供本地构建，允许用下一个正式版本号，源码版本和 GitHub 发布入口保持独立。
+$beta = $Version -cmatch '^((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))-beta\.([1-9][0-9]*)$'
+if ($beta) {
+  $core = $Matches[1]
+  if ($Channel -ne 'build' -or $env:GITHUB_ACTIONS -eq 'true') { throw 'Beta 仅允许本地构建并直接上传工具商店。' }
+  if ([Version]$core -le [Version]$baseVersion -or ($core.Split('.') | Where-Object { [int]$_ -gt 65535 }) -or [uint64]$Matches[2] -eq 0) { throw 'Beta 须使用更高的 Windows 版本号。' }
+  return [pscustomobject]@{ Version = $Version; FileVersion = "$core.0"; ReleaseChannel = 'beta' }
+}
 if ($Version -ne $baseVersion -and $Version -notmatch $candidatePattern) {
-  throw "版本必须是 $baseVersion 或 $baseVersion-rc.N（N 为正整数）。"
+  throw "版本必须是 $baseVersion、$baseVersion-rc.N 或后续版本 X.Y.Z-beta.N（N 为正整数）。"
 }
 if ($Channel -eq 'prerelease') {
   if ($GitRef -ne 'refs/heads/master') { throw '候选构建只能从 master 手动运行。' }

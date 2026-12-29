@@ -163,6 +163,7 @@ try {
   if (!browser) throw new Error('无法连接闪语 WebView2 调试端口。');
   context = browser.contexts()[0]; context.setDefaultTimeout(5000); page = context.pages().find(p => !new URL(p.url()).hash);
   await page.locator('.main-window').waitFor();
+  await invoke('mark_usage_guide_shown');
   const library = await invoke('get_library');
   assert.equal(library.dataDir, path.join(root, 'data'));
   const settings = { ...library.settings, draftPolicy: 'append', dock: false, searchHotkey: '8', quickSearchHotkey: '', windowHotkey: '9', commonHotkey: '0' };
@@ -1072,11 +1073,31 @@ try {
     await invoke('clear_cache', { kind: 'thumbnails' }); await invoke('clear_cache', { kind: 'temp' }); assert.equal(await invoke('cache_info'), 0);
     assert.equal((await fs.readdir(path.join(root, 'data', 'images'))).length, imageCount); await fs.access(filePath);
   });
+  await test('临时搜索插入后按来源恢复窗口，原展开时保持展开', async () => {
+    for (const hidden of [true, false]) {
+      await invoke('window_action', { action: hidden ? 'hide' : 'show' });
+      await poll(async () => (await native(['-Handle', mainHandle])).visible === !hidden, '准备唤起前窗口状态');
+      await prepare('已有：', false, true);
+      await native(['-Action', 'key', '-Key', '56', '-Alt']);
+      const input = page.locator('.search-bar input');
+      await poll(async () => (await native(['-Handle', mainHandle])).foreground === Number(mainHandle)
+        && await input.evaluate(el => el === document.activeElement), '快捷键定位搜索框');
+      const target = await invoke('get_target');
+      assert.equal(target?.hwnd, hostInfo.hwnd);
+      assert.equal(target?.focus, hostInfo.focus);
+      await input.fill('选中项 A');
+      await page.locator('.search-panel .content-row').first().waitFor();
+      await input.press('Enter');
+      await poll(async () => (await receipt()).draft === '已有：这是 A', '只插入一次');
+      await poll(async () => (await native(['-Handle', mainHandle])).visible === !hidden, '投递后恢复原状态');
+      assert.equal((await sent()).length, 0);
+    }
+  });
   await test('全局快捷键显示隐藏与搜索定位', async () => {
     await toggleDisplay('搜索框'); await poll(async () => !(await invoke('get_library')).settings.showSearch, '快捷键前隐藏搜索');
     await invoke('window_action', { action: 'hide' }); await native(['-Action', 'key', '-Key', '56', '-Alt']); await delay(200);
     assert.equal((await native(['-Handle', mainHandle])).visible, true); assert.equal(await page.locator('.search-bar input').evaluate(input => input === document.activeElement), true);
-    assert.equal((await invoke('get_library')).settings.showSearch, true);
+    assert.equal((await invoke('get_library')).settings.showSearch, false);
     await native(['-Action', 'key', '-Key', '57', '-Alt']); await delay(150); assert.equal((await native(['-Handle', mainHandle])).visible, false);
     await native(['-Action', 'key', '-Key', '57', '-Alt']); await delay(150); assert.equal((await native(['-Handle', mainHandle])).visible, true);
   });

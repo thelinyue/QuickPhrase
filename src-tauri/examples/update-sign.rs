@@ -18,11 +18,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             fs::write(dir.join("update.key"), pair.sk.to_box(None)?.to_bytes())?;
             fs::write(dir.join("update.pub"), pair.pk.to_box()?.to_bytes())?;
         }
-        Some("sign") if args.len() == 4 => {
-            let secret =
-                env::var("QUICKPHRASE_UPDATE_PRIVATE_KEY").map_err(|_| "缺少更新签名私钥。")?;
-            let password =
-                env::var("QUICKPHRASE_UPDATE_KEY_PASSWORD").map_err(|_| "缺少更新签名密码。")?;
+        Some(action @ ("sign" | "sign-beta")) if args.len() == 4 => {
+            let (secret_var, password_var) = if action == "sign-beta" {
+                (
+                    "QUICKPHRASE_BETA_PRIVATE_KEY",
+                    "QUICKPHRASE_BETA_KEY_PASSWORD",
+                )
+            } else {
+                (
+                    "QUICKPHRASE_UPDATE_PRIVATE_KEY",
+                    "QUICKPHRASE_UPDATE_KEY_PASSWORD",
+                )
+            };
+            let secret = env::var(secret_var).map_err(|_| "缺少更新签名私钥。")?;
+            let password = env::var(password_var).map_err(|_| "缺少更新签名密码。")?;
             let key = minisign::SecretKey::from_box(secret.into(), Some(password))
                 .map_err(|_| "更新签名私钥或密码无效。")?;
             let public = minisign::PublicKey::from_file(&args[3])?;
@@ -33,7 +42,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => {
             return Err(
-                "用法：update-sign generate <密钥目录> 或 sign <校验清单> <公钥文件>".into(),
+                "用法：update-sign generate <密钥目录> 或 sign / sign-beta <校验清单> <公钥文件>"
+                    .into(),
             )
         }
     }
