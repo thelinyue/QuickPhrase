@@ -112,7 +112,7 @@ describe('话术行发送规则', () => {
   });
   it('只显示标题时，无标题文字话术使用正文摘要保持可识别', () => {
     render(<PhraseRow phrase={{ ...phrase('B'), title: '' }} index={0} selected={false} busy={false} settings={{ ...settings, showPreview: false }} onSelect={() => {}} onContext={() => {}} onDeliver={() => {}} />);
-    expect(screen.getByText('B正文', { selector: '.row-title' })).toBeTruthy();
+    expect(screen.getByText('B正文', { selector: '.row-title [data-preview-text]' })).toBeTruthy();
     expect(document.querySelector('.row-preview')).toBeNull();
     expect(document.querySelector('.row-icon')).toBeNull();
   });

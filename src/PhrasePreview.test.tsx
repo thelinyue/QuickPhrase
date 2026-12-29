@@ -17,11 +17,30 @@ const tick = (time: number) => act(() => vi.advanceTimersByTime(time));
 const requests = () => vi.mocked(call).mock.calls.filter(([command]) => command === 'show_phrase_preview');
 
 describe('正文悬停预览', () => {
+  it('只在实际文字范围触发，移到同一行的留白或快捷键取消等待', () => {
+    vi.useFakeTimers();
+    render(<PhraseRow {...props} query="第一行" />);
+    const row = screen.getByRole('option');
+    for (const el of [row, row.querySelector('.row-title')!, row.querySelector('.row-shortcut')!, row.querySelector('.row-preview')!]) {
+      fireEvent.mouseEnter(el); tick(300); fireEvent.mouseLeave(el);
+    }
+    const mark = row.querySelector('.row-preview mark')!;
+    fireEvent.mouseEnter(mark); tick(200); fireEvent.mouseMove(row); tick(300);
+    expect(requests()).toHaveLength(0);
+    fireEvent.mouseMove(mark); tick(240);
+    expect(requests()).toHaveLength(1);
+  });
+  it('仅显示标题时允许悬停标题文字', () => {
+    vi.useFakeTimers();
+    render(<PhraseRow {...props} settings={{ ...props.settings, showPreview: false }} />);
+    fireEvent.mouseEnter(screen.getByText('远程排查')); tick(240);
+    expect(requests()).toHaveLength(1);
+  });
   it('快速掠过不打开，停留后只读取当前行，系统正文提示不再重复出现', () => {
     vi.useFakeTimers(); render(<PhraseRow {...props} />); const row = screen.getByRole('option');
-    fireEvent.mouseEnter(row); tick(200); fireEvent.mouseLeave(row); tick(500); expect(requests()).toHaveLength(0);
-    fireEvent.mouseEnter(row); tick(239); expect(requests()).toHaveLength(0); tick(1);
-    fireEvent.mouseMove(row); tick(500); expect(requests()).toHaveLength(1); expect(requests()[0][1]?.id).toBe('A');
+    fireEvent.mouseEnter(row.querySelector('[data-preview-text]')!); tick(200); fireEvent.mouseLeave(row); tick(500); expect(requests()).toHaveLength(0);
+    fireEvent.mouseEnter(row.querySelector('[data-preview-text]')!); tick(239); expect(requests()).toHaveLength(0); tick(1);
+    fireEvent.mouseMove(row.querySelector('[data-preview-text]')!); tick(500); expect(requests()).toHaveLength(1); expect(requests()[0][1]?.id).toBe('A');
     expect(row.querySelector('.row-title')?.hasAttribute('title')).toBe(false);
     expect(row.querySelector('.row-preview')?.hasAttribute('title')).toBe(false);
   });
@@ -29,30 +48,30 @@ describe('正文悬停预览', () => {
     vi.useFakeTimers();
     render(<><PhraseRow {...props} /><PhraseRow {...props} phrase={{ ...props.phrase!, id: 'B' }} /></>);
     const [first, second] = screen.getAllByRole('option');
-    fireEvent.mouseEnter(first); tick(240); fireEvent.mouseLeave(first);
-    fireEvent.mouseEnter(second); tick(99); expect(requests()).toHaveLength(1);
+    fireEvent.mouseEnter(first.querySelector('[data-preview-text]')!); tick(240); fireEvent.mouseLeave(first);
+    fireEvent.mouseEnter(second.querySelector('[data-preview-text]')!); tick(99); expect(requests()).toHaveLength(1);
     tick(1); expect(requests()[1][1]?.id).toBe('B');
     dismissPhrasePreview();
   });
   it('Esc或列表滚动关闭时取消未执行计时器，移动鼠标不会马上重开', () => {
     vi.useFakeTimers(); render(<PhraseRow {...props} />); const row = screen.getByRole('option');
-    fireEvent.mouseEnter(row); tick(200); dismissPhrasePreview(); fireEvent.mouseMove(row); tick(700);
+    fireEvent.mouseEnter(row.querySelector('[data-preview-text]')!); tick(200); dismissPhrasePreview(); fireEvent.mouseMove(row.querySelector('[data-preview-text]')!); tick(700);
     expect(requests()).toHaveLength(0);
-    fireEvent.mouseLeave(row); fireEvent.mouseEnter(row); tick(350); expect(requests()).toHaveLength(1);
+    fireEvent.mouseLeave(row); fireEvent.mouseEnter(row.querySelector('[data-preview-text]')!); tick(350); expect(requests()).toHaveLength(1);
   });
   it('悬停发送按钮不会弹出正文，点击发送会取消旧预览且只提交发送', () => {
     vi.useFakeTimers(); const deliver = vi.fn(); render(<PhraseRow {...props} onDeliver={deliver} />);
     const row = screen.getByRole('option'), send = screen.getByRole('button');
     fireEvent.mouseEnter(send); tick(500); expect(requests()).toHaveLength(0);
-    fireEvent.mouseMove(row); tick(200); fireEvent.mouseDown(send); fireEvent.click(send); tick(500);
+    fireEvent.mouseMove(row.querySelector('[data-preview-text]')!); tick(200); fireEvent.mouseDown(send); fireEvent.click(send); tick(500);
     expect(requests()).toHaveLength(0); expect(deliver).toHaveBeenCalledExactlyOnceWith('send');
   });
   it('卸载和忙碌状态取消延时，搜索行切换后使用新话术身份', () => {
     vi.useFakeTimers(); const view = render(<PhraseRow {...props} />);
-    fireEvent.mouseEnter(screen.getByRole('option')); tick(200); view.rerender(<PhraseRow {...props} busy />); tick(500); expect(requests()).toHaveLength(0);
+    fireEvent.mouseEnter(screen.getByRole('option').querySelector('[data-preview-text]')!); tick(200); view.rerender(<PhraseRow {...props} busy />); tick(500); expect(requests()).toHaveLength(0);
     view.rerender(<PhraseRow {...props} phrase={{ ...phrase, id: 'B' }} query="排查" />);
-    fireEvent.mouseEnter(screen.getByRole('option')); tick(350); expect(requests()[0][1]?.id).toBe('B');
-    fireEvent.mouseLeave(screen.getByRole('option')); fireEvent.mouseEnter(screen.getByRole('option')); tick(100); view.unmount(); tick(500); expect(requests()).toHaveLength(1);
+    fireEvent.mouseEnter(screen.getByRole('option').querySelector('[data-preview-text]')!); tick(350); expect(requests()[0][1]?.id).toBe('B');
+    fireEvent.mouseLeave(screen.getByRole('option')); fireEvent.mouseEnter(screen.getByRole('option').querySelector('[data-preview-text]')!); tick(100); view.unmount(); tick(500); expect(requests()).toHaveLength(1);
   });
   it('完整保留换行、图文和分段顺序，图片失效时仍保留可识别名称', () => {
     const mixed: Phrase = { ...phrase, segments: [{ blocks: [{ kind: 'text', text: '前文\n保留换行' }, { kind: 'image', path: 'sample.png', name: '说明图.png' }, { kind: 'text', text: '后文' }, { kind: 'file', path: '附件.txt', name: '附件.txt' }] }, { blocks: [{ kind: 'text', text: '第二段' }] }] };

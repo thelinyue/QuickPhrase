@@ -31,13 +31,76 @@ pub(crate) fn clipboard_sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
+// 只记录主窗口收到的剪贴板更新。启动时已有的内容和闪语生成的正文都不能自动取用。
+struct ClipboardChange {
+    sequence: u32,
+    copied: Option<Instant>,
+}
+
+impl ClipboardChange {
+    fn update(&mut self, sequence: u32, copied: Option<Instant>) {
+        if sequence != self.sequence {
+            self.sequence = sequence;
+            self.copied = copied;
+        }
+    }
+
+    fn fresh(&self, sequence: u32, now: Instant) -> bool {
+        sequence != 0
+            && sequence == self.sequence
+            && self
+                .copied
+                .is_some_and(|time| now.duration_since(time) < Duration::from_secs(60))
+    }
+
+    fn consume(&mut self, sequence: u32) {
+        if self.sequence == sequence {
+            self.copied = None;
+        }
+    }
+}
+
+static CHANGE: Mutex<ClipboardChange> = Mutex::new(ClipboardChange {
+    sequence: 0,
+    copied: None,
+});
+
+pub(super) fn listen_for_copies(window: HWND) {
+    let mut change = CHANGE.lock().unwrap();
+    change.sequence = clipboard_sequence();
+    change.copied = None;
+    if let Err(error) = unsafe { AddClipboardFormatListener(window) } {
+        log::warn!("无法监听复制操作，请在填写话术时手动填入剪贴板。{error}");
+    }
+}
+
+pub(super) fn clipboard_changed(window: HWND) {
+    let sequence = clipboard_sequence();
+    let external = unsafe { GetClipboardOwner() }.ok() != Some(window);
+    CHANGE
+        .lock()
+        .unwrap()
+        .update(sequence, external.then(Instant::now));
+}
+
+pub(crate) fn fresh_copy(sequence: u32) -> bool {
+    CHANGE.lock().unwrap().fresh(sequence, Instant::now())
+}
+
+pub(crate) fn consume_copy(sequence: u32) {
+    CHANGE.lock().unwrap().consume(sequence);
+}
+
 // 该格式随文本被系统一起替换，插入和中断时也能排除本次投递正文。
 fn delivery_format() -> u32 {
     unsafe { RegisterClipboardFormatW(windows::core::w!("QuickPhrase.Delivery")) }
 }
 
-pub(crate) fn variable_text(owner: i64) -> Option<String> {
+pub(crate) fn variable_text(owner: i64, automatic: bool) -> Option<String> {
     let lock = ClipboardLock::open(hwnd(owner)).ok()?;
+    if automatic && !fresh_copy(clipboard_sequence()) {
+        return None;
+    }
     let text = read_text(&lock)?;
     // 同步软件回写和下一次触发可能同时到达，取值也需要排除这段正文。
     if recently_sent(&text) && relay_owns_text() {
@@ -1416,6 +1479,28 @@ fn modified_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_expires_and_duplicate_notifications_do_not_reset_it() {
+        let now = Instant::now();
+        let mut change = ClipboardChange {
+            sequence: 1,
+            copied: None,
+        };
+        change.update(1, Some(now));
+        assert!(!change.fresh(1, now));
+        change.update(2, Some(now));
+        assert!(change.fresh(2, now + Duration::from_secs(59)));
+        assert!(!change.fresh(2, now + Duration::from_secs(60)));
+        change.consume(2);
+        change.update(2, Some(now));
+        assert!(!change.fresh(2, now));
+        change.update(3, Some(now));
+        change.consume(2);
+        assert!(change.fresh(3, now));
+        change.update(4, None);
+        assert!(!change.fresh(4, now));
+    }
 
     #[test]
     fn image_preflight_enforces_combined_dib_budget_and_cancellation() {

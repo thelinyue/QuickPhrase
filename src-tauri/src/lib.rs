@@ -1719,12 +1719,11 @@ async fn deliver_content_checked(
     .map_err(|e| format!("发送任务无法完成：{e}"));
 
     state.teams.end_delivery();
-    if result
-        .as_ref()
-        .is_ok_and(|report| report.status == "failed" && report.last_step == "none")
-    {
-        if let Some(form) = confirmation {
+    if let (Some(form), Ok(report)) = (confirmation, &result) {
+        if report.status == "failed" && report.last_step == "none" {
             form.retain(&event_app);
+        } else if report.touched_segments > 0 {
+            form.consume_copy();
         }
     }
     if let Some((notice, indices)) = recovery {
@@ -2050,6 +2049,9 @@ async fn copy_phrase(app: tauri::AppHandle, state: State<'_, AppState>, id: Stri
         Err(error) => Err(error),
     };
     state.teams.end_delivery();
+    if result.is_ok() {
+        native::consume_copy(sequence);
+    }
     result
 }
 
@@ -2912,6 +2914,7 @@ pub fn run() {
                 copy_phrase,
                 variables::check_variable,
                 variables::variable_form,
+                variables::fill_from_clipboard,
                 variables::submit_variables,
                 save_settings,
                 settings_commands::patch_settings,

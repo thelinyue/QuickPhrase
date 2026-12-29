@@ -773,7 +773,9 @@ impl NativeState {
 #[cfg(windows)]
 #[path = "native/clipboard.rs"]
 mod clipboard;
-pub(crate) use clipboard::{clipboard_sequence, copy_phrase, variable_text};
+pub(crate) use clipboard::{
+    clipboard_sequence, consume_copy, copy_phrase, fresh_copy, variable_text,
+};
 #[path = "native/delivery_click.rs"]
 pub(crate) mod delivery_click;
 #[cfg(windows)]
@@ -1139,6 +1141,9 @@ mod platform {
         main_window: usize,
     ) -> LRESULT {
         use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+        if main_window != 0 && message == WM_CLIPBOARDUPDATE {
+            clipboard::clipboard_changed(window);
+        }
         if main_window != 0
             && message == WM_POWERBROADCAST
             && w.0 == PBT_APMRESUMEAUTOMATIC as usize
@@ -1165,6 +1170,9 @@ mod platform {
             }
         }
         if message == WM_NCDESTROY {
+            if main_window != 0 {
+                let _ = windows::Win32::System::DataExchange::RemoveClipboardFormatListener(window);
+            }
             let _ = RemoveWindowSubclass(window, Some(navigation_system_menu), id);
         }
         let result = DefSubclassProc(window, message, w, l);
@@ -1215,6 +1223,8 @@ mod platform {
                 .as_bool()
                 {
                     log::error!("无法接入窗口导航保护，Alt键可能唤起系统菜单。");
+                } else if main_window != 0 {
+                    clipboard::listen_for_copies(hwnd(handle));
                 }
                 let mut token = 0;
                 let result = webview.controller().add_AcceleratorKeyPressed(

@@ -59,14 +59,16 @@ const RowContent = memo(function RowContent({ phrase, file, settings, query, lab
   const phraseIcon = hasImage ? 'phrase-image' : hasFile ? 'phrase-file' : null;
   const body = phrase ? textOf(phrase).trim().replace(/\s+/g, ' ') : '';
   const title = file?.name || phrase?.title.trim() || (!body && hasImage && !hasFile ? imageCount + ' 张图片' : '') || (phrase && (!settings.showPreview || !body) ? label : '');
+  const hasPreviewText = !!(settings.showPreview && (snippet || body));
   const extension = file ? /\.[a-z0-9]{1,12}$/i.exec(title) : null;
   const terms = query?.trim().toLowerCase().split(/\s+/).filter(Boolean) || [];
   const matchedFiles = terms.length && phrase?.segments.flatMap(s => s.blocks).filter(b => b.kind !== 'text' && terms.some(t => b.name.toLowerCase().includes(t))).map(b => b.kind !== 'text' ? b.name : '').join(' · ') || '';
+  const titleText = <Highlight text={title} query={query} suffixStart={extension && extension.index > 0 ? extension.index : undefined} />;
   return <>
     {file && <span className="row-icon"><FileIcon path={file.path || file.sourceName || file.name} /></span>}
     <span className="row-copy">
-    {title && (file || settings.showTitle !== false || !phrase || !body || terms.some(t => title.toLowerCase().includes(t))) && <span className="row-title" title={file || !settings.showPreview ? title : undefined} style={file || (highlighted && !phrase?.background) ? undefined : phraseTitleStyle(phrase?.color, settings.titleColor, phrase?.background)}><Highlight text={title} query={query} suffixStart={extension && extension.index > 0 ? extension.index : undefined} /></span>}
-    {phrase && (settings.showPreview || matchedFiles) && <span className="row-preview">{settings.showPreview && (snippet || body).split(/(⟦[^⟧]+⟧)/u).map((part, index) => index % 2 ? <span key={index} className="variable-chip">{part.slice(1, -1)}</span> : <Highlight key={index} text={part} query={query} />)}{matchedFiles && <>{settings.showPreview && ' · '}<Highlight text={matchedFiles} query={query} /></>}</span>}
+    {title && (file || settings.showTitle !== false || !phrase || !body || terms.some(t => title.toLowerCase().includes(t))) && <span className="row-title" title={file ? title : undefined} style={file || (highlighted && !phrase?.background) ? undefined : phraseTitleStyle(phrase?.color, settings.titleColor, phrase?.background)}>{phrase && !hasPreviewText ? <span data-preview-text>{titleText}</span> : titleText}</span>}
+    {phrase && (settings.showPreview || matchedFiles) && <span className="row-preview">{hasPreviewText && <span data-preview-text>{(snippet || body).split(/(⟦[^⟧]+⟧)/u).map((part, index) => index % 2 ? <span key={index} className="variable-chip">{part.slice(1, -1)}</span> : <Highlight key={index} text={part} query={query} />)}</span>}{matchedFiles && <>{settings.showPreview && ' · '}<Highlight text={matchedFiles} query={query} /></>}</span>}
     {phrase?.shortcut && <span className="row-shortcut" title={phrase.shortcut}>{phrase.shortcut.replaceAll('+', ',')}</span>}
     </span>
     {phraseIcon && <span className="row-icon" data-kind={phraseIcon} title={hasImage ? '含图片话术' : '含文件话术'}><Icon name={phraseIcon} /></span>}

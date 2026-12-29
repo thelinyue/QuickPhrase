@@ -1,4 +1,4 @@
-import { sessionClosed } from './window-session.mjs';
+import { mainWindow, sessionClosed } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -155,13 +155,17 @@ try {
   }
   host.stderr.on('data', bytes => console.error(bytes.toString()));
   hostInfo = await read(eventsPath);
+  if (filter === 'DraftRecovery') {
+    await control('copy', { text: clipboardMarker });
+    await assertClipboard(clipboardMarker);
+  }
   app = spawn(executable, ['--autostart'], { cwd: repo, windowsHide: true, stdio: 'ignore', env: { ...process.env, SHANYU_TEST_DATA_DIR: path.join(root, 'data'), WEBVIEW2_USER_DATA_FOLDER: path.join(root,'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9332' } });
   for (let i = 0; i < 60; i++) {
     try { browser = await chromium.connectOverCDP('http://127.0.0.1:9332'); break; }
     catch { await delay(250); }
   }
   if (!browser) throw new Error('无法连接闪语 WebView2 调试端口。');
-  context = browser.contexts()[0]; context.setDefaultTimeout(5000); page = context.pages().find(p => !new URL(p.url()).hash);
+  context = browser.contexts()[0]; context.setDefaultTimeout(5000); page = await mainWindow(context);
   await page.locator('.main-window').waitFor();
   await invoke('mark_usage_guide_shown');
   const library = await invoke('get_library');
@@ -258,6 +262,51 @@ try {
       return;
     }
     if (filter === 'DraftRecovery') {
+      await test('DraftRecovery 启动前的剪贴板只能主动填入，临时改写后复制，原话术保持完整', async () => {
+        const field = '⟦QP1:{"name":"编号","kind":"clipboard","required":true,"always":true}⟧';
+        const segments = [{ blocks: [text('编号 ' + field)] }, { blocks: [text('请确认')] }];
+        const id = await savePhrase({ title: '临时复制', segments });
+        const copy = async () => {
+          const before = context.pages();
+          const pending = invoke('copy_phrase', { id }).catch(error => String(error));
+          const find = () => context.pages().find(p => !before.includes(p) && p.url().includes('#variables'));
+          await poll(find, '复制填写窗口');
+          const form = find();
+          assert.equal(await form.getByLabel('编号', { exact: true }).inputValue(), '');
+          return { form, pending };
+        };
+        const { form, pending } = await copy();
+        await form.getByRole('button', { name: '从剪贴板填入编号' }).click();
+        const first = form.getByLabel('第1段第1块预览正文');
+        await poll(async () => await first.inputValue() === '编号 ' + clipboardMarker, '主动填入预览');
+        await first.press('End');
+        await first.press('Enter');
+        await first.press('x');
+        assert.equal(await first.inputValue(), '编号 ' + clipboardMarker + '\nx');
+        await first.press('Control+z');
+        assert.ok(!(await first.inputValue()).endsWith('x'));
+        await first.fill('临时编号');
+        await form.getByLabel('第2段第1块预览正文').fill('请核对');
+        await form.setViewportSize({ width: 300, height: 220 });
+        for (const theme of ['windows', 'default', 'green', 'blue', 'black', 'pink', 'lavender', 'orange']) {
+          const fits = await form.evaluate(theme => {
+            document.documentElement.dataset.theme = theme;
+            return [...document.querySelectorAll('footer button,.fill-clipboard,.variable-preview')].every(el => {
+              const rect = el.getBoundingClientRect();
+              return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight;
+            });
+          }, theme);
+          assert.ok(fits, theme);
+        }
+        await form.screenshot({ path: path.join(root, 'variable-compact.png') });
+        await first.press('Control+Enter').catch(error => { if (!form.isClosed()) throw error; });
+        assert.equal(await pending, null);
+        await assertClipboard('临时编号\r\n请核对');
+        const again = await copy();
+        assert.equal(await again.form.getByLabel('第2段第1块预览正文').inputValue(), '请确认');
+        await again.form.getByLabel('编号', { exact: true }).press('Escape').catch(error => { if (!again.form.isClosed()) throw error; });
+        assert.match(await again.pending, /已取消填写/);
+      });
       await test('DraftRecovery 预览后恢复原输入区，编辑值仅发送一次，下一次不套用投递正文', async () => {
         const field = '⟦QP1:{"name":"编号","kind":"clipboard","required":true,"always":true}⟧';
         const id = await savePhrase({ title: '确认发送', segments: [{ blocks: [text('编号 ' + field)] }] });
@@ -291,15 +340,18 @@ try {
         const first = await open('send');
         assert.equal(await first.input.inputValue(), clipboardMarker);
         await first.input.fill('A001');
-        assert.equal(await first.form.locator('.variable-preview').innerText(), '编号 A001');
+        const preview = first.form.getByLabel('预览正文');
+        assert.equal(await preview.inputValue(), '编号 A001');
+        await preview.fill('核对编号 A001');
         const sentReport = await first.submit('Enter');
         assert.equal(sentReport.status, 'submitted', JSON.stringify(sentReport));
         await poll(async () => (await sent()).length === 1, '预览发送');
-        assert.deepEqual(output((await receipt()).events), ['编号 A001', '发送:已有编号 A001:Enter']);
+        assert.deepEqual(output((await receipt()).events), ['核对编号 A001', '发送:已有核对编号 A001:Enter']);
         await assertClipboard();
         const second = await open('insert');
         assert.equal(await second.input.inputValue(), '');
-        await second.input.fill('B002');
+        await second.input.fill('B001');
+        await second.form.getByLabel('预览正文').fill('编号 B002');
         assert.equal((await second.submit()).status, 'submitted');
         assert.equal((await receipt()).draft, '编号 B002');
         await assertClipboard('编号 B002');
@@ -316,14 +368,39 @@ try {
         await prepare('', false, true);
         const timedOut = await open('send');
         await timedOut.input.fill('C003');
+        await timedOut.form.getByLabel('预览正文').fill('临时修改 C003');
         await control('delay-activation', { milliseconds: 550 });
         assert.match((await timedOut.submit('Enter')).error, /无法恢复输入焦点/);
         await poll(async () => (await receipt()).events.some(e => e.kind === 'activation-gap'), '延迟激活');
         await poll(async () => (await native(['-Handle', String(hostInfo.hwnd)])).focus === hostInfo.focus, '超时后宿主自行恢复');
         const retry = await open('send');
         assert.equal(await retry.input.inputValue(), 'C003');
+        assert.equal(await retry.form.getByLabel('预览正文').inputValue(), '临时修改 C003');
         assert.match((await retry.submit('Escape')).error, /已取消填写/);
         assert.deepEqual(output((await receipt()).events), []);
+      });
+      await test('DraftRecovery 仅正文文字触发悬停，标题和行尾留白收起预览', async () => {
+        await invoke('save_settings', { settings: { ...settings, showPreview: true, showTitle: true } });
+        await prepare();
+        const item = row(a);
+        await item.scrollIntoViewIfNeeded();
+        const client = await native(['-Handle', mainHandle]);
+        const preview = context.pages().find(p => p.url().includes('#phrase-preview'));
+        const current = () => invoke('get_phrase_preview', {}, preview);
+        const point = async (selector, right = false) => {
+          const pos = await item.locator(selector).evaluate((el, right) => {
+            const rect = el.getBoundingClientRect();
+            return { x: (right ? rect.right - 3 : rect.left + 8) * devicePixelRatio, y: (rect.top + rect.height / 2) * devicePixelRatio };
+          }, right);
+          await native(['-Action', 'pointer', '-Handle', mainHandle, '-X', String(Math.round(client.clientOrigin.x + pos.x)), '-Y', String(Math.round(client.clientOrigin.y + pos.y))]);
+          await delay(400);
+        };
+        await point('.row-title');
+        assert.equal(await current(), null);
+        await point('[data-preview-text]');
+        await poll(async () => (await current())?.phrase.id === a, '正文悬停预览');
+        await point('.row-preview', true);
+        await poll(async () => !await current(), '移入行尾空白收起预览');
       });
       await test('DraftRecovery 旧草稿设置不阻止一键发送', async () => {
         const id = await savePhrase({ title: '草稿保护', segments: ['一', '二'].map(value => ({ blocks: [text(value)] })) });

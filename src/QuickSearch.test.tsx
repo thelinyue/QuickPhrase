@@ -107,7 +107,7 @@ it('快捷搜索按结果数量伸缩，改词等待时高度稳定，清空后�
 
 it('结果悬停复用全文预览，改词和键盘选择撤销迟到请求，发送前隐藏预览', async () => {
   const input = await search();
-  const row = screen.getByRole('option', { name: /正文A/ });
+  const row = screen.getByRole('option', { name: /正文A/ }).querySelector('[data-preview-text]')!;
   fireEvent.mouseEnter(row);
   await waitFor(() => expect(call).toHaveBeenCalledWith('show_phrase_preview', expect.objectContaining({ id: 'A' })));
   const count = vi.mocked(call).mock.calls.filter(([name]) => name === 'show_phrase_preview').length;

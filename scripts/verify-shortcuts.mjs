@@ -1,4 +1,4 @@
-import { sessionClosed } from './window-session.mjs';
+import { mainWindow, sessionClosed } from './window-session.mjs';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -90,7 +90,7 @@ try {
   const debuggerPort=debuggerSocket.address().port;await new Promise(resolve=>debuggerSocket.close(resolve));
   app=spawn(path.join(repo,'src-tauri','target','debug','QuickPhrase.exe'),['--autostart'],{cwd:repo,windowsHide:true,stdio:'ignore',env:{...process.env,SHANYU_TEST_DATA_DIR:path.join(root,'data'),WEBVIEW2_USER_DATA_FOLDER:path.join(root,'webview'),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:`--remote-debugging-port=${debuggerPort}`}});
   for(let i=0;i<80;i++){try{browser=await chromium.connectOverCDP(`http://127.0.0.1:${debuggerPort}`);break;}catch{await delay(200);}}
-  if(!browser)throw Error('无法连接隔离客户端。');context=browser.contexts()[0];context.setDefaultTimeout(6000);page=context.pages().find(p=>!new URL(p.url()).hash);
+  if(!browser)throw Error('无法连接隔离客户端。');context=browser.contexts()[0];context.setDefaultTimeout(6000);page=await mainWindow(context);
   await page.locator('.main-window').waitFor();assert.equal((await invoke('get_library')).dataDir,path.join(root,'data'));
   const clientVersion=await invoke('plugin:app|version');assert.equal(clientVersion,JSON.parse(await fs.readFile(path.join(repo,'package.json'),'utf8')).version);
   await poll(async()=>{try{await settings({draftPolicy:'append',dock:false,searchHotkey:'8',quickSearchHotkey:'',windowHotkey:'9',commonHotkey:'0',sequenceHotkeys:false,globalPhraseHotkeys:true,showCommon:true});return true;}catch(error){if(String(error).includes('服务尚未启动'))return false;throw error;}},'Windows监听服务');await showMain();
@@ -278,18 +278,18 @@ try {
       await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'预览浮窗呼出');
       quick=context.pages().find(p=>p.url().includes('#quick-search'));
       const input=quick.getByRole('textbox',{name:'搜索话术',exact:true});await input.fill('悬停预览');
-      await poll(async()=>await quick.getByRole('option').count()===2,'预览搜索结果');await delay(200);
+      await poll(async()=>await quick.locator('[data-row]').count()===2,'预览搜索结果');await delay(200);
       const preview=context.pages().find(p=>p.url().includes('#phrase-preview'));
       const popup=await native(['-ProcessId',String(app.pid),'-Title','搜索话术']);
       const previewWindow=await native(['-ProcessId',String(app.pid),'-Title','话术预览 · 闪语']);
       const inspectPreview=()=>native(['-Handle',String(previewWindow.handle)]);
       const hover=async(locator,view=quick,handle=popup.handle)=>{
         const box=await locator.boundingBox(),state=await native(['-Handle',String(handle)]),scale=state.dpi/96;
-        const x=box.x+Math.min(box.width-8,110),y=box.y+Math.min(box.height/2,24);
+        const x=box.x+Math.min(box.width / 2,24),y=box.y+Math.min(box.height/2,24);
         await native(['-Action','pointer','-Handle',String(handle),'-X',String(Math.round(state.clientOrigin.x+x*scale)),'-Y',String(Math.round(state.clientOrigin.y+y*scale))]);
         await view.mouse.move(x,y);
       };
-      await hover(quick.locator(`[data-row="${long}"]`));
+      await hover(quick.locator(`[data-row="${long}"] [data-preview-text]`));
       await poll(async()=>(await inspectPreview()).visible,'完整正文预览');
       assert.equal(await preview.locator('.phrase-preview-segment').first().locator('div > span').first().textContent(),text);
       assert.equal(await preview.getByText('预览附件.txt',{exact:true}).count(),1);
@@ -302,15 +302,15 @@ try {
       await hover(preview.locator('.phrase-preview-body'),preview,previewWindow.handle);await preview.mouse.wheel(0,3000);await delay(350);
       assert.equal((await inspectPreview()).visible,true);assert.ok(await preview.locator('.phrase-preview-body').evaluate(el=>el.scrollTop>0));
       assert.equal(await quick.locator('[aria-selected="true"]').getAttribute('data-row'),selected);
-      await hover(quick.locator(`[data-row="${short}"]`));
+      await hover(quick.locator(`[data-row="${short}"] [data-preview-text]`));
       await poll(async()=>await preview.locator('header').textContent()==='悬停预览短文'&&(await inspectPreview()).visible,'短文预览');
       assert.equal(await preview.locator('.phrase-preview-body').evaluate(el=>el.scrollHeight>el.clientHeight),false);
       await input.press('ArrowDown');await poll(async()=>!(await inspectPreview()).visible,'键盘选择隐藏预览');
-      await hover(quick.locator(`[data-row="${long}"]`));await poll(async()=>(await inspectPreview()).visible,'再次显示长文');
-      await input.fill('悬停预览短文');await quick.getByRole('option').waitFor();
+      await hover(quick.locator(`[data-row="${long}"] [data-preview-text]`));await poll(async()=>(await inspectPreview()).visible,'再次显示长文');
+      await input.fill('悬停预览短文');await quick.locator('[data-row]').waitFor();
       // 鼠标停在原行位置时，新结果移入该位置会产生新的 mouseenter；只允许新正文，不能残留旧长文。
       await poll(async()=>{const payload=await invoke('get_phrase_preview',{},preview);return !payload||payload.phrase.id===short;},'改词撤销旧正文预览');
-      await hover(quick.locator(`[data-row="${short}"]`));await poll(async()=>(await inspectPreview()).visible,'发送前短文预览');
+      await hover(quick.locator(`[data-row="${short}"] [data-preview-text]`));await poll(async()=>(await inspectPreview()).visible,'发送前短文预览');
       await key(13);await poll(async()=>!quick.url().includes('#quick-search'),'Enter提交关闭');await submitted('',1);
       assert.equal((await inspectPreview()).visible,false);assert.equal((await receipt()).events.filter(e=>e.kind==='send').length,1);
       await assert.rejects(invoke('show_phrase_preview',{id:short,anchor:{left:0,top:0,right:100,bottom:30}},quick),/会话已失效/);

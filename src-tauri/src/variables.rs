@@ -248,17 +248,69 @@ fn defaults(fields: &[Field], clipboard: Option<&str>) -> (Values, Choices) {
     (values, choices)
 }
 
-fn expand(segments: &mut [Segment], values: &Values) -> Result<()> {
+// 已编辑的文字块只包含普通文本和仍然联动的字段名。附件、段落和字段定义由原模板决定。
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Part {
+    Text(String),
+    Reference { field: String },
+}
+
+type Edits = HashMap<String, Vec<Part>>;
+
+#[derive(Clone, Serialize)]
+struct Answer {
+    #[serde(skip)]
+    used_copy: bool,
+    values: Values,
+    edits: Edits,
+    choices: Choices,
+}
+
+fn render_edit(parts: &[Part], outputs: &Values) -> Result<String> {
+    let mut rendered = String::new();
+    let mut remaining = 5000usize;
+    for part in parts {
+        let value = match part {
+            Part::Text(value) => value,
+            Part::Reference { field } => outputs.get(field).ok_or(INVALID)?,
+        };
+        if value.contains('\0') {
+            return Err("预览正文包含空字符，请修改。".into());
+        }
+        remaining = remaining
+            .checked_sub(value.chars().count())
+            .ok_or("预览正文超过 5000 字，请缩短内容。")?;
+        rendered.push_str(value);
+    }
+    Ok(rendered)
+}
+
+fn expand(segments: &mut [Segment], values: &Values, edits: &Edits) -> Result<()> {
     let mut count = 0;
-    for segment in segments {
-        for block in &mut segment.blocks {
+    let mut applied = 0;
+    for (si, segment) in segments.iter_mut().enumerate() {
+        for (bi, block) in segment.blocks.iter_mut().enumerate() {
             if let Block::Text { text } = block {
-                *text = replace(text, |field| {
-                    values
-                        .get(&field.name)
-                        .map(|value| field.output(value))
-                        .ok_or_else(|| INVALID.into())
+                let edit = if edits.is_empty() {
+                    None
+                } else {
+                    edits.get(&format!("{si}:{bi}"))
+                };
+                let mut outputs = HashMap::new();
+                let original = replace(text, |field| {
+                    let value = field.output(values.get(&field.name).ok_or(INVALID)?);
+                    if edit.is_some() {
+                        outputs.insert(field.name, value.clone());
+                    }
+                    Ok(value)
                 })?;
+                *text = if let Some(parts) = edit {
+                    applied += 1;
+                    render_edit(parts, &outputs)?
+                } else {
+                    original
+                };
                 count += text.chars().count();
                 if count > 5000 {
                     return Err("填入变量后话术超过 5000 字，请缩短内容。".into());
@@ -276,6 +328,9 @@ fn expand(segments: &mut [Segment], values: &Values) -> Result<()> {
             return Err("填入变量后存在空段，请补充内容。".into());
         }
     }
+    if applied != edits.len() {
+        return Err(INVALID.into());
+    }
     Ok(())
 }
 
@@ -283,6 +338,7 @@ fn expand(segments: &mut [Segment], values: &Values) -> Result<()> {
 pub(crate) struct Candidate {
     pub(crate) text: String,
     pub(crate) sequence: Option<u32>,
+    used_copy: bool,
     values: Values,
     choices: Choices,
 }
@@ -305,7 +361,7 @@ pub(crate) fn preview_candidates(
         let uses_clipboard = fields.iter().any(Field::reads_clipboard);
         let input = if uses_clipboard {
             clipboard
-                .get_or_init(|| native::variable_text(owner))
+                .get_or_init(|| native::variable_text(owner, true))
                 .as_deref()
         } else {
             None
@@ -335,6 +391,7 @@ pub(crate) fn preview_candidates(
             Candidate {
                 text: preview.text(),
                 sequence: uses_clipboard.then_some(sequence),
+                used_copy: input.is_some(),
                 values,
                 choices,
             },
@@ -357,65 +414,63 @@ pub(crate) async fn fill<'a>(
         return Ok(None);
     }
     let uses_clipboard = fields.iter().any(Field::reads_clipboard);
-    let retry = delivery.as_ref().and_then(|d| d.retry(app, &fields));
-    let retrying = retry.is_some();
-    let (mut values, choices) = if let Some(candidate) = candidate {
-        if candidate
-            .sequence
-            .is_some_and(|seq| seq != native::clipboard_sequence())
-            || fields
-                .iter()
-                .any(|f| !candidate.values.contains_key(&f.name))
+    if let Some(candidate) = candidate {
+        if candidate.sequence.is_some_and(|seq| {
+            seq != native::clipboard_sequence() || (candidate.used_copy && !native::fresh_copy(seq))
+        }) || fields
+            .iter()
+            .any(|f| !candidate.values.contains_key(&f.name))
         {
             return Err("候选内容或剪贴板已变化，请重新触发话术。".into());
         }
-        retry.unwrap_or_else(|| (candidate.values.clone(), candidate.choices.clone()))
-    } else if let Some(values) = retry {
-        values
+    }
+    let retry = delivery.as_ref().and_then(|d| d.retry(app, segments));
+    let retrying = retry.is_some();
+    let mut answer = if let Some(answer) = retry {
+        answer
+    } else if let Some(candidate) = candidate {
+        Answer {
+            used_copy: candidate.used_copy,
+            values: candidate.values.clone(),
+            choices: candidate.choices.clone(),
+            edits: Edits::new(),
+        }
     } else {
         let clipboard = if uses_clipboard {
-            tauri::async_runtime::spawn_blocking(move || native::variable_text(owner))
+            tauri::async_runtime::spawn_blocking(move || native::variable_text(owner, true))
                 .await
                 .ok()
                 .flatten()
         } else {
             None
         };
-        defaults(&fields, clipboard.as_deref())
+        let (values, choices) = defaults(&fields, clipboard.as_deref());
+        Answer {
+            used_copy: clipboard.is_some(),
+            values,
+            choices,
+            edits: Edits::new(),
+        }
     };
     // 他人可修改的模板不能悄悄把本机剪贴板拼进消息，需由使用者查看最终正文。
     let mut panel = None;
     if retrying
-        || !choices.is_empty()
+        || !answer.choices.is_empty()
         || (shared && uses_clipboard)
-        || fields.iter().any(|f| f.needs_input(&values[&f.name]))
-    {
-        let preview = segments
+        || fields
             .iter()
-            .map(|s| {
-                s.blocks
-                    .iter()
-                    .map(|b| match b {
-                        Block::Text { text } => text.clone(),
-                        Block::File { name, .. } | Block::Image { name, .. } => {
-                            format!("【{name}】")
-                        }
-                    })
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+            .any(|f| f.needs_input(&answer.values[&f.name]))
+    {
         let mode = delivery.as_ref().map(|d| d.mode);
-        let (window, answer) = prompt(
+        let (window, confirmed) = prompt(
             app,
             state,
             Form {
                 segments: segments.to_vec(),
                 defaults: retrying.then(|| defaults(&fields, None).0),
-                choices: choices.clone(),
-                fields: fields.clone(),
-                values,
-                preview,
+                fields,
+                answer,
+                sequence: native::clipboard_sequence(),
                 action: match mode {
                     Some(crate::Mode::Send) => "发送",
                     Some(crate::Mode::Insert) => "插入",
@@ -426,33 +481,33 @@ pub(crate) async fn fill<'a>(
             delivery.as_ref().map(|request| request.target.hwnd),
         )
         .await?;
-        values = answer;
         if let Some(delivery) = delivery {
-            delivery.answer = Some((fields, values.clone(), choices));
+            delivery.answer = Some((segments.to_vec(), confirmed.clone()));
         }
+        answer = confirmed;
         panel = Some(window);
     }
-    expand(segments, &values)?;
+    expand(segments, &answer.values, &answer.edits)?;
     Ok(panel)
 }
 
 #[derive(Clone, Serialize)]
 pub(crate) struct Form {
-    #[serde(skip)]
     segments: Vec<Segment>,
+    #[serde(skip)]
+    sequence: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     defaults: Option<Values>,
-    choices: Choices,
     fields: Vec<Field>,
-    values: Values,
-    preview: String,
+    #[serde(flatten)]
+    answer: Answer,
     action: String,
 }
 
 struct Pending {
     label: String,
     form: Form,
-    answer: oneshot::Sender<Values>,
+    answer: oneshot::Sender<Answer>,
 }
 #[derive(Default)]
 pub(crate) struct Prompts {
@@ -469,7 +524,7 @@ pub(crate) struct Confirmation {
     target: native::TargetContext,
     mode: crate::Mode,
     sequence: u32,
-    answer: Option<(Vec<Field>, Values, Choices)>,
+    answer: Option<(Vec<Segment>, Answer)>,
 }
 
 impl Confirmation {
@@ -491,17 +546,18 @@ impl Confirmation {
         }
     }
 
-    fn retry(&self, app: &tauri::AppHandle, fields: &[Field]) -> Option<(Values, Choices)> {
+    fn retry(&self, app: &tauri::AppHandle, segments: &[Segment]) -> Option<Answer> {
         let last = app.state::<Prompts>().retry.lock().unwrap().take()?;
-        let (previous, values, choices) = last.answer?;
+        let (previous, answer) = last.answer?;
         (last.operation + 1 == self.operation
             && last.epoch == self.epoch
             && last.key == self.key
             && last.target == self.target
             && last.mode == self.mode
             && last.sequence == self.sequence
-            && previous == fields)
-            .then_some((values, choices))
+            && (!answer.used_copy || native::fresh_copy(self.sequence))
+            && previous == segments)
+            .then_some(answer)
     }
 
     pub fn retain(self, app: &tauri::AppHandle) {
@@ -520,6 +576,10 @@ impl Confirmation {
             }
         });
     }
+
+    pub fn consume_copy(&self) {
+        native::consume_copy(self.sequence);
+    }
 }
 
 #[tauri::command]
@@ -535,10 +595,45 @@ pub(crate) fn variable_form(window: tauri::Window, state: tauri::State<Prompts>)
 }
 
 #[tauri::command]
+pub(crate) fn fill_from_clipboard(
+    window: tauri::Window,
+    state: tauri::State<Prompts>,
+    name: String,
+) -> Result<serde_json::Value> {
+    let mut pending = state.pending.lock().unwrap();
+    let form = &mut pending
+        .as_mut()
+        .filter(|p| p.label == window.label())
+        .ok_or("本次填写已结束。")?
+        .form;
+    let mut field = form
+        .fields
+        .iter()
+        .find(|f| f.name == name && f.reads_clipboard())
+        .ok_or(INVALID)?
+        .clone();
+    let owner = window.hwnd().map_err(|_| "无法获取填写窗口。")?.0 as i64;
+    let text = native::variable_text(owner, false).ok_or("剪贴板中没有可用文本，请手动填写。")?;
+    if form.sequence != native::clipboard_sequence() {
+        return Err("剪贴板已更新，请重新触发话术。".into());
+    }
+    // 主动填入仍按模板识别，匹配失败时不以默认值覆盖手填内容。
+    field.initial.clear();
+    let mut choices = Choices::new();
+    let value = clipboard::Source::parse(&text).resolve(&field, &mut choices);
+    if value.is_empty() && choices.is_empty() {
+        return Err("剪贴板中没有匹配的内容，请手动填写。".into());
+    }
+    form.answer.choices.extend(choices);
+    Ok(serde_json::json!({ "value": value, "options": form.answer.choices.get(&name) }))
+}
+
+#[tauri::command]
 pub(crate) fn submit_variables(
     window: tauri::Window,
     state: tauri::State<Prompts>,
     values: Values,
+    edits: Option<Edits>,
 ) -> std::result::Result<(), serde_json::Value> {
     let mut pending = state.pending.lock().unwrap();
     let current = pending
@@ -550,7 +645,7 @@ pub(crate) fn submit_variables(
     for field in &current.form.fields {
         let value = values.get(&field.name).ok_or(INVALID)?;
         if field.fill != "blank" {
-            if current.form.choices.contains_key(&field.name) && value.trim().is_empty() {
+            if current.form.answer.choices.contains_key(&field.name) && value.trim().is_empty() {
                 errors.insert(&field.name, "请选择或填写内容。".to_owned());
             } else if let Err(error) = check_value(field, value) {
                 errors.insert(&field.name, error);
@@ -560,9 +655,15 @@ pub(crate) fn submit_variables(
     if !errors.is_empty() {
         return Err(serde_json::json!({ "fields": errors }));
     }
-    expand(&mut current.form.segments.clone(), &values)?;
+    let edits = edits.unwrap_or_default();
+    expand(&mut current.form.segments.clone(), &values, &edits)?;
     native::consume_delivery_key(Some(0x0D));
-    let _ = pending.take().unwrap().answer.send(values);
+    let pending = pending.take().unwrap();
+    let _ = pending.answer.send(Answer {
+        values,
+        edits,
+        ..pending.form.answer
+    });
     Ok(())
 }
 
@@ -649,14 +750,18 @@ async fn prompt<'a>(
     state: &'a crate::AppState,
     form: Form,
     target: Option<i64>,
-) -> Result<(Panel<'a>, Values)> {
+) -> Result<(Panel<'a>, Answer)> {
     // 复制没有外部输入目标，菜单关闭期间系统前台可能为空，也无需激活先前窗口。
     let source = unsafe { GetForegroundWindow() }.0 as i64;
     if target.is_some() && source == 0 {
         return Err("请重新聚焦输入框后再试。".into());
     }
     let label = format!("variables-{}", crate::model::id());
-    let list_height = if form.choices.is_empty() { 0.0 } else { 100.0 };
+    let list_height = if form.answer.choices.is_empty() {
+        0.0
+    } else {
+        100.0
+    };
     let height = (244.0 + form.fields.len() as f64 * 49.0 + list_height).min(520.0);
     let prompts = app.state::<Prompts>();
     let (tx, rx) = oneshot::channel();
@@ -767,12 +872,60 @@ mod tests {
         expand(
             &mut segments,
             &Values::from([("姓名".into(), marker.into())]),
+            &Edits::new(),
         )
         .unwrap();
         assert_eq!(segments[0].blocks[1], image);
         assert_eq!(serde_json::to_string(&segments).unwrap(), original);
         assert!(fields(&[segment("{{姓名}} 普通话术")]).unwrap().is_empty());
     }
+    #[test]
+    fn preview_edits_are_literal_and_keep_media_and_live_references() {
+        let token = r#"⟦QP1:{"name":"编号","kind":"clipboard"}⟧"#;
+        let image = Block::Image {
+            name: "示例".into(),
+            path: "image.png".into(),
+        };
+        let mut original = vec![segment(token), segment(token)];
+        original[0].blocks.push(image.clone());
+        let values = Values::from([("编号".into(), "ABC".into())]);
+        let mut edits = Edits::from([(
+            "0:0".into(),
+            vec![
+                Part::Text(token.into()),
+                Part::Reference {
+                    field: "编号".into(),
+                },
+            ],
+        )]);
+        let mut rendered = original.clone();
+        expand(&mut rendered, &values, &edits).unwrap();
+        assert_eq!(
+            rendered[0].blocks[0],
+            Block::Text {
+                text: token.to_owned() + "ABC"
+            }
+        );
+        assert_eq!(rendered[0].blocks[1], image);
+        assert_eq!(rendered[1], segment("ABC"));
+        for (key, part) in [
+            ("0:1", Part::Text("不能替换图片".into())),
+            ("1:0", Part::Text(" ".into())),
+            ("1:0", Part::Text("字".repeat(5000))),
+            ("1:0", Part::Text("无效\0字符".into())),
+            (
+                "1:0",
+                Part::Reference {
+                    field: "其他".into(),
+                },
+            ),
+        ] {
+            edits.insert(key.into(), vec![part]);
+            assert!(expand(&mut original.clone(), &values, &edits).is_err());
+            edits.remove(key);
+        }
+    }
+
     #[test]
     fn clipboard_and_choices_validate_without_system_input() {
         let segments = vec![segment(
@@ -805,6 +958,7 @@ mod tests {
         expand(
             &mut segments,
             &Values::from([("客户".into(), "本次填写".into())]),
+            &Edits::new(),
         )
         .unwrap();
         assert_eq!(segments, vec![segment("本次填写"), segment("本次填写")]);
@@ -831,7 +985,7 @@ mod tests {
         assert_eq!(f[0].output(" "), "");
         values.insert("姓名".into(), "林".into());
         values.insert("序号".into(), "忽略".into());
-        expand(&mut segments, &values).unwrap();
+        expand(&mut segments, &values, &Edits::new()).unwrap();
         let expected = segment("姓名：林，序号：【序号】\n电话：【请填写】，日期：【请指定日期】");
         assert_eq!(segments, vec![expected.clone(), expected]);
     }
@@ -846,9 +1000,15 @@ mod tests {
         let mut segments = vec![segment(r#"⟦QP1:{"name":"一","kind":"text"}⟧"#)];
         assert!(expand(
             &mut segments.clone(),
-            &Values::from([("一".into(), "X".repeat(5001))])
+            &Values::from([("一".into(), "X".repeat(5001))]),
+            &Edits::new(),
         )
         .is_err());
-        assert!(expand(&mut segments, &Values::from([("一".into(), String::new())])).is_err());
+        assert!(expand(
+            &mut segments,
+            &Values::from([("一".into(), String::new())]),
+            &Edits::new()
+        )
+        .is_err());
     }
 }

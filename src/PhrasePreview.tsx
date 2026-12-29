@@ -26,27 +26,37 @@ export function usePhraseHover(phrase: Phrase | undefined, busy: boolean, source
     if (busy) { lastPreview = undefined; cancel(); if (hover.current.triggered) hide(); }
     return () => { cancel(); if (hover.current.triggered) hide(); hover.current.triggered = false; if (activeHover === hover.current) activeHover = undefined; };
   }, [phrase && contentKey(phrase), busy, source]);
+  const leave = () => {
+    if (hover.current.triggered && phrase && lastPreview?.key === contentKey(phrase)) lastPreview.left = performance.now();
+    cancel(); hover.current.triggered = false;
+    if (activeHover === hover.current) activeHover = undefined;
+  };
   const enter = (e: MouseEvent<HTMLDivElement>) => {
     if (!phrase || busy) return;
-    if ((e.target as HTMLElement).closest('.row-send')) { cancel(); if (hover.current.triggered) hide(); hover.current.triggered = false; return; }
+    const text = (e.target as Element).closest<HTMLElement>('[data-preview-text]');
+    if (!text) { leave(); return; }
     if (hover.current.timer || hover.current.triggered || e.buttons) return;
-    const row = e.currentTarget;
     if (activeHover && activeHover !== hover.current) clearTimeout(activeHover.timer);
     activeHover = hover.current;
     const key = contentKey(phrase);
     const switching = lastPreview && lastPreview.key !== key && performance.now() - lastPreview.left < 180;
     hover.current.timer = setTimeout(() => {
-      hover.current.timer = undefined; hover.current.triggered = true;
+      hover.current.timer = undefined;
+      if (!text.parentElement) return;
+      hover.current.triggered = true;
       lastPreview = { key, left: -Infinity };
-      const rect = row.getBoundingClientRect();
-      void call('show_phrase_preview', { id: contentKey(phrase), ...(source ? { source } : {}), anchor: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } }).catch(() => {});
+      // 行内文字可能被省略号裁切，浮窗停留范围也要限制在可见文字内。
+      const rect = text.getBoundingClientRect();
+      const clip = text.parentElement.getBoundingClientRect();
+      const anchor = {
+        left: Math.max(rect.left, clip.left), top: Math.max(rect.top, clip.top),
+        right: Math.min(rect.right, clip.right), bottom: Math.min(rect.bottom, clip.bottom),
+      };
+      void call('show_phrase_preview', { id: key, ...(source ? { source } : {}), anchor }).catch(() => {});
     }, switching ? 100 : 240);
   };
-  return { onMouseEnter: enter, onMouseMove: enter, onMouseLeave: () => {
-    if (hover.current.triggered && phrase && lastPreview?.key === contentKey(phrase)) lastPreview.left = performance.now();
-    cancel(); hover.current.triggered = false;
-    if (activeHover === hover.current) activeHover = undefined;
-  }, onMouseDown: () => { lastPreview = undefined; cancel(); hover.current.triggered = true; hide(); } };
+  return { onMouseEnter: enter, onMouseMove: enter, onMouseLeave: leave,
+    onMouseDown: () => { lastPreview = undefined; cancel(); hover.current.triggered = true; hide(); } };
 }
 
 function PreviewImage({ path, name }: { path: string; name: string }) {
