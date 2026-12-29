@@ -627,7 +627,7 @@ it.each([false, true])('序号绑定搜索定位到展开按钮或首项，启�
 it('设置搜索匹配完整标签，方向键切换同名命中后回车', async () => {
   render(<SettingsWindow library={library} initialTab="常用设置" />);
   const input = screen.getByLabelText('搜索设置');
-  for (const value of ['显示话术序号', '只显示标题', '只显示内容', '显示标题和内容', '精确匹配', '导入选项', '更换目录', '打开数据文件夹', '检查更新', '启动时自动检查更新', '下载线路']) {
+  for (const value of ['显示话术序号', '只显示标题', '只显示内容', '显示标题和内容', '精确匹配', '导入选项', '更换目录', '打开数据文件夹', '检查更新', '自动检查更新', '下载线路']) {
     fireEvent.change(input, { target: { value } });
     expect(document.querySelector('.settings-match.active'), value).toBeTruthy();
   }

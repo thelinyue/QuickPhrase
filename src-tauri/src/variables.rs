@@ -423,7 +423,7 @@ pub(crate) async fn fill<'a>(
                 }
                 .into(),
             },
-            mode.is_some(),
+            delivery.as_ref().map(|request| request.target.hwnd),
         )
         .await?;
         values = answer;
@@ -602,15 +602,57 @@ impl Drop for Panel<'_> {
     }
 }
 
+fn centered_position(
+    work: windows::Win32::Foundation::RECT,
+    size: tauri::PhysicalSize<u32>,
+) -> tauri::PhysicalPosition<i32> {
+    let x = (work.right - work.left - size.width as i32).max(0) / 2;
+    let y = (work.bottom - work.top - size.height as i32).max(0) / 2;
+    tauri::PhysicalPosition::new(work.left + x, work.top + y)
+}
+
+// 以本次锁定的聊天窗口选屏。先让隐藏 WebView 切入目标 DPI，再用实际外框尺寸居中。
+fn position_form(window: &tauri::WebviewWindow, target: i64, height: f64) -> Result<()> {
+    use windows::Win32::{Foundation::HWND, Graphics::Gdi::*};
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let monitor = unsafe { MonitorFromWindow(HWND(target as *mut _), MONITOR_DEFAULTTONEAREST) };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return window.center().map_err(crate::store::db_error);
+    }
+    let work = info.rcWork;
+    window
+        .set_position(tauri::PhysicalPosition::new(work.left, work.top))
+        .map_err(crate::store::db_error)?;
+    let scale = window.scale_factor().map_err(crate::store::db_error)?;
+    let width = 400.0_f64.min((work.right - work.left) as f64 / scale);
+    let height = height.min((work.bottom - work.top) as f64 / scale);
+    window
+        .set_min_size(Some(tauri::LogicalSize::new(
+            width.min(300.0),
+            height.min(220.0),
+        )))
+        .map_err(crate::store::db_error)?;
+    window
+        .set_size(tauri::LogicalSize::new(width, height))
+        .map_err(crate::store::db_error)?;
+    let size = window.outer_size().map_err(crate::store::db_error)?;
+    window
+        .set_position(centered_position(work, size))
+        .map_err(crate::store::db_error)
+}
+
 async fn prompt<'a>(
     app: &'a tauri::AppHandle,
     state: &'a crate::AppState,
     form: Form,
-    restore_focus: bool,
+    target: Option<i64>,
 ) -> Result<(Panel<'a>, Values)> {
     // 复制没有外部输入目标，菜单关闭期间系统前台可能为空，也无需激活先前窗口。
     let source = unsafe { GetForegroundWindow() }.0 as i64;
-    if restore_focus && source == 0 {
+    if target.is_some() && source == 0 {
         return Err("请重新聚焦输入框后再试。".into());
     }
     let label = format!("variables-{}", crate::model::id());
@@ -635,7 +677,6 @@ async fn prompt<'a>(
     .background_color(tauri::window::Color(0, 0, 0, 0))
     .inner_size(400.0, height)
     .min_inner_size(300.0, 220.0)
-    .center()
     .decorations(false)
     .skip_taskbar(true)
     .always_on_top(true)
@@ -659,7 +700,15 @@ async fn prompt<'a>(
     panel.handle = handle;
     // 隐藏加载期间用户可能切换会话，等首帧后再做原有焦点和取消检查。
     let _ = frame.await;
-    if (restore_focus && unsafe { GetForegroundWindow() }.0 as i64 != source)
+    let owner = target
+        .or_else(|| {
+            app.get_webview_window("main")
+                .and_then(|main| main.hwnd().ok())
+                .map(|handle| handle.0 as i64)
+        })
+        .unwrap_or(source);
+    position_form(window, owner, height)?;
+    if (target.is_some() && unsafe { GetForegroundWindow() }.0 as i64 != source)
         || state.delivery.cancelled.load(Ordering::Acquire)
     {
         return Err("目标已变化，请重新触发话术。".into());
@@ -680,6 +729,22 @@ async fn prompt<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn form_uses_physical_work_area_including_negative_origins() {
+        use windows::Win32::Foundation::RECT;
+        let work = RECT {
+            left: -1920,
+            top: -1080,
+            right: 0,
+            bottom: -40,
+        };
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let size = tauri::LogicalSize::new(400., 520.).to_physical::<u32>(scale);
+            let point = centered_position(work, size);
+            assert_eq!(point.x * 2 + size.width as i32, -1920);
+            assert_eq!(point.y * 2 + size.height as i32, -1120);
+        }
+    }
     fn segment(text: &str) -> Segment {
         Segment {
             blocks: vec![Block::Text { text: text.into() }],

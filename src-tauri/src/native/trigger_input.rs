@@ -41,6 +41,25 @@ impl TriggerInput {
     pub fn invalidate(&self) {
         self.valid.store(false, Ordering::Release);
     }
+    /// 填写窗与原窗口交接时，前台或焦点可能暂时为空。只允许本次表单和原目标，
+    /// 外部输入、用户切换及已失效标记仍然优先。真正替换前继续严格核对光标与原控件。
+    pub(super) fn accepts_focus(
+        &self,
+        context: Option<(i64, i64)>,
+        foreground: i64,
+        form: i64,
+    ) -> bool {
+        self.valid_context(context)
+            || (form != 0
+                && self.valid.load(Ordering::Acquire)
+                && match context {
+                    // Win32 会在子编辑器交出焦点时短暂报告原顶层窗口。
+                    Some((window, focus)) => {
+                        window == form || (window == self.context.0 && focus == window)
+                    }
+                    None => foreground == 0 || foreground == form || foreground == self.context.0,
+                })
+    }
     pub fn valid_context(&self, context: Option<(i64, i64)>) -> bool {
         self.valid.load(Ordering::Acquire) && context == Some(self.context)
     }
@@ -373,6 +392,16 @@ mod windows_input {
             Ok(text)
         }
 
+        pub(crate) fn caret_restored(&self) -> bool {
+            let position = unsafe { caret_position(hwnd(self.context.1)) };
+            position.is_ok_and(|point| {
+                self.caret
+                    .lock()
+                    .unwrap()
+                    .is_none_or(|original| original == point)
+            })
+        }
+
         /// 透传输入进入目标队列后记录停稳的系统光标；继续输入、鼠标和方向键另由钩子失效。
         /// 共享记录也覆盖候选选定后等待下载期间的程序化光标移动，不读取聊天正文。
         pub(crate) fn observe_caret(&self) {
@@ -641,6 +670,23 @@ mod windows_input {
         use super::*;
         fn utf16(text: &str) -> Vec<u16> {
             text.encode_utf16().collect()
+        }
+        #[test]
+        fn form_handoff_allows_only_its_own_window_and_transient_empty_focus() {
+            let input = unsafe { TriggerInput::capture((17, 18), 0) };
+            assert!(input.accepts_focus(Some((19, 20)), 19, 19));
+            assert!(input.accepts_focus(None, 0, 19));
+            assert!(input.accepts_focus(None, 17, 19));
+            assert!(input.accepts_focus(Some((17, 17)), 17, 19));
+            assert!(!input.valid_context(Some((17, 17))));
+            assert!(!input.accepts_focus(Some((17, 17)), 17, 0));
+            assert!(!input.accepts_focus(None, 22, 19));
+            assert!(!input.accepts_focus(Some((17, 21)), 17, 19));
+            assert!(!input.accepts_focus(None, 17, 0));
+            assert!(input.valid_context(Some((17, 18))));
+            input.invalidate();
+            assert!(!input.accepts_focus(None, 17, 19));
+            assert!(!input.valid_context(Some((17, 18))));
         }
         #[test]
         fn restore_accepts_only_original_or_own_temporary_conversion() {

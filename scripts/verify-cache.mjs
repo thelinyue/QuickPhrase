@@ -29,7 +29,9 @@ const base = `http://127.0.0.1:${await port()}`, initial = randomUUID(), passwor
 const server = spawn(process.env.SHANYU_TEAM_SERVER_EXE, [], { windowsHide: true, stdio: 'ignore', env: { ...process.env, SHANYU_DATA_DIR: path.join(evidence, 'server'), SHANYU_LISTEN: new URL(base).host, SHANYU_ADMIN_USERNAME: 'qa-admin', SHANYU_ADMIN_PASSWORD: initial } });
 let failDownloads = false, holdDownloads = false, downloads = 0, activeDownloads = 0, maxDownloads = 0;
 const held = new Set();
+let holdMetadata = false;
 const proxy = http.createServer((req, res) => {
+  const metadata = req.method === 'GET' && /^\/api\/(?:me(?:\/phrase-subscription)?|teams\/[^/]+\/phrases\/[^/?]+)(?:\?|$)/.test(req.url);
   const asset = req.method === 'GET' && /\/(?:assets\/[^/?]+|company\/files\/[^/]+\/content)(?:\?|$)/.test(req.url);
   if (asset) {
     downloads++; activeDownloads++; maxDownloads = Math.max(maxDownloads, activeDownloads);
@@ -39,7 +41,7 @@ const proxy = http.createServer((req, res) => {
     if (failDownloads) { res.writeHead(503); res.end(); return; }
   }
   const upstream = http.request(base + req.url, { method: req.method, headers: { ...req.headers, host: new URL(base).host } }, response => {
-    if (asset && holdDownloads) {
+    if ((asset && holdDownloads) || (metadata && holdMetadata)) {
       const chunks = []; response.on('data', chunk => chunks.push(chunk));
       response.on('end', () => {
         const release = () => { held.delete(release); if (!res.destroyed) { res.writeHead(response.statusCode, response.headers); res.end(Buffer.concat(chunks)); } };
@@ -107,7 +109,7 @@ async function removeCache(file) {
 }
 async function deliver(id, kind = 'phrase', mode = 'send') { return invoke('deliver_content', { id, kind, mode, target: await invoke('get_target') }); }
 const outcome = promise => promise.then(report => ({ report }), error => ({ error: String(error) }));
-function releaseDownloads() { holdDownloads = false; for (const release of [...held]) release(); }
+function releaseDownloads() { holdMetadata = false; holdDownloads = false; for (const release of [...held]) release(); }
 function assertNoDelivery(info) { assert.ok(!info.events.some(event => event.kind.startsWith('paste-') || event.kind === 'send')); }
 try {
   await until(async () => (await fetch(base + '/health')).ok);
@@ -128,6 +130,10 @@ try {
   });
   const library = await invoke('get_library');
   privateId = await invoke('save_company_private_phrase', { phrase: draft(root, [{ kind: 'text', text: '缓存正文' }, { kind: 'file', path: '', name: cloud.name }]), libraryId: library.libraryId, companyFiles: [{ segment: 0, block: 1, assetId: cloud.assetId, sessionEpoch: epoch }] });
+  await invoke('save_phrase', { phrase: {
+    ...draft(root, [{ kind: 'text', text: '订单：⟦QP1:{"name":"编号","kind":"text","fill":"free","empty":"prompt"}⟧' }]),
+    title: '动态确认',
+  }, libraryId: library.libraryId });
   await enableSync();
   grant = await invoke('save_member_share', { sessionEpoch: epoch, request: { enabled: true, mode: 'all', rootIds: [], expectedVersion: 0 } });
   teamId = await api('POST', 'teams', { name: '自动缓存' }); await invoke('team_refresh');
@@ -142,6 +148,17 @@ try {
     await until(() => invoke('get_company_files', { sessionEpoch: epoch, recycled: false, query: '' }), value => value.files.every(entry => entry.cached));
     assert.equal(await fs.readFile((await privateRow()).phrase.segments[0].blocks[1].path, 'utf8'), 'cache-qa-attachment');
     assertNoDelivery(await snapshot()); assert.equal((await snapshot()).clipboardSequence, clipboardBefore); assert.ok(maxDownloads <= 2);
+  });
+  await check('已缓存共享话术直接插入，不等待账号与话术查询或重复下载素材', async () => {
+    const shared = await teamRow();
+    await focus();
+    // 后台订阅也会访问相同接口，挂起响应来验证投递不依赖网络往返。
+    holdMetadata = true;
+    const before = downloads;
+    const report = await deliver(shared.id, 'phrase', 'insert');
+    assert.equal(report.status, 'submitted', report.error);
+    releaseDownloads();
+    assert.equal(downloads, before);
   });
   const category = await invoke('save_category', { category: { id: '', name: '云文件关联', kind: 'file', parentId: null, position: 0, background: '' } });
   await check('图片、文件和多段及本机首次下载按宿主回执分别计时', async () => {
@@ -241,7 +258,7 @@ try {
       if (change === '切换输入区') await control('blur');
       if (change === '新复制') await control('copy', { text: 'cache-qa-new-copy' });
       if (change === '修改话术') await invoke('save_phrase', { phrase: { ...own.phrase, title: '更新后的话术' }, libraryId: own.library.libraryId, expectedRevision: own.library.privateRevisions[`phrase:${privateId}`] });
-      if (change !== '修改话术') assert.match((await pending).error, change === '新复制' ? /新的复制/ : /变化/);
+      if (change !== '修改话术') assert.match((await pending).error, change === '新复制' ? /剪贴板已更新/ : /变化/);
       releaseDownloads(); if (change === '修改话术') assert.match((await pending).error, /更新|变化/);
       await delay(250); assertNoDelivery(await snapshot());
     });
@@ -252,7 +269,7 @@ try {
     await native(['-Action','key','-Handle',String((await snapshot()).hwnd),'-Key','119']);
     const quick=await until(async()=>browser.contexts()[0].pages().find(p=>p.url().includes('#quick-search')));
     await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill(own.phrase.title);
-    await quick.getByRole('option').first().waitFor();
+    await quick.getByRole('option').filter({ hasText: own.phrase.title }).first().waitFor();
     await native(['-Action','key','-Key','13']);
     await until(async () => held.size > 0);
     assert.equal((await native(['-ProcessId',String(app.pid),'-Title','搜索话术'])).visible,false);
@@ -271,6 +288,62 @@ try {
     await focus(); await removeCache(member.segments[0].blocks[1].path);
     const report = await deliver(member.id, 'phrase', 'insert'); assert.equal(report.status, 'submitted'); assert.equal(report.completedBlocks, 2);
     const info = await snapshot(); assert.equal(info.events.filter(event => event.kind === 'paste-files').length, 1); assert.ok(!info.events.some(event => event.kind === 'send'));
+  });
+  await check('成员动态变量 J+H 插入和直接发送，填写后只投递一次', async () => {
+    const item = await until(async () => (await invoke('get_member_view')).phrases.find(p => p.title === '动态确认'));
+    const settings = (await invoke('get_library')).settings;
+    await invoke('save_settings', { settings: { ...settings, dock: false, edgeAutoHide: false, customHotkeys: true, globalPhraseHotkeys: true } });
+    await invoke('save_member_shortcut', { sessionEpoch: epoch, id: item.id, shortcut: 'J+H' });
+    const client = await until(async () => {
+      await invoke('window_action', { action: 'show' });
+      return native(['-ProcessId', String(app.pid), '-Title', '闪语']);
+    }, value => value.visible);
+    await page.locator('.category-tabs button').filter({ hasText: /只读/ }).first().evaluate(el => el.click());
+    const send = page.locator('.row-send[aria-label="直接发送 动态确认"]');
+    await send.evaluate(el => el.scrollIntoView({ block: 'nearest' }));
+    const hostInfo = await snapshot();
+    await native(['-Action', 'move', '-Handle', String(hostInfo.hwnd), '-X', String(client.rect.left > 450 ? 0 : client.rect.right + 10), '-Y', '40', '-Width', '420', '-Height', '400']);
+    for (const insert of [true, false]) {
+      await focus();
+      await control('direct-input');
+      const target = await invoke('get_target');
+      const scope = browser.contexts()[0];
+      const previous = scope.pages();
+      if (insert) {
+        await native(['-Handle', String(target.hwnd), '-Action', 'key', '-Keys', '74,72']);
+        await until(() => invoke('get_shortcut_candidates'), p => p?.phrases[0]?.id === item.id);
+        await control('delay-activation', { milliseconds: 100 });
+      }
+      holdMetadata = true;
+      const before = downloads;
+      const pending = insert ? outcome(invoke('submit_shortcut_candidate', { index: 0, mode: 'insert' })) : null;
+      if (!insert) {
+        const box = await send.evaluate(el => el.getBoundingClientRect().toJSON());
+        await control('click-client', {
+          window: client.handle,
+          x: Math.round(client.clientOrigin.x + (box.x + box.width / 2) * client.dpi / 96),
+          y: Math.round(client.clientOrigin.y + (box.y + box.height / 2) * client.dpi / 96),
+        });
+      }
+      const form = await until(async () => scope.pages().find(p => !previous.includes(p) && p.url().includes('#variables')));
+      const input = form.getByRole('textbox', { name: '编号', exact: true });
+      await input.waitFor();
+      await form.waitForFunction(() => document.hasFocus());
+      if (!insert) await input.fill('A001');
+      await form.getByRole('button', { name: insert ? '插入' : '发送', exact: true }).click().catch(error => {
+        if (!form.isClosed()) throw error;
+      });
+      if (pending) {
+        const result = await pending;
+        assert.equal(result.report?.status, 'submitted', result.error || result.report?.error);
+      }
+      const info = await until(snapshot, value => value.events.some(e => e.kind === (insert ? 'paste-text' : 'send')));
+      assert.deepEqual(info.events.filter(e => e.kind === 'paste-text').map(e => e.value), [insert ? '订单：【请填写】' : '订单：A001']);
+      assert.equal(info.events.filter(e => e.kind === 'send').length, insert ? 0 : 1);
+      if (insert) assert.ok(!info.draft.toLowerCase().includes('jh'));
+      releaseDownloads();
+      assert.equal(downloads, before);
+    }
   });
   await fs.writeFile(path.join(evidence, 'report.json'), JSON.stringify({ checks, downloads, maxDownloads, isolatedHost: true, realWeCom: false }, null, 2));
   console.log(`缓存验收 ${checks.length} 项通过：${evidence}`);

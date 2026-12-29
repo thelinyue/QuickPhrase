@@ -3,14 +3,14 @@ import { listen } from '@tauri-apps/api/event';
 
 export interface DeliveryProgress {
   operation: number; sequence: number; recipient: 'main' | 'common-dock'; waiting: boolean;
-  phase?: 'target' | 'authorization' | 'download' | 'assets' | 'image' | 'focus' | 'segment' | 'interval' | 'finished';
+  phase?: 'target' | 'filling' | 'download' | 'assets' | 'image' | 'focus' | 'segment' | 'interval' | 'finished';
   current?: number; total?: number; mode?: 'send' | 'insert';
 }
 
 function status(event: DeliveryProgress, dock: boolean) {
   if (event.waiting) return dock ? '正在等待剪贴板释放…' : '等待剪贴板释放';
   switch (event.phase) {
-    case 'authorization': return '正在核验授权…';
+    case 'filling': return '等待填写话术…';
     case 'download': {
       if (!event.current) return '正在下载素材…';
       const mb = (bytes: number) => (bytes / 1048576).toFixed(1);

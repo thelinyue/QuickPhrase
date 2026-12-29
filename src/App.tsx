@@ -914,7 +914,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     if (picking || e.altKey || !target.closest('[data-phrase-click]') || target.closest('.row-send')) phraseClicks.cancel();
     if (!target.closest('.content-row,.context-menu,dialog')) setSelected('');
   }} onContextMenuCapture={phraseClicks.cancel} onContextMenu={e => { if (!(e.target as Element).closest('input,textarea')) e.preventDefault(); }}>
-    <header className="main-titlebar"><img className="app-symbol" src="/shanyu.png" alt="" draggable={false} data-tauri-drag-region /><UpdateBadge allowStartupPrompt={!busy && !dialog && !shortcutPhrase && !cloudTarget && !menu} /><span className="titlebar-spacer" data-tauri-drag-region /><div className="titlebar-actions">
+    <header className="main-titlebar"><img className="app-symbol" src="/shanyu.png" alt="" draggable={false} data-tauri-drag-region /><UpdateBadge allowPrompt={!busy && !dialog && !shortcutPhrase && !cloudTarget && !menu} /><span className="titlebar-spacer" data-tauri-drag-region /><div className="titlebar-actions">
       <IconButton className="dock-side-toggle" aria-label={directionLabel} title={directionLabel}
         disabled={settingsSave.busy('dockSide', 'dock')} aria-busy={settingsSave.busy('dockSide')}
         onClick={() => followEnabled ? void settingsSave.change({ dockSide: panelSide === 'left' ? 'right' : 'left' })

@@ -8,7 +8,7 @@ use tauri::Emitter;
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Target,
-    Authorization,
+    Filling,
     Download,
     Assets,
     Image,

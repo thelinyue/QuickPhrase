@@ -31,7 +31,7 @@ it('快速操作只保留停止凭据，慢操作展示最新进度，完成和�
     send(1,1,'target'); expect(result.current.operation).toBe(1);
     send(1,2,'finished'); act(()=>vi.advanceTimersByTime(500));
     expect(result.current.summary).toBe(''); expect(result.current.operation).toBeNull();
-    send(2,1,'authorization'); act(()=>vi.advanceTimersByTime(180));
+    send(2,1,'filling'); act(()=>vi.advanceTimersByTime(180));
     send(2,2,'image',2); expect(result.current.summary).toBe('');
     act(()=>vi.advanceTimersByTime(320)); expect(result.current.summary).toBe('准备图片 2/4');
     send(2,3,'segment',3); expect(result.current.summary).toBe('发送第 3/4 段');

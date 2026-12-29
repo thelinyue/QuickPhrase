@@ -303,8 +303,15 @@ pub async fn check(
     .await
 }
 async fn store_promotion(root: &str, current: &Version, key: &str) -> Result<Option<Release>> {
-    match store::release_with_key(root, Channel::Stable, None, key).await {
-        Ok(release) => Ok((release.manifest.version()? > *current).then_some(release)),
+    match store::release(
+        root,
+        Channel::Stable,
+        store::Query::NewerThan(current.clone()),
+        key,
+    )
+    .await
+    {
+        Ok(candidate) => Ok(candidate),
         // 新工具尚未上架正式版时继续查 Beta。签名材料缺失等其他错误必须报告。
         Err(error) if error.latest_missing => Ok(None),
         Err(error) => Err(error.message),
@@ -327,12 +334,16 @@ where
     }
     if !config.store_url.trim().is_empty() {
         *source = "工具商店";
-        match store::release_with_key(&config.store_url, config.channel, None, key).await {
-            Ok(release) => {
-                return Ok((release.manifest.version()?
-                    > Version::parse(current).map_err(|_| "当前应用版本无效。")?)
-                .then_some(release))
-            }
+        let current = Version::parse(current).map_err(|_| "当前应用版本无效。")?;
+        match store::release(
+            &config.store_url,
+            config.channel,
+            store::Query::NewerThan(current),
+            key,
+        )
+        .await
+        {
+            Ok(candidate) => return Ok(candidate),
             Err(error) if error.retryable && config.channel == Channel::Stable => {}
             Err(error) => return Err(error.message),
         }
@@ -462,15 +473,16 @@ pub async fn download(
 pub async fn refresh(config: &Config, release: &Release) -> Result<Release> {
     let channel = check_origin(config, release)?;
     if let Some(root) = &release.store {
-        match store::release_with_key(
+        match store::release(
             root,
             channel,
-            Some(&release.manifest.version),
+            store::Query::Fixed(&release.manifest.version),
             channel.key(),
         )
         .await
         {
-            Ok(verified) => return Ok(verified),
+            Ok(Some(verified)) => return Ok(verified),
+            Ok(None) => return Err("商店未返回指定版本。".into()),
             Err(error) if error.retryable && config.channel == Channel::Stable => {}
             Err(error) => return Err(error.message),
         }
@@ -672,7 +684,7 @@ pub(super) mod tests {
             (format!("{prefix}1.2.3/release-manifest.json"), manifest),
         ]);
         for (current, promote) in [("1.2.3-beta.2", true), ("1.2.4-beta.1", false)] {
-            let (url, worker) = serve(200, files.clone(), 4);
+            let (url, worker) = serve(200, files.clone(), if promote { 4 } else { 1 });
             let release = store_promotion(&url, &Version::parse(current).unwrap(), &key)
                 .await
                 .unwrap();
@@ -689,8 +701,8 @@ pub(super) mod tests {
             }
             worker.join().unwrap();
         }
-        for current in ["1.0.0", "2.0.0"] {
-            let (url, worker) = serve(200, files.clone(), 4);
+        for current in ["1.0.0", "1.2.3", "2.0.0"] {
+            let (url, worker) = serve(200, files.clone(), if current == "1.0.0" { 4 } else { 1 });
             let config = Config {
                 store_url: url,
                 ..Default::default()

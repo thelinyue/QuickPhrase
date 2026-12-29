@@ -451,14 +451,6 @@ mod window {
             self.candidates.lock().unwrap().payload.clone()
         }
         pub fn publish_candidates(&self) {
-            let payload = self.candidate_payload();
-            if payload.is_none() {
-                if let Some(window) = self.candidate_window.get() {
-                    unsafe {
-                        let _ = ShowWindow(hwnd(*window), SW_HIDE);
-                    }
-                }
-            }
             if let Some(app) = self.app.get() {
                 let queued = app.clone();
                 let _ = app.run_on_main_thread(move || super::super::popups::refresh(&queued));
@@ -466,6 +458,9 @@ mod window {
         }
         pub fn cancel_candidates(&self) {
             self.invalidate_trigger_input();
+            self.dismiss_candidates();
+        }
+        pub(crate) fn dismiss_candidates(&self) {
             if self.candidates.lock().unwrap().cancel() {
                 self.publish_candidates();
             }

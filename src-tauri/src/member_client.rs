@@ -60,8 +60,9 @@ pub(super) struct MemberState {
     epoch: u64,
     worker_epoch: u64,
     worker_cancel: CancellationToken,
-    cached: Cached,
-    shortcuts: BTreeMap<String, String>,
+    cached: Arc<Cached>,
+    shortcuts: Arc<BTreeMap<String, String>>,
+    shortcuts_unreadable: bool,
     cancel: CancellationToken,
     message: String,
     refreshing: bool,
@@ -126,6 +127,21 @@ fn shortcut_key(active: &Active, reference: &wire::ContentRef) -> String {
         &reference.id,
     ))
     .expect("字符串元组可序列化")
+}
+// 所有账号共用一个偏好文件，只有尚未创建才允许从空表开始。读取异常时保护原文件。
+fn read_shortcuts(path: &std::path::Path) -> Result<BTreeMap<String, String>> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => {
+            return Err(format!(
+                "读取共享话术快捷键失败，请检查文件占用和权限：{error}"
+            ))
+        }
+    };
+    serde_json::from_reader(file).map_err(|_| {
+        "共享话术快捷键文件无法解析，请检查本机 teams/member-shortcuts.json，原文件已保留。".into()
+    })
 }
 fn find_phrase<'a>(
     follow: &'a wire::Follow,
@@ -240,14 +256,20 @@ impl TeamClient {
         let cached = load_json::<Cached>(&self.member_dir(&active).join("follow.json"))
             .filter(|c| {
                 active.authorization.capabilities.member_phrase_sync
+                    && !active.authorization.user.disabled
                     && !active.authorization.user.must_change_password
                     && c.valid(&active.authorization.user.id)
             })
             .unwrap_or_default();
+        let shortcuts = read_shortcuts(&self.dir.join("member-shortcuts.json"));
+        if let Err(error) = &shortcuts {
+            log::warn!("{error}");
+        }
         *member = MemberState {
             epoch: active.epoch,
-            cached,
-            shortcuts: load_json(&self.dir.join("member-shortcuts.json")).unwrap_or_default(),
+            cached: Arc::new(cached),
+            shortcuts_unreadable: shortcuts.is_err(),
+            shortcuts: Arc::new(shortcuts.unwrap_or_default()),
             cancel: active.cancel.child_token(),
             ..Default::default()
         };
@@ -279,7 +301,8 @@ impl TeamClient {
             drop(map);
             if content_changed {
                 state.native.hide_preview(None);
-                state.native.cancel_candidates();
+                // 仅撤下尚未选择的候选。已经提交的表单按自身引用失效，其他来源的同步不能中断它。
+                state.native.dismiss_candidates();
                 if let Err(error) = crate::refreshed(app, &state) {
                     log::error!("成员话术快捷键刷新失败：{error}");
                     let _ = app.emit("native-error", error);
@@ -293,6 +316,7 @@ impl TeamClient {
         let active = self.active()?;
         if active.epoch != epoch
             || !active.authorization.capabilities.member_phrase_sync
+            || active.authorization.user.disabled
             || active.authorization.user.must_change_password
         {
             return Err("账号已变化或闪云尚不支持成员话术，请修改初始密码或升级。".into());
@@ -421,7 +445,7 @@ impl TeamClient {
             if next.follow.subscription.version < member.cached.follow.subscription.version {
                 return Err("旧成员话术响应已丢弃。".into());
             }
-            let old = std::mem::replace(&mut member.cached, next);
+            let old = std::mem::replace(&mut member.cached, Arc::new(next));
             if old.others.len() != member.cached.others.len()
                 || !old
                     .follows()
@@ -442,7 +466,7 @@ impl TeamClient {
             member.refreshing = false;
             member.message.clear();
             let path = self.member_dir(&active).join("follow.json");
-            if let Err(error) = save_json(&path, &member.cached) {
+            if let Err(error) = save_json(&path, member.cached.as_ref()) {
                 if fs::remove_file(&path).is_err() {
                     team_credentials::delete(&active.connection.partition)?;
                 }
@@ -506,6 +530,7 @@ impl TeamClient {
         let active = self.active()?;
         self.initialize_member();
         if !active.authorization.capabilities.member_phrase_sync
+            || active.authorization.user.disabled
             || active.authorization.user.must_change_password
         {
             self.clear_member(app);
@@ -551,10 +576,20 @@ impl TeamClient {
             }
         }
     }
+    fn recover_shortcuts(&self, epoch: u64) -> Result<bool> {
+        let mut member = self.member.lock().unwrap();
+        if member.epoch != epoch || !member.shortcuts_unreadable {
+            return Ok(false);
+        }
+        member.shortcuts = Arc::new(read_shortcuts(&self.dir.join("member-shortcuts.json"))?);
+        member.shortcuts_unreadable = false;
+        Ok(true)
+    }
     pub(super) fn start_member(self: &Arc<Self>, app: tauri::AppHandle) {
         self.initialize_member();
         let Ok(active) = self.active() else { return };
         if !active.authorization.capabilities.member_phrase_sync
+            || active.authorization.user.disabled
             || active.authorization.user.must_change_password
         {
             return;
@@ -573,10 +608,37 @@ impl TeamClient {
             .asset_protocol_scope()
             .allow_directory(this.member_dir(&active), true);
         tauri::async_runtime::spawn(async move {
+            // 网络不可用或远端内容未变化时，恢复本机绑定也不能依赖订阅内容变更事件。
+            let mut first = true;
             loop {
                 if worker_cancel.is_cancelled() {
                     return;
                 }
+                let mut restored = this.recover_shortcuts(active.epoch);
+                if first && restored.is_err() {
+                    for delay in [100, 500] {
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                        restored = this.recover_shortcuts(active.epoch);
+                        if restored.is_ok() {
+                            break;
+                        }
+                    }
+                    if let Err(error) = &restored {
+                        let _ = app.emit("native-error", error);
+                    }
+                }
+                if worker_cancel.is_cancelled() {
+                    return;
+                }
+                if first || matches!(restored, Ok(true)) {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        if let Err(error) = crate::refresh_bindings(&app, &state) {
+                            log::warn!("恢复成员话术快捷键失败：{error}");
+                        }
+                    }
+                    let _ = app.emit("member-content-changed", ());
+                }
+                first = false;
                 let _ = this.refresh_member(&app).await;
                 tokio::select! { _ = worker_cancel.cancelled() => return, _ = this.member_wake.notified() => {}, _ = tokio::time::sleep(Duration::from_secs(60)) => {} }
             }
@@ -659,18 +721,19 @@ impl TeamClient {
             return Ok(View::default());
         };
         if !active.authorization.capabilities.member_phrase_sync
+            || active.authorization.user.disabled
             || active.authorization.user.must_change_password
         {
             return Ok(View::default());
         }
         let ctx = self.member_context(active.epoch)?;
-        self.with_account(&ctx, || {
+        // 快照与绑定按整份替换。检查本地素材时释放账号和成员锁，避免慢磁盘拖住窗口消息。
+        let Some((mut view, cached, shortcuts, cancel)) = self.with_account(&ctx, || {
             let member = self.member.lock().unwrap();
-            if member.epoch != active.epoch || !active.authorization.capabilities.member_phrase_sync
-            {
-                return Ok(View::default());
+            if member.epoch != active.epoch {
+                return Ok(None);
             }
-            let mut view = View {
+            let view = View {
                 session_epoch: active.epoch,
                 subscription: member.cached.follow.subscription.clone(),
                 state: if active.offline {
@@ -691,59 +754,84 @@ impl TeamClient {
                 last_successful_sync_at: member.cached.last_successful_sync_at,
                 ..Default::default()
             };
-            let mut labels = Vec::new();
-            for follow in member.cached.follows() {
-                let Some(snapshot) = &follow.snapshot else {
-                    continue;
-                };
-                let label = owner_label(snapshot);
-                labels.push(label.clone());
-                view.categories.extend(snapshot.categories.iter().map(|c| {
-                    ClientCategory {
-                        category: local::Category {
-                            id: wire::category_key(&snapshot.grant.id, &c.id),
-                            name: c.name.clone(),
-                            kind: "phrase".into(),
-                            parent_id: c
-                                .parent_id
-                                .as_ref()
-                                .map(|id| wire::category_key(&snapshot.grant.id, id)),
-                            position: c.position,
-                            background: c.background.clone(),
-                        },
-                        read_only: true,
-                        source_label: label.clone(),
-                    }
-                }));
-                view.phrases.extend(
-                    snapshot
-                        .phrases
-                        .iter()
-                        .map(|p| self.local_member_phrase(&active, follow, p, &member.shortcuts)),
-                );
-            }
-            view.owner_label = if labels.len() > 1 {
-                format!("{} 位成员", labels.len())
-            } else {
-                labels.join("")
+            Ok(Some((
+                view,
+                member.cached.clone(),
+                member.shortcuts.clone(),
+                member.cancel.clone(),
+            )))
+        })?
+        else {
+            return Ok(View::default());
+        };
+        let mut labels = Vec::new();
+        for follow in cached.follows() {
+            let Some(snapshot) = &follow.snapshot else {
+                continue;
             };
-            Ok(view)
-        })
+            let label = owner_label(snapshot);
+            labels.push(label.clone());
+            view.categories.extend(snapshot.categories.iter().map(|c| {
+                ClientCategory {
+                    category: local::Category {
+                        id: wire::category_key(&snapshot.grant.id, &c.id),
+                        name: c.name.clone(),
+                        kind: "phrase".into(),
+                        parent_id: c
+                            .parent_id
+                            .as_ref()
+                            .map(|id| wire::category_key(&snapshot.grant.id, id)),
+                        position: c.position,
+                        background: c.background.clone(),
+                    },
+                    read_only: true,
+                    source_label: label.clone(),
+                }
+            }));
+            view.phrases.extend(
+                snapshot
+                    .phrases
+                    .iter()
+                    .map(|p| self.local_member_phrase(&active, follow, p, &shortcuts)),
+            );
+        }
+        view.owner_label = if labels.len() > 1 {
+            format!("{} 位成员", labels.len())
+        } else {
+            labels.join("")
+        };
+        if cancel.is_cancelled() {
+            return Err("成员话术已更新，请刷新后重试。".into());
+        }
+        Ok(view)
     }
     fn selected_member_phrase(&self, key: &str) -> Result<ClientPhrase> {
         let reference = wire::ContentRef::from_key(key).ok_or("成员话术引用无效。")?;
         let active = self.active()?;
         let ctx = self.member_context(active.epoch)?;
-        self.with_account(&ctx, || {
+        let (cached, shortcuts) = self.with_account(&ctx, || {
             let member = self.member.lock().unwrap();
             if member.epoch != ctx.epoch {
                 return Err("账号已变化，请重新选择话术。".into());
             }
-            let (source, phrase) = member
+            Ok((member.cached.clone(), member.shortcuts.clone()))
+        })?;
+        let (source, phrase) = cached
+            .resolve(&reference)
+            .ok_or("成员话术或分享范围已更新，请重新选择。")?;
+        let selected = self.local_member_phrase(&active, source, phrase, &shortcuts);
+        self.with_account(&ctx, || {
+            if self
+                .member
+                .lock()
+                .unwrap()
                 .cached
                 .resolve(&reference)
-                .ok_or("成员话术或分享范围已更新，请重新选择。")?;
-            Ok(self.local_member_phrase(&active, source, phrase, &member.shortcuts))
+                .is_none()
+            {
+                return Err("成员话术或分享范围已更新，请重新选择。".into());
+            }
+            Ok(selected)
         })
     }
     pub fn member_phrase(&self, key: &str, require_ready: bool) -> Result<local::Phrase> {
@@ -771,15 +859,17 @@ impl TeamClient {
             if member.epoch != ctx.epoch || member.cached.resolve(&reference).is_none() {
                 return Err("账号、成员话术或分享范围已更新，请重新选择。".into());
             }
-            let mut shortcuts = member.shortcuts.clone();
+            let path = self.dir.join("member-shortcuts.json");
+            let mut shortcuts = read_shortcuts(&path)?;
             let key = shortcut_key(&active, &reference);
             if canonical.is_empty() {
                 shortcuts.remove(&key);
             } else {
                 shortcuts.insert(key, canonical);
             }
-            save_json(&self.dir.join("member-shortcuts.json"), &shortcuts)?;
-            member.shortcuts = shortcuts;
+            save_json(&path, &shortcuts)?;
+            member.shortcuts_unreadable = false;
+            member.shortcuts = Arc::new(shortcuts);
             Ok(())
         })
     }
@@ -888,17 +978,10 @@ impl TeamClient {
         expected_epoch: Option<u64>,
         progress: &crate::delivery_feedback::Progress,
     ) -> Result<local::Phrase> {
-        let initial = self.active()?;
-        if expected_epoch.is_some_and(|epoch| epoch != initial.epoch) {
-            return Err("快捷键候选的账号已变化，请重新触发。".into());
-        }
-        let _ = self.refresh_authorization(app).await;
+        // 后台订阅负责刷新授权。投递只接受当前账号仍可解析的完整本地引用。
         let active = self.active()?;
-        if active.epoch != initial.epoch {
-            return Err("账号已变化，请重新选择话术。".into());
-        }
-        if !active.offline {
-            self.refresh_member(app).await?;
+        if expected_epoch.is_some_and(|epoch| epoch != active.epoch) {
+            return Err("快捷键候选的账号已变化，请重新触发。".into());
         }
         let selected = self.selected_member_phrase(key)?;
         let phrase = if selected.ready {
@@ -1096,6 +1179,57 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_shortcuts_cannot_be_overwritten_by_a_new_binding() {
+        let (_dir, client, ctx) = super::super::tests::setup();
+        client
+            .inner
+            .lock()
+            .unwrap()
+            .active
+            .as_mut()
+            .unwrap()
+            .authorization
+            .capabilities
+            .member_phrase_sync = true;
+        let path = client.dir.join("member-shortcuts.json");
+        let follow = fixture(&ctx.active.authorization.user.id);
+        save_json(
+            &client.member_dir(&ctx.active).join("follow.json"),
+            &Cached {
+                follow,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fs::write(&path, b"{broken").unwrap();
+        client.initialize_member();
+        let phrase = client.member_view().unwrap().phrases.remove(0).phrase;
+        assert!(client
+            .save_member_shortcut(ctx.active.epoch, &phrase.id, "Ctrl+K")
+            .is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{broken");
+        fs::write(&path, br#"{"other":"Ctrl+P"}"#).unwrap();
+        client
+            .save_member_shortcut(ctx.active.epoch, &phrase.id, "Alt+K")
+            .unwrap();
+        let saved = load_json::<BTreeMap<String, String>>(&path).unwrap();
+        assert_eq!(saved["other"], "Ctrl+P");
+        assert_eq!(saved.len(), 2);
+
+        *client.member.lock().unwrap() = MemberState::default();
+        fs::write(&path, b"{").unwrap();
+        client.initialize_member();
+        assert!(client.recover_shortcuts(ctx.active.epoch).is_err());
+        save_json(&path, &saved).unwrap();
+        assert!(!client.recover_shortcuts(ctx.active.epoch + 1).unwrap());
+        assert!(client.recover_shortcuts(ctx.active.epoch).unwrap());
+        assert_eq!(
+            client.member_phrase(&phrase.id, false).unwrap().shortcut,
+            "Alt+K"
+        );
+        assert!(!client.recover_shortcuts(ctx.active.epoch).unwrap());
+    }
+    #[test]
     fn personal_shortcuts_persist_without_changing_shared_content_and_reject_stale_accounts() {
         let (_dir, client, ctx) = super::super::tests::setup();
         client
@@ -1145,11 +1279,7 @@ mod tests {
             client.member_view().unwrap().phrases[0].phrase.shortcut,
             "Ctrl+K"
         );
-        client
-            .member
-            .lock()
-            .unwrap()
-            .cached
+        Arc::make_mut(&mut client.member.lock().unwrap().cached)
             .follow
             .snapshot
             .as_mut()
@@ -1180,7 +1310,9 @@ mod tests {
         client
             .save_member_shortcut(ctx.active.epoch, &revised.id, "Ctrl+K")
             .unwrap();
-        client.member.lock().unwrap().cached.follow.snapshot = None;
+        Arc::make_mut(&mut client.member.lock().unwrap().cached)
+            .follow
+            .snapshot = None;
         assert!(client.member_view().unwrap().phrases.is_empty());
         assert!(client.member_phrase(&revised.id, false).is_err());
         assert!(client
@@ -1292,7 +1424,7 @@ mod tests {
         let mut changed = follow.clone();
         changed.snapshot.as_mut().unwrap().generation = local::id();
         assert!(find_phrase(&changed, &reference).is_none());
-        client.member.lock().unwrap().cached.follow = changed;
+        Arc::make_mut(&mut client.member.lock().unwrap().cached).follow = changed;
         assert!(client.member_phrase(&reference.key(), false).is_err());
         client
             .inner

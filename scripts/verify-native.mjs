@@ -272,7 +272,7 @@ try {
             pending.then(result => { throw new Error('填写提前结束 ' + JSON.stringify(result)); }),
           ]);
           const form = findForm();
-          const input = form.getByLabel('编号');
+          const input = form.getByRole('textbox', { name: '编号', exact: true });
           await input.waitFor();
           // 提交即销毁 WebView，按键放开可能晚于销毁。以原生回执和宿主记录核对结果。
           const submit = async key => {

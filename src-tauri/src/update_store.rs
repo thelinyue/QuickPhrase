@@ -130,20 +130,24 @@ struct Metadata {
     verification: Verification,
 }
 
+pub(super) enum Query<'a> {
+    NewerThan(Version),
+    Fixed(&'a str),
+}
 fn app_base(store: &str, channel: Channel) -> Result<Url> {
     root(store)?
         .join(&format!("api/updates/v1/{}/", channel.app_id()))
         .map_err(|_| "工具商店路径无效。".to_string())
 }
-pub(super) async fn release_with_key(
+pub(super) async fn release(
     store: &str,
     channel: Channel,
-    version: Option<&str>,
+    query: Query<'_>,
     key: &str,
-) -> std::result::Result<Release, Failure> {
+) -> std::result::Result<Option<Release>, Failure> {
     tokio::time::timeout(
         Duration::from_secs(5),
-        read_release(store, channel, version, key),
+        read_release(store, channel, query, key),
     )
     .await
     .unwrap_or_else(|_| {
@@ -157,11 +161,15 @@ pub(super) async fn release_with_key(
 async fn read_release(
     store: &str,
     channel: Channel,
-    version: Option<&str>,
+    query: Query<'_>,
     key: &str,
-) -> std::result::Result<Release, Failure> {
+) -> std::result::Result<Option<Release>, Failure> {
     let base = app_base(store, channel)?;
     let client = connection(&base)?;
+    let version = match query {
+        Query::NewerThan(_) => None,
+        Query::Fixed(version) => Some(version),
+    };
     let route = version.map_or_else(
         || "latest".to_string(),
         |version| format!("versions/{version}"),
@@ -183,6 +191,10 @@ async fn read_release(
     let parsed = Version::parse(&metadata.version).map_err(|_| "工具商店版本无效。".to_string())?;
     if !channel.accepts(&parsed) {
         return Err("工具商店版本与所选通道不符。".to_string().into());
+    }
+    // 未签名元数据只能结束无新版查询。任何可用候选及固定版本下载仍须验证全部材料。
+    if matches!(query, Query::NewerThan(current) if parsed <= current) {
+        return Ok(None);
     }
     let mut materials = Vec::new();
     for name in [
@@ -229,7 +241,7 @@ async fn read_release(
         name == &metadata.installer.name || name == &format!("ugreen_{}", metadata.installer.name)
     });
     release.store = Some(store.to_string());
-    Ok(release)
+    Ok(Some(release))
 }
 
 pub(super) async fn download(

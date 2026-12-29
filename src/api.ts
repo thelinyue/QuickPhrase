@@ -174,7 +174,7 @@ export function withWindowLock<T>(route: string, action: () => Promise<T>): Prom
 }
 
 export function openWindow(route: WindowRoute, id = '', afterId = '', tab = '', categoryId = '', groupId = '', teamId = '') {
-  if (route === 'update') return withWindowLock(route, () => call<void>('open_update_window'));
+  if (route === 'update') return withWindowLock(route, () => call<void>('open_update_window', { automaticVersion: id || null }));
   // 查询现有窗口会异步让出执行；固定入口的个人库，避免切号后混用新库与旧分类。
   const libraryId = activeLibraryId;
   const query = new URLSearchParams({ id, afterId, tab, categoryId, groupId, teamId, libraryId });

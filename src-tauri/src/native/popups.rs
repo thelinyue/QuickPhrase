@@ -152,6 +152,9 @@ pub fn refresh(app: &tauri::AppHandle) {
     let window = HWND(*handle as *mut _);
     let Some(payload) = state.native.candidate_payload() else {
         ROWS.take();
+        unsafe {
+            let _ = ShowWindow(window, SW_HIDE);
+        }
         return;
     };
     let rows = Rows::new(&payload);
