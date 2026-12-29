@@ -37,6 +37,7 @@ public static class ShanyuTestHost {
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window,int id);
     [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
     [DllImport("user32.dll")] static extern bool DestroyCaret();
+    [DllImport("user32.dll")] static extern bool CreateCaret(IntPtr window,IntPtr bitmap,int width,int height);
     [DllImport("user32.dll")] static extern bool SetCaretPos(int x,int y);
     [DllImport("user32.dll")] static extern bool GetCaretPos(out Point point);
     [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
@@ -84,6 +85,7 @@ public static class ShanyuTestHost {
     static string eventsPath,controlPath,lastControl;
     static readonly List<Dictionary<string,object>> events = new List<Dictionary<string,object>>();
     static readonly JavaScriptSerializer json = new JavaScriptSerializer();
+    static bool hideComposerEdges;
     static Form form;
     static InputBox input;
     static TextBox alternate;
@@ -99,6 +101,7 @@ public static class ShanyuTestHost {
     static bool enterOnPaste;
     static string triggerCopy;
     static bool selectionCaretAtEnd;
+    static bool refreshCaret;
     static string collapsedCaretFault;
     static int pasteDelay;
     static int deferredTextMs, pasteGeneration;
@@ -159,6 +162,27 @@ public static class ShanyuTestHost {
             try{
                 var command=json.Deserialize<Dictionary<string,object>>(text);var action=(string)command["command"];
                 if(action=="reset") {events.Clear();recordingTicks=0;copyOnClear=null;copyOnBackspace=null;ignoreClear=false;enterOnPaste=false;triggerCopy=null;pasteDelay=0;deferredTextMs=0;pasteGeneration++;ignoreNextPaste=false;pasteCaretMode=null;pasteCaretActive=false;ignoreBackspace=false;input.Text=command.ContainsKey("draft")?(string)command["draft"]:"";ctrlEnter=command.ContainsKey("ctrlEnter")&&(bool)command["ctrlEnter"];input.SelectionStart=input.TextLength;Flush();}
+                if(action=="composer") {
+                    // 模拟企微下方自绘输入框。左边线故意缺失，光标和收发按键由真正的系统 Edit 提供。
+                    input.Dock = alternate.Dock = DockStyle.None;
+                    alternate.SetBounds(16, 44, 160, 28);
+                    input.BorderStyle = BorderStyle.None;
+                    input.SetBounds(180, form.ClientSize.Height-120, form.ClientSize.Width-210, 60);
+                    form.Paint += (s,e) => {
+                        if (hideComposerEdges) return;
+                        int x = input.Left-10, y = input.Top-42;
+                        int right = input.Right+10, bottom = input.Bottom+41;
+                        e.Graphics.DrawLine(Pens.Gray, x, y, right, y);
+                        e.Graphics.DrawLine(Pens.Gray, x, bottom, right, bottom);
+                        e.Graphics.DrawLine(Pens.Gray, right, y, right, bottom);
+                    };
+                    form.Refresh(); Flush();
+                }
+                if(action=="composer-uia") {hideComposerEdges=true;form.Refresh();Flush();}
+                if(action=="composer-refresh") {
+                    GetCaretPos(out pasteCaret);
+                    refreshCaret=DestroyCaret();
+                }
                 if(action=="input-readonly") {input.ReadOnly=(bool)command["enabled"];Record("readonly",input.ReadOnly);}
                 if(action=="native-text-paste") {nativeTextPaste=true;}
                 if(action=="input-password") {input.PasswordChar=(bool)command["enabled"]?'*':'\0';Record("password",(bool)command["enabled"]);}
@@ -322,6 +346,14 @@ public static class ShanyuTestHost {
             }
         }
         protected override void WndProc(ref Message msg) {
+            // 第一次核对选区时仍无光标，待本次消息处理结束后在原位置恢复。
+            if(refreshCaret && msg.Msg==0xB0) {
+                refreshCaret=false;
+                BeginInvoke(new Action(()=>{
+                    if(CreateCaret(Handle,IntPtr.Zero,1,Font.Height) && SetCaretPos(pasteCaret.X,pasteCaret.Y))
+                        Record("caret-restored",true);
+                }));
+            }
             if(msg.Msg==0x303 && ignoreClear) {Record("trigger-clear-ignored",true);return;}
             if(msg.Msg==0x102 && msg.WParam.ToInt64()==8 && ignoreBackspace) {Record("trigger-backspace-ignored",true);return;}
             if(collapsedCaretFault!=null && msg.Msg==0x100 && (ModifierKeys&Keys.Shift)==0 && SelectionLength==0 &&

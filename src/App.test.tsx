@@ -4,6 +4,7 @@ import { MainWindow } from './App';
 import { call, openWindow, useTeams, useTeamView } from './api';
 import { useMembers } from './useMembers';
 import type { Library, Phrase, SearchHit, TeamStatus, TeamView } from './types';
+import { deliverySummary } from './types';
 
 const callbacks = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
 vi.mock('./CompanyPicker', () => ({ CompanyPickerWindow: () => null, CompanyFilePicker: ({ onConfirm, close }: { onConfirm: (files: unknown[], epoch: number) => void; close: () => void }) => <div role="dialog" aria-label="选择云文件"><span>价格表.xlsx</span><input type="checkbox" /><button onClick={close}>取消</button><button onClick={() => onConfirm([{ assetId: 'cloud-file', name: '价格表.xlsx' }], 7)}>下一步</button></div> }));
@@ -83,6 +84,14 @@ it('主窗口发送话术由原生层直接解析目标', async () => {
   expect(vi.mocked(call).mock.calls.some(([name]) => name === 'get_target')).toBe(false);
 });
 
+it('投递提示区分识别、遮挡、会话切换和已经提交的操作', () => {
+  expect(deliverySummary('未能识别聊天输入框。请点击企微消息输入区后重试。', 'failed')).toBe('未能识别聊天输入框');
+  expect(deliverySummary('请完整显示企微聊天窗口。输入位置被其他窗口遮挡。', 'failed')).toBe('请完整显示企微聊天窗口');
+  expect(deliverySummary('会话已切换，操作已停止。', 'failed')).toBe('会话已切换，已停止发送');
+  expect(deliverySummary('未能确认文字已粘贴，已停止，未提交本段发送键。', 'interrupted')).toBe('请检查输入框内容');
+  expect(deliverySummary('发送结果待核对。目标焦点已变化。', 'interrupted')).toBe('请核对消息是否已发送');
+});
+
 it('发送前的焦点恢复失败在底栏直接显示原因', async () => {
   vi.mocked(call).mockImplementation(async name => {
     if (name === 'deliver_content') throw new Error('无法恢复输入焦点，请重新点击聊天输入框。');
@@ -91,7 +100,7 @@ it('发送前的焦点恢复失败在底栏直接显示原因', async () => {
   view();
   fireEvent.click(screen.getByRole('button', { name: '直接发送 A' }));
   const alert = await screen.findByRole('alert');
-  expect(alert.textContent).toContain('请检查聊天输入框');
+  expect(alert.textContent).toContain('请点击聊天输入框后重试');
   fireEvent.click(screen.getByRole('button', { name: '查看投递详情 A' }));
   expect((await screen.findByRole('region', { name: '提示详情' })).textContent).toContain('无法恢复输入焦点');
   expect(alert.textContent).not.toContain('Error:');

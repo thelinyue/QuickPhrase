@@ -446,6 +446,7 @@ pub struct WindowsDriver {
     ding_talk: bool,
     wecom: bool,
     editor: Option<super::wecom::Editor>,
+    wecom_diagnostic: super::wecom::Diagnostic,
     qt_chat: Option<super::ding_talk::Chat>,
     // 只在本次操作内比对顶层标题。相同标题不能证明仍在同一会话。
     chat_title: Option<Vec<u16>>,
@@ -476,6 +477,7 @@ impl WindowsDriver {
             ding_talk: false,
             wecom: false,
             editor: None,
+            wecom_diagnostic: Default::default(),
             qt_chat: None,
             chat_title: None,
             source: None,
@@ -499,8 +501,12 @@ impl WindowsDriver {
         let window = hwnd(self.target.hwnd);
         let target = unsafe { super::dock_target::candidate(window) };
         self.ding_talk = target.is_some_and(|target| target.ding_talk);
-        self.wecom = target.is_some_and(|t| !t.fixture && !t.ding_talk)
-            && self.target.focus == self.target.hwnd;
+        self.wecom = target.is_some_and(|t| {
+            !t.ding_talk
+                && (!t.fixture
+                    || (cfg!(debug_assertions)
+                        && std::env::var_os("SHANYU_TEST_WECOM_COMPOSER").is_some()))
+        });
         self.chat = docked || target.is_some();
         if unsafe { super::dock_target::window_class(window) }
             .is_some_and(|class| super::ding_talk::qt_class(&class))
@@ -1037,13 +1043,20 @@ impl DeliveryDriver for WindowsDriver {
     fn prepare(&mut self) -> Result<()> {
         self.prepare_focus()?;
         if self.wecom && self.editor.is_none() && self.trigger_input.is_none() {
+            wait_modifiers(|| self.ensure_target())?;
             let window = hwnd(self.target.hwnd);
-            let editor = unsafe { super::wecom::Editor::locate(window)? };
-            if !editor.contains(self.chat_caret().ok()) {
-                wait_modifiers(|| self.ensure_target())?;
-                unsafe { editor.activate(window, || self.ensure_target())? };
-            }
-            self.editor = Some(editor);
+            let mut diagnostic = super::wecom::Diagnostic::default();
+            let editor = unsafe {
+                super::wecom::Editor::locate(
+                    window,
+                    hwnd(self.target.focus),
+                    self.target.pid,
+                    &mut diagnostic,
+                    || self.ensure_target(),
+                )
+            };
+            self.wecom_diagnostic = diagnostic;
+            self.editor = Some(editor?);
             self.ensure_target()?;
         }
         if let Some(chat) = &self.qt_chat {
@@ -1072,7 +1085,7 @@ impl DeliveryDriver for WindowsDriver {
         )
     }
     fn send_key(&mut self, ctrl: bool, submitted: &mut bool) -> Result<()> {
-        modified_keys(VK_RETURN, ctrl.then_some(VK_CONTROL), 1, submitted, || {
+        let result = modified_keys(VK_RETURN, ctrl.then_some(VK_CONTROL), 1, submitted, || {
             if self.editor.is_some() {
                 self.chat_caret()?;
             }
@@ -1080,7 +1093,9 @@ impl DeliveryDriver for WindowsDriver {
                 unsafe { chat.check(&self.target, false)? };
             }
             self.ensure_target()
-        })
+        });
+        self.wecom_diagnostic.send |= *submitted;
+        result
     }
     fn pause(&mut self, millis: u64, _cancel: &AtomicBool) -> Result<()> {
         let end = Instant::now() + Duration::from_millis(millis);
@@ -1127,6 +1142,15 @@ impl DeliveryDriver for WindowsDriver {
             if let Some(text) = self.last_text.take() {
                 watch_sent_text(self.owner, clipboard_sequence(), text);
             }
+        }
+    }
+    fn log_failure(&self) {
+        if self.wecom {
+            self.wecom_diagnostic.log(
+                hwnd(self.target.hwnd),
+                self.target.pid,
+                self.input_focus().ok() == Some(hwnd(self.target.focus)),
+            );
         }
     }
     fn input_change(&self) -> Option<&'static str> {
@@ -1218,7 +1242,9 @@ impl WindowsDriver {
                 self.ensure_target()?;
                 match self.chat_caret() {
                     Ok(_) => break,
-                    Err(error) if Instant::now() >= deadline => return Err(error),
+                    Err(error) if self.editor.is_some() || Instant::now() >= deadline => {
+                        return Err(error)
+                    }
                     Err(_) => std::thread::sleep(Duration::from_millis(10)),
                 }
             }
@@ -1266,6 +1292,7 @@ impl WindowsDriver {
                 self.ensure_target()?;
                 Ok(())
             });
+            self.wecom_diagnostic.paste |= submitted;
             if key.is_err() && submitted {
                 // SendInput 可能只提交了部分按键，不能按“未开始”处理。
                 self.trigger_progress = Some("粘贴按键结果待核对");
@@ -1283,6 +1310,11 @@ impl WindowsDriver {
         } else if checked_text && pasted.is_ok() {
             super::trigger_input::wait_for_paste(before_paste, || {
                 self.ensure_target()?;
+                if let Some(editor) = &self.editor {
+                    return unsafe {
+                        editor.position(hwnd(self.target.hwnd), focus, self.target.pid)
+                    };
+                }
                 Ok(self.chat_caret().ok())
             })
         } else {
@@ -1337,9 +1369,13 @@ impl WindowsDriver {
         }
         let start = Instant::now();
         let point = loop {
-            if let Ok(point) =
-                unsafe { super::trigger_input::caret_position(hwnd(self.target.focus)) }
-            {
+            let focus = hwnd(self.target.focus);
+            let point = if let Some(editor) = &self.editor {
+                unsafe { editor.position(hwnd(self.target.hwnd), focus, self.target.pid)? }
+            } else {
+                unsafe { super::trigger_input::caret_position(focus).ok() }
+            };
+            if let Some(point) = point {
                 break point;
             }
             // 企微刷新时短暂丢失光标。重读只针对原控件，绝不重放粘贴或发送键。
@@ -1350,9 +1386,6 @@ impl WindowsDriver {
             self.ensure_focus()?;
             self.check_clipboard()?;
         };
-        if let Some(editor) = &self.editor {
-            editor.check(hwnd(self.target.hwnd), point)?;
-        }
         Ok(point)
     }
 

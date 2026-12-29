@@ -1,4 +1,4 @@
-//! 钉钉输入区定位和选区核验，不读取消息或检查草稿内容。
+//! 聊天编辑控件和选区核验，只读取控件身份与选区端点，不读取正文。
 use crate::model::Result;
 use std::mem::size_of;
 use windows::Win32::{
@@ -7,6 +7,7 @@ use windows::Win32::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_MULTITHREADED,
     },
+    System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetUBound},
     UI::{Accessibility::*, WindowsAndMessaging::*},
 };
 
@@ -38,6 +39,64 @@ unsafe fn automation() -> Result<IUIAutomation2> {
         .SetTransactionTimeout(200)
         .map_err(|_| UNSAFE_INPUT)?;
     Ok(automation)
+}
+
+pub(super) unsafe fn runtime_id(
+    element: &IUIAutomationElement,
+    unavailable: &str,
+) -> Result<Vec<i32>> {
+    let array = element.GetRuntimeId().map_err(|_| unavailable)?;
+    let result = (|| {
+        let last = SafeArrayGetUBound(array, 1).map_err(|_| unavailable)?;
+        if !(0..64).contains(&last) {
+            return Err(unavailable.into());
+        }
+        let mut id = vec![0i32; last as usize + 1];
+        for index in 0..=last {
+            SafeArrayGetElement(
+                array,
+                &index,
+                std::ptr::from_mut(&mut id[index as usize]).cast(),
+            )
+            .map_err(|_| unavailable)?;
+        }
+        Ok(id)
+    })();
+    let _ = SafeArrayDestroy(array);
+    result
+}
+
+pub(super) unsafe fn text_offset(
+    edit: &IUIAutomationElement,
+    unavailable: &str,
+    selection_error: &str,
+) -> Result<i32> {
+    let pattern = edit
+        .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+        .map_err(|_| unavailable)?;
+    let ranges = pattern.GetSelection().map_err(|_| unavailable)?;
+    let range = ranges.GetElement(0).map_err(|_| unavailable)?;
+    if ranges.Length().ok() != Some(1)
+        || range
+            .CompareEndpoints(
+                TextPatternRangeEndpoint_Start,
+                &range,
+                TextPatternRangeEndpoint_End,
+            )
+            .ok()
+            != Some(0)
+    {
+        return Err(selection_error.into());
+    }
+    let start = pattern.DocumentRange().map_err(|_| unavailable)?;
+    let offset = range
+        .CompareEndpoints(
+            TextPatternRangeEndpoint_Start,
+            &start,
+            TextPatternRangeEndpoint_Start,
+        )
+        .map_err(|_| unavailable)?;
+    Ok(offset)
 }
 
 pub(super) unsafe fn check_ding_caret(focus: HWND) -> Result<()> {

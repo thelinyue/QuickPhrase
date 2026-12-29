@@ -80,6 +80,7 @@ impl DeliveryState {
 
 /// 原生驱动只负责焦点、剪贴板与输入；顺序和中断规则在此统一，测试驱动可复现失焦等情况。
 pub trait DeliveryDriver {
+    fn log_failure(&self) {}
     fn segment(&self, _current: usize, _total: usize) {}
     fn prepare(&mut self) -> Result<()>;
     fn interval(&self, _completed: usize, _total: usize) {}
@@ -244,6 +245,7 @@ pub fn execute(
         Ok(())
     })();
     if let Err(error) = work {
+        driver.log_failure();
         // 只记录固定分类。底层错误可能带用户文件路径或输入内容。
         let reason = if send_key_pending {
             "发送结果待核对"

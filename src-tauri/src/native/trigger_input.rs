@@ -161,10 +161,7 @@ mod windows_input {
                 if GetKeyboardLayout(thread).0 as isize != anchor.layout {
                     return Err("输入法已切换，本次快捷键替换已停止，输入已保留。".into());
                 }
-                let mut class = [0u16; 256];
-                let len = GetClassNameW(focus, &mut class) as usize;
-                let class = String::from_utf16_lossy(&class[..len]).to_ascii_lowercase();
-                let standard = class == "edit" || class.starts_with("windowsforms10.edit.");
+                let standard = standard_edit(focus);
                 if standard && GetWindowLongW(focus, GWL_STYLE) & (ES_PASSWORD | ES_READONLY) != 0 {
                     return Err(UNVERIFIABLE.into());
                 }
@@ -647,7 +644,14 @@ mod windows_input {
         Err("输入内容已变化，快捷键替换已停止。".into())
     }
 
-    unsafe fn selection(focus: HWND) -> Result<usize> {
+    pub(crate) unsafe fn standard_edit(focus: HWND) -> bool {
+        let mut class = [0u16; 256];
+        let len = GetClassNameW(focus, &mut class) as usize;
+        let class = String::from_utf16_lossy(&class[..len]).to_ascii_lowercase();
+        class == "edit" || class.starts_with("windowsforms10.edit.")
+    }
+
+    pub(crate) unsafe fn selection(focus: HWND) -> Result<usize> {
         let range = message(focus, EM_GETSEL, 0, 0)? as u32;
         if range == u32::MAX || range as u16 != (range >> 16) as u16 {
             return Err("输入选区已变化，快捷键替换已停止。".into());
@@ -708,4 +712,6 @@ mod windows_input {
 }
 
 #[cfg(windows)]
-pub(crate) use windows_input::{caret_position, wait_for_paste, ImeSession};
+pub(crate) use windows_input::{
+    caret_position, selection, standard_edit, wait_for_paste, ImeSession,
+};

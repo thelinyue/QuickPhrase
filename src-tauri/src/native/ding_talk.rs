@@ -1,9 +1,12 @@
 //! 钉钉 9 的 Qt 控件共用顶层 HWND，不产生系统光标。只核对控件身份、焦点和插入位置。
-use super::{draft::with_automation, platform::hwnd, TargetContext};
+use super::{
+    draft::{runtime_id, with_automation},
+    platform::hwnd,
+    TargetContext,
+};
 use crate::model::Result;
 use windows::Win32::{
     Foundation::HWND,
-    System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetUBound},
     UI::{Accessibility::*, WindowsAndMessaging::GetForegroundWindow},
 };
 
@@ -48,28 +51,6 @@ pub(super) struct Chat {
     title: Vec<u16>,
 }
 
-unsafe fn runtime_id(element: &IUIAutomationElement) -> Result<Vec<i32>> {
-    let array = element.GetRuntimeId().map_err(|_| UNAVAILABLE)?;
-    let result = (|| {
-        let last = SafeArrayGetUBound(array, 1).map_err(|_| UNAVAILABLE)?;
-        if !(0..64).contains(&last) {
-            return Err(UNAVAILABLE.into());
-        }
-        let mut id = vec![0i32; last as usize + 1];
-        for index in 0..=last {
-            SafeArrayGetElement(
-                array,
-                &index,
-                std::ptr::from_mut(&mut id[index as usize]).cast(),
-            )
-            .map_err(|_| UNAVAILABLE)?;
-        }
-        Ok(id)
-    })();
-    let _ = SafeArrayDestroy(array);
-    result
-}
-
 impl Chat {
     unsafe fn locate(
         client: &IUIAutomation2,
@@ -99,8 +80,8 @@ impl Chat {
         }
         Ok((
             Self {
-                edit: runtime_id(&edit)?,
-                header: runtime_id(&label)?,
+                edit: runtime_id(&edit, UNAVAILABLE)?,
+                header: runtime_id(&label, UNAVAILABLE)?,
                 title: title.to_vec(),
             },
             edit,
@@ -136,7 +117,7 @@ impl Chat {
 
     unsafe fn focused(&self, client: &IUIAutomation2) -> Result<IUIAutomationElement> {
         let edit = client.GetFocusedElement().map_err(|_| CHANGED)?;
-        if runtime_id(&edit)? != self.edit {
+        if runtime_id(&edit, UNAVAILABLE)? != self.edit {
             return Err(CHANGED.into());
         }
         Ok(edit)
@@ -146,32 +127,8 @@ impl Chat {
     pub(super) unsafe fn caret(&self) -> Result<(i32, i32)> {
         with_automation(|client| {
             let edit = self.focused(client)?;
-            let pattern = edit
-                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-                .map_err(|_| UNAVAILABLE)?;
-            let ranges = pattern.GetSelection().map_err(|_| UNAVAILABLE)?;
-            let range = ranges.GetElement(0).map_err(|_| UNAVAILABLE)?;
-            if ranges.Length().ok() != Some(1)
-                || range
-                    .CompareEndpoints(
-                        TextPatternRangeEndpoint_Start,
-                        &range,
-                        TextPatternRangeEndpoint_End,
-                    )
-                    .ok()
-                    != Some(0)
-            {
-                return Err("钉钉输入框有选中文字，请先取消选区。".into());
-            }
-            let start = pattern.DocumentRange().map_err(|_| UNAVAILABLE)?;
-            let offset = range
-                .CompareEndpoints(
-                    TextPatternRangeEndpoint_Start,
-                    &start,
-                    TextPatternRangeEndpoint_Start,
-                )
-                .map_err(|_| UNAVAILABLE)?;
-            Ok((offset, 0))
+            super::draft::text_offset(&edit, UNAVAILABLE, "钉钉输入框有选中文字，请先取消选区。")
+                .map(|offset| (offset, 0))
         })
     }
 }

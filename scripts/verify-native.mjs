@@ -24,7 +24,7 @@ const clipboardMarker = '闪语本机验收剪贴板';
 const dockOnly = process.argv.includes('--dock-only');
 const noticesOnly = process.argv.includes('--notices-only');
 const filter = process.argv.find(arg => arg.startsWith('--filter='))?.slice(9);
-const mainSendOnly = ['MainSend', 'SendRegression', 'SendStress', 'SendNativeStress', 'MixedClipboard', 'DraftRecovery', 'DockedDelivery'].includes(filter);
+const mainSendOnly = ['MainSend', 'SendRegression', 'SendStress', 'SendNativeStress', 'MixedClipboard', 'DraftRecovery', 'DockedDelivery', 'WecomComposer'].includes(filter);
 const read = async filename => {
   for (let i = 0; i < 1000; i++) {
     try { return JSON.parse(await fs.readFile(filename, 'utf8')); }
@@ -159,7 +159,7 @@ try {
     await control('copy', { text: clipboardMarker });
     await assertClipboard(clipboardMarker);
   }
-  app = spawn(executable, ['--autostart'], { cwd: repo, windowsHide: true, stdio: 'ignore', env: { ...process.env, SHANYU_TEST_DATA_DIR: path.join(root, 'data'), WEBVIEW2_USER_DATA_FOLDER: path.join(root,'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9332' } });
+  app = spawn(executable, ['--autostart'], { cwd: repo, windowsHide: true, stdio: 'ignore', env: { ...process.env, SHANYU_TEST_DATA_DIR: path.join(root, 'data'), SHANYU_TEST_WECOM_COMPOSER: filter === 'WecomComposer' ? '1' : undefined, WEBVIEW2_USER_DATA_FOLDER: path.join(root,'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9332' } });
   for (let i = 0; i < 60; i++) {
     try { browser = await chromium.connectOverCDP('http://127.0.0.1:9332'); break; }
     catch { await delay(250); }
@@ -245,6 +245,77 @@ try {
         previous = state;
       }).observe(document.querySelector('.main-window'), { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['data-action'] });
     });
+    if (filter === 'WecomComposer') {
+      await control('composer');
+      hostInfo = await receipt();
+      await native(['-Action', 'move', '-Handle', String(hostInfo.hwnd), '-X', '120', '-Y', '80', '-Width', '600', '-Height', '450']);
+      for (const draft of ['', '已有草稿']) {
+        await test('WecomComposer 边框缺失仍沿用已有光标 ' + (draft || '空白'), async () => {
+          await prepare(draft, false, true);
+          const result = await deliver(fixtures.pure, 'send', await invoke('get_target'));
+          assert.equal(result.status, 'submitted', JSON.stringify(result));
+          await poll(async () => (await sent()).length === 1, '宿主收到发送键');
+          assert.deepEqual(output((await receipt()).events), ['甲', '发送:' + draft + '甲:Enter']);
+        });
+      }
+      await test('WecomComposer 在草稿中间插入，原文字保留', async () => {
+        await prepare('前后', false, true);
+        await control('select', { start: 1 });
+        const result = await deliver(fixtures.pure, 'insert', await invoke('get_target'));
+        assert.equal(result.status, 'submitted', JSON.stringify(result));
+        const after = await receipt();
+        assert.equal(after.draft, '前甲后');
+        assert.deepEqual(output(after.events), ['甲']);
+      });
+      await test('WecomComposer 已选中文字时禁止替换草稿', async () => {
+        await prepare('已有草稿', false, true);
+        await control('select', { start: 1, length: 2 });
+        const result = await deliver(fixtures.pure, 'send', await invoke('get_target')).catch(String);
+        assert.match(JSON.stringify(result), /选区/);
+        assert.equal((await receipt()).draft, '已有草稿');
+        await assertClipboard(clipboardMarker);
+      });
+      await test('WecomComposer 无边框时通过可访问编辑控件复核粘贴位置', async () => {
+        await control('composer-uia');
+        await prepare('已有草稿', false, true);
+        const result = await deliver(fixtures.pure, 'send', await invoke('get_target'));
+        assert.equal(result.status, 'submitted', JSON.stringify(result));
+        await poll(async () => (await sent()).length === 1, '宿主收到发送键');
+        assert.deepEqual(output((await receipt()).events), ['甲', '发送:已有草稿甲:Enter']);
+      });
+      await test('WecomComposer 无边框且首次核对时光标消失，恢复后只提交一次', async () => {
+        await prepare('草稿', false, true);
+        const target = await invoke('get_target');
+        await control('composer-refresh');
+        const result = await deliver(fixtures.pure, 'send', target);
+        assert.equal(result.status, 'submitted', JSON.stringify(result));
+        await poll(async () => (await sent()).length === 1, '宿主收到发送键');
+        const { events } = await receipt();
+        assert.ok(events.some(e => e.kind === 'caret-restored'));
+        assert.deepEqual(output(events), ['甲', '发送:草稿甲:Enter']);
+      });
+      await test('WecomComposer 未确认粘贴时停止，禁止重试及发送', async () => {
+        await prepare('草稿', false, true);
+        await control('ignore-next-paste');
+        const result = await deliver(fixtures.pure, 'send', await invoke('get_target'));
+        assert.equal(result.status, 'interrupted', JSON.stringify(result));
+        const after = await receipt();
+        assert.equal(after.events.filter(e => e.kind === 'paste-ignored').length, 1);
+        assert.deepEqual(output(after.events), []);
+        assert.equal(after.draft, '草稿');
+      });
+      await test('WecomComposer 搜索框有焦点时停止，不粘贴或重定向', async () => {
+        await prepare('草稿', false, true); await control('blur');
+        await poll(async () => (await invoke('get_target'))?.focus === hostInfo.alternateFocus, '搜索框获得焦点');
+        const result = await deliver(fixtures.pure, 'send', await invoke('get_target')).catch(String);
+        assert.match(JSON.stringify(result), /聊天输入框/);
+        const receiptAfter = await receipt();
+        assert.deepEqual(output(receiptAfter.events), []);
+        assert.equal(receiptAfter.draft, '草稿');
+        await assertClipboard(clipboardMarker);
+      });
+      return;
+    }
     if (filter === 'MixedClipboard') {
       await test('MixedClipboard 同一图文分别走逐块插入和一次复制粘贴', async () => {
         await prepare('');
@@ -613,7 +684,8 @@ try {
           assert.deepEqual(entry.actual, expected, '宿主收到的内容、顺序与次数');
           const interrupted = ['ignore', 'stale', 'copy', 'blur', 'cancel', 'timeout'].includes(fault);
           const finalSummary = trace.filter(event => event.at >= start && !event.stop && event.summary).at(-1)?.summary;
-          if (interrupted) assert.match(finalSummary || '', /停止|取消|变化|更新|无法|粘贴|占用|超时|核对|请检查/);
+          if (fault === 'stale') assert.match(finalSummary || '', /请点击聊天输入框后重试/);
+          else if (interrupted) assert.match(finalSummary || '', /停止|取消|变化|更新|无法|粘贴|占用|超时|核对|请检查/);
           else {
             assert.ok(trace.some(event => event.action === 'submitted'), '完成后应短暂显示对勾');
             assert.equal(trace.at(-1)?.summary, undefined, '完成后静默恢复目标状态');

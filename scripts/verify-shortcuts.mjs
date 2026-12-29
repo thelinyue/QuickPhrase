@@ -167,7 +167,8 @@ try {
       await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'打开快捷搜索');
       const quick=context.pages().find(p=>p.url().includes('#quick-search'));
       await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('单候选');
-      await quick.getByRole('option').waitFor();await key(13);
+      await quick.locator('[data-quick-search-results]').getByRole('option', { selected: true }).waitFor();
+      await key(13);
     });
   });
 

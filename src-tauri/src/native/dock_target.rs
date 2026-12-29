@@ -235,6 +235,12 @@ unsafe fn process_path(pid: u32) -> Option<String> {
     Some(String::from_utf16_lossy(&path[..len as usize]))
 }
 
+pub(super) unsafe fn diagnostic_version(pid: u32) -> Option<String> {
+    let version = file_version(&process_path(pid)?)?;
+    (version.len() <= 48 && version.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        .then_some(version)
+}
+
 unsafe fn file_version(path: &str) -> Option<String> {
     use windows::{
         core::{w, PCWSTR},
