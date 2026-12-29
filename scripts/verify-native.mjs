@@ -239,10 +239,11 @@ try {
         const footer = document.querySelector('.main-footer');
         const summary = footer?.querySelector('[role=status],[role=alert]')?.textContent;
         const stop = !!footer?.querySelector('.stop-delivery');
-        const state = JSON.stringify({ summary, stop });
-        if (state !== previous) window.qaSendTrace.push({ at: Date.now(), summary, stop });
+        const action = document.querySelector('[data-action]')?.dataset.action;
+        const state = JSON.stringify({ summary, stop, action });
+        if (state !== previous) window.qaSendTrace.push({ at: Date.now(), summary, stop, action });
         previous = state;
-      }).observe(document.querySelector('.main-footer'), { subtree: true, childList: true, characterData: true });
+      }).observe(document.querySelector('.main-window'), { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['data-action'] });
     });
     if (filter === 'MixedClipboard') {
       await test('MixedClipboard 同一图文分别走逐块插入和一次复制粘贴', async () => {
@@ -499,12 +500,20 @@ try {
           await delay(600);
           const {events,draft}=await receipt();assert.deepEqual(output(events),[]);assert.equal(draft,'原稿');
         });
-        await test('SendRegression 常用短语单击保焦且只插入',async()=>{
+        await test('SendRegression 常用短语单击只插入，双击只发送一次并保焦',async()=>{
           const id=await invoke('save_common_phrase',{phrase:{id:'',text:'收到',position:0}});
           await common(id).waitFor();await prepare('原稿',false,true);
-          await click(common(id));await click(common(id));await delay(500);
+          await click(common(id));
+          await poll(() => common(id).getAttribute('data-submitted'), '单击插入完成反馈');
           const {events,draft}=await receipt();assert.deepEqual(output(events),['收到']);assert.equal(draft,'原稿收到');
           assert.equal(events.filter(e=>e.kind==='input-blur').length,0);
+          await poll(async () => !await common(id).getAttribute('data-submitted'), '对勾恢复');
+          await prepare('原稿',false,true);
+          await click(common(id)); await click(common(id));
+          await poll(() => common(id).getAttribute('data-submitted'), '双击发送完成反馈');
+          const twice = await receipt();
+          assert.deepEqual(output(twice.events), ['收到','发送:原稿收到:Enter']);
+          assert.equal(twice.events.filter(e=>e.kind==='input-blur').length,0);
         });
         await test('SendRegression 损坏末图必须早于第一块停止',async()=>{
           await prepare('原稿',false,true);
@@ -535,7 +544,7 @@ try {
           assert.equal(clicks.length,100); assert.equal(events.filter(e=>e.kind==='input-blur').length,0);
           assert.deepEqual(output(events),Array(50).fill(['甲','发送:甲:Enter','这是 B','发送:这是 B:Enter']).flat());
           const timing=events.filter(e=>e.kind==='send').map((e,i)=>e.at-clicks[i].click);
-          const feedback=clicks.map(e=>trace.find(s=>s.at>=e.click&&s.stop&&s.summary)?.at-e.click);
+          const feedback=clicks.map(e=>trace.find(s=>s.at>=e.click&&s.stop)?.at-e.click);
           const enabled = clicks.map((e, index) => {
             const start = trace.find(s => s.at >= e.click && s.stop);
             const end = trace.find(s => s.at >= start?.at && !s.stop);
@@ -587,7 +596,7 @@ try {
           entry.draft = observed.draft;
           entry.actual = output(observed.events);
           entry.expected = expected;
-          entry.feedbackMs = trace.find(event => event.at >= start && event.summary && event.stop)?.at - start;
+          entry.feedbackMs = trace.find(event => event.at >= start && event.action === 'working')?.at - start;
           entry.endMs = trace.find(event => event.at >= start && !event.stop)?.at - start;
           entry.clipboardWaitMs = trace.find(event => event.at >= start && event.summary === '等待剪贴板释放')?.at - start;
           entry.sendMs = observed.events.filter(e => e.kind === 'send').map(e => e.at - start);
@@ -604,7 +613,11 @@ try {
           assert.deepEqual(entry.actual, expected, '宿主收到的内容、顺序与次数');
           const interrupted = ['ignore', 'stale', 'copy', 'blur', 'cancel', 'timeout'].includes(fault);
           const finalSummary = trace.filter(event => event.at >= start && !event.stop && event.summary).at(-1)?.summary;
-          assert.match(finalSummary || '', interrupted ? /停止|取消|变化|更新|无法|粘贴|占用|超时|核对/ : /已提交/);
+          if (interrupted) assert.match(finalSummary || '', /停止|取消|变化|更新|无法|粘贴|占用|超时|核对|请检查/);
+          else {
+            assert.ok(trace.some(event => event.action === 'submitted'), '完成后应短暂显示对勾');
+            assert.equal(trace.at(-1)?.summary, undefined, '完成后静默恢复目标状态');
+          }
           if (interrupted && !['copy', 'blur'].includes(fault)) assert.equal(observed.draft, '草稿');
           if (fault === 'ignore') {
             assert.equal(observed.events.filter(e => e.kind === 'paste-ignored').length, 1);
@@ -612,7 +625,7 @@ try {
           }
           if (fault === 'copy' || fault === 'blur') {
             assert.equal(observed.draft, '');
-            assert.match(entry.notices[0]?.message || '', fault === 'copy' ? /新的复制/ : /输入焦点/);
+            assert.match(entry.notices[0]?.message || '', fault === 'copy' ? /剪贴板已更新|新的复制/ : /输入焦点/);
           }
           if (fault === 'release' || fault === 'timeout') assert.ok(entry.clipboardWaitMs >= 0 && entry.clipboardWaitMs < 1000);
           assert.ok(entry.feedbackMs >= 0 && entry.feedbackMs <= 250, '点击后应立即显示反馈');
@@ -646,7 +659,7 @@ try {
       '-Width', String(Math.round(300 * client.dpi / 96)), '-Height', String(Math.round(400 * client.dpi / 96))]);
     for (const theme of themes) {
       await test(`MainSend 最小窗口反馈 ${theme}`, async () => {
-        await invoke('save_settings', { settings: { ...settings, theme, titleColor: '#652f7b' } });
+        await invoke('save_settings', { settings: { ...settings, windowsTheme: false, theme, titleColor: '#652f7b' } });
         await poll(() => page.evaluate(value => document.documentElement.dataset.theme === value, theme), '主题应用');
         await prepare('草稿');
         await control('hold', { milliseconds: 2100 });
@@ -657,7 +670,7 @@ try {
         await status.getByText('等待剪贴板释放').waitFor();
         const fits = await status.evaluate(el => {
           const text = el.querySelector('.footer-notice-summary');
-          const stop = el.parentElement.querySelector('.stop-delivery');
+          const stop = el.closest('.main-footer').querySelector('.stop-delivery');
           return innerWidth <= 310 && text.scrollWidth <= text.clientWidth &&
             text.getBoundingClientRect().right <= stop.getBoundingClientRect().left &&
             stop.getBoundingClientRect().right <= innerWidth;
@@ -961,7 +974,7 @@ try {
       const report = await task;
       assert.equal(report.status, 'interrupted', JSON.stringify(report));
       assert.equal(report.completedSegments, 1);
-      assert.match(report.error, /已完成 1 段/);
+      assert.ok(report.error.startsWith('已提交 1/' + report.totalSegments + ' 段，发送已停止'));
       assert.equal(report.completedBlocks, 1);
       assert.match(report.error, /已提交1块内容，请先检查/);
       assert.equal((await sent()).length, 1);
@@ -979,7 +992,7 @@ try {
     dockHost = spawn(dockExe, [dockEvents, dockControls], { windowsHide: true, stdio: 'ignore' });
     await poll(async () => (await read(dockEvents)).pid === dockHost.pid, '提示验收宿主');
     const info = await read(dockEvents);
-    const dockSettings = { ...settings, dock: false, dockCommon: true };
+    const dockSettings = { ...settings, windowsTheme: false, dock: false, dockCommon: true };
     await invoke('save_settings', { settings: dockSettings });
     await control('reset', { draft: '底栏提示草稿：' }, dockControls);
     await control('copy', { text: clipboardMarker }, dockControls);
@@ -1082,7 +1095,8 @@ try {
     await control('reset', { draft: '短语草稿：' }, dockControls);
     await control('focus', {}, dockControls);
     await common(short, commonDock).evaluate(button => button.click());
-    await mainProgress.getByText('已提交插入', { exact: true }).waitFor();
+    await commonDock.locator('[data-common][data-submitted]').waitFor();
+    assert.equal(await mainProgress.getByText('已提交插入', { exact: true }).count(), 0);
     assert.equal(await commonDock.locator('.dock-notice-success').count(), 0);
     assert.equal((await read(dockEvents)).events.filter(event => event.kind === 'paste-text').length, 1);
     await invoke('delete_item', { id: short, kind: 'common' });

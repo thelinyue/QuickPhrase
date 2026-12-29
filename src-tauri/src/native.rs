@@ -1638,6 +1638,15 @@ mod platform {
                         .is_none_or(|(_, _, target)| window != hwnd(target.focus))
                 };
                 if relevant && !root.0.is_null() {
+                    // 会话切换可能复用同一个 HWND。只清除行内临时反馈，待核对回执另行保存。
+                    if state.target.lock().unwrap().as_ref().is_some_and(|target| {
+                        hwnd(target.hwnd) == root
+                            && (hwnd(target.focus) != window || event == EVENT_OBJECT_NAMECHANGE)
+                    }) {
+                        if let Some(app) = state.app.get() {
+                            let _ = app.emit_to("main", "delivery-session-changed", ());
+                        }
+                    }
                     if state
                         .main_dock_delivery
                         .lock()

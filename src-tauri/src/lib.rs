@@ -1401,6 +1401,11 @@ async fn deliver_content_checked(
     let _ = app.emit("delivery-busy", true);
     let notice_library = private_local::identity(&state.store.lock().unwrap()).ok();
     let notice_epoch = state.teams.session_epoch();
+    if let Some(library) = &notice_library {
+        if state.delivery_notices.clear_failures(library, notice_epoch) {
+            let _ = app.emit("delivery-notices-changed", ());
+        }
+    }
     native::consume_delivery_key(trigger_key);
     // 快捷搜索使用会话在触发时固定的窗口和控件；主窗口巡检的最近目标可能是过渡窗口。
     // 实际还焦、等待和每次投递均由驱动核验该会话的 HWND、PID 和真实输入焦点。
@@ -1743,6 +1748,7 @@ async fn deliver_content_checked(
         let notice = match &mut result {
             Ok(report) if report.status != "submitted" => {
                 report.notice_stored = true;
+                report.notice_id = Some(operation);
                 Some((
                     report.status.clone(),
                     report
@@ -1779,11 +1785,6 @@ async fn deliver_content_checked(
                 message,
             });
             let _ = event_app.emit("delivery-notices-changed", ());
-        }
-    }
-    if let Ok(report) = &result {
-        if report.error.is_some() {
-            log::error!("投递中断，已提交 {} 个内容块。", report.completed_blocks);
         }
     }
     result
@@ -2759,6 +2760,7 @@ pub fn run() {
                 common_menu::close_common_menu,
                 updater::get_update_status,
                 updater::save_update_config,
+                updater::probe_update_store,
                 updater::check_update,
                 updater::download_update,
                 updater::open_update_window,

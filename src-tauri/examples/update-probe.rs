@@ -18,6 +18,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 Channel::Stable
             },
             store_url: args.get(2).ok_or("请提供商店根地址")?.clone(),
+            external_store_url: args.get(4).cloned().unwrap_or_default(),
             route: "direct".into(),
             ..Default::default()
         }
@@ -35,14 +36,14 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         if release.store.is_none() {
             return Err("商店不可达且已回退官方，不能记为商店验收通过".into());
         }
-        let verified = refresh(&config, &release).await?;
+        let mut verified = refresh(&config, &release).await?;
         if verified.store.is_none() || verified.hash != release.hash {
             return Err("固定版本来源或安装包发生变化".into());
         }
         let directory = tempfile::tempdir()?;
         download(
             &config,
-            &verified,
+            &mut verified,
             directory.path(),
             &tokio_util::sync::CancellationToken::new(),
             |_, _| {},
@@ -50,7 +51,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?;
         println!(
             "{}",
-            serde_json::json!({"version":verified.manifest.version,"source":"工具商店","signatureVerified":true,"installerVerified":true,"installerExecuted":false})
+            serde_json::json!({"version":verified.manifest.version,"source":verified.store.ok_or("已切换到官方线路")?,"signatureVerified":true,"installerVerified":true,"installerExecuted":false})
         );
         return Ok(());
     }
@@ -110,7 +111,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 .map(|(hash, _)| hash.to_ascii_lowercase())
         })
         .ok_or("官方清单缺少安装器")?;
-    let release = Release {
+    let mut release = Release {
         manifest,
         hash,
         store: None,
@@ -120,7 +121,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = download(
         &config,
-        &release,
+        &mut release,
         dir.path(),
         &tokio_util::sync::CancellationToken::new(),
         |_, _| {},

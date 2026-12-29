@@ -20,9 +20,9 @@ function status(event: DeliveryProgress, dock: boolean) {
     case 'image': return `准备图片 ${event.current}/${event.total}`;
     case 'focus': return '正在恢复输入焦点…';
     case 'interval': return `第 ${event.current}/${event.total} 段已提交，等待下一段`;
-    case 'segment': if ((event.total ?? 0) > 1) return `${event.mode === 'insert' ? '插入' : '发送'}第 ${event.current}/${event.total} 段`;
+    case 'segment': if ((event.total ?? 0) > 1) return `正在${event.mode === 'insert' ? '插入' : '发送'} ${event.current}/${event.total}`;
   }
-  return event.mode === 'insert' ? '正在插入…' : '正在发送话术…';
+  return event.mode === 'insert' ? '正在插入…' : '正在发送…';
 }
 
 /** 只接受新操作或该操作更新的序号；迟到的等待事件不能让旧提示重新出现。 */

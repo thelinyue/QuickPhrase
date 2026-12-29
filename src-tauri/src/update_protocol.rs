@@ -65,6 +65,7 @@ pub struct Config {
     pub route: String,
     pub custom_proxy: String,
     pub store_url: String,
+    pub external_store_url: String,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -74,13 +75,42 @@ impl Default for Config {
             route: "default".into(),
             custom_proxy: String::new(),
             store_url: "http://192.168.101.104:9863".into(),
+            external_store_url: "https://ugd.linyue.vip".into(),
         }
     }
 }
 impl Config {
+    fn stores(&self) -> impl Iterator<Item = store::Endpoint<'_>> {
+        [
+            store::Endpoint {
+                root: &self.store_url,
+                local: true,
+            },
+            store::Endpoint {
+                root: &self.external_store_url,
+                local: false,
+            },
+        ]
+        .into_iter()
+        .filter(|endpoint| !endpoint.root.is_empty())
+    }
     pub fn normalize(mut self) -> Result<Self> {
         self.store_url = self.store_url.trim().trim_end_matches('/').to_string();
-        if self.channel == Channel::Beta && self.store_url.is_empty() {
+        self.external_store_url = self
+            .external_store_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if !self.external_store_url.is_empty() {
+            if store::root(&self.external_store_url)?.scheme() != "https" {
+                return Err("工具商店外网地址须使用 HTTPS。".into());
+            }
+            if self.external_store_url == self.store_url {
+                // 旧版可能已将外网地址填入唯一的商店输入框，保留该入口和自动检查偏好。
+                self.external_store_url.clear();
+            }
+        }
+        if self.channel == Channel::Beta && self.stores().next().is_none() {
             return Err("Beta 更新仅来自工具商店，请先填写商店地址。".into());
         }
         if !self.store_url.is_empty() {
@@ -285,26 +315,18 @@ pub async fn check(
     current: &str,
     source: &mut &'static str,
 ) -> Result<Option<Release>> {
-    if config.channel == Channel::Beta {
-        *source = "工具商店";
-        let installed = Version::parse(current).map_err(|_| "当前应用版本无效。")?;
-        if Channel::Beta.accepts(&installed) {
-            // 优先转到已发布的正式版本。即使 Beta 已停用也能转正，订阅偏好仍保留。
-            if let Some(release) =
-                store_promotion(&config.store_url, &installed, PUBLIC_KEY).await?
-            {
-                return Ok(Some(release));
-            }
-        }
-    }
     check_using(config, current, config.channel.key(), source, || {
         check_github(config, current)
     })
     .await
 }
-async fn store_promotion(root: &str, current: &Version, key: &str) -> Result<Option<Release>> {
+async fn store_promotion(
+    endpoint: store::Endpoint<'_>,
+    current: &Version,
+    key: &str,
+) -> std::result::Result<Option<Release>, store::Failure> {
     match store::release(
-        root,
+        endpoint,
         Channel::Stable,
         store::Query::NewerThan(current.clone()),
         key,
@@ -314,8 +336,21 @@ async fn store_promotion(root: &str, current: &Version, key: &str) -> Result<Opt
         Ok(candidate) => Ok(candidate),
         // 新工具尚未上架正式版时继续查 Beta。签名材料缺失等其他错误必须报告。
         Err(error) if error.latest_missing => Ok(None),
-        Err(error) => Err(error.message),
+        Err(error) => Err(error),
     }
+}
+
+pub async fn probe(config: &Config) -> Result<String> {
+    let mut source = "";
+    check_using(
+        config,
+        "0.0.0",
+        config.channel.key(),
+        &mut source,
+        || async { Err("工具商店连接失败，请检查内外网地址。".into()) },
+    )
+    .await?;
+    Ok(source.into())
 }
 
 async fn check_using<F, Fut>(
@@ -329,24 +364,41 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<Option<Release>>>,
 {
-    if config.channel == Channel::Beta && config.store_url.trim().is_empty() {
-        return Err("Beta 更新需要工具商店地址。".into());
-    }
-    if !config.store_url.trim().is_empty() {
-        *source = "工具商店";
-        let current = Version::parse(current).map_err(|_| "当前应用版本无效。")?;
+    let installed = Version::parse(current).map_err(|_| "当前应用版本无效。")?;
+    let mut unavailable = "Beta 更新需要工具商店地址。".to_string();
+    for endpoint in config.stores() {
+        *source = if endpoint.local {
+            "工具商店 · 局域网"
+        } else {
+            "工具商店 · 外网"
+        };
+        // 同一次检查优先在同一入口完成转正与 Beta 查询，换网时重新核对正式版本。
+        if config.channel == Channel::Beta && Channel::Beta.accepts(&installed) {
+            match store_promotion(endpoint, &installed, PUBLIC_KEY).await {
+                Ok(Some(release)) => return Ok(Some(release)),
+                Ok(None) => {}
+                Err(error) if error.retryable => {
+                    unavailable = error.message;
+                    continue;
+                }
+                Err(error) => return Err(error.message),
+            }
+        }
         match store::release(
-            &config.store_url,
+            endpoint,
             config.channel,
-            store::Query::NewerThan(current),
+            store::Query::NewerThan(installed.clone()),
             key,
         )
         .await
         {
             Ok(candidate) => return Ok(candidate),
-            Err(error) if error.retryable && config.channel == Channel::Stable => {}
+            Err(error) if error.retryable => unavailable = error.message,
             Err(error) => return Err(error.message),
         }
+    }
+    if config.channel == Channel::Beta {
+        return Err(unavailable);
     }
     *source = match config.route.as_str() {
         "direct" => "GitHub 直连",
@@ -403,7 +455,7 @@ pub async fn fixed_release(client: &Client, config: &Config, version: &str) -> R
     .await?;
     verify_metadata(PUBLIC_KEY, &sums, &signature, &manifest, version)
 }
-/// Beta 的发现、复查和安装器都必须来自同一个商店，任何失败均不得切换到 GitHub。
+/// Beta 的发现、复查和安装器仅使用已配置的商店入口，包括优先转正时的正式安装包。
 fn check_origin(config: &Config, release: &Release) -> Result<Channel> {
     let version = release.manifest.version()?;
     let channel = if Channel::Stable.accepts(&version) {
@@ -412,8 +464,11 @@ fn check_origin(config: &Config, release: &Release) -> Result<Channel> {
         Channel::Beta
     };
     if (config.channel == Channel::Stable && channel != Channel::Stable)
-        || (config.channel == Channel::Beta
-            && (config.store_url.is_empty() || release.store.as_ref() != Some(&config.store_url)))
+        || (config.channel == Channel::Beta && release.store.is_none())
+        || release
+            .store
+            .as_deref()
+            .is_some_and(|root| !config.stores().any(|endpoint| endpoint.root == root))
     {
         return Err("更新来源或通道已变化，请重新检查。".into());
     }
@@ -421,15 +476,19 @@ fn check_origin(config: &Config, release: &Release) -> Result<Channel> {
 }
 pub async fn download(
     config: &Config,
-    release: &Release,
+    release: &mut Release,
     directory: &Path,
     cancel: &CancellationToken,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<std::path::PathBuf> {
     check_origin(config, release)?;
     let path = directory.join(release.manifest.installer());
-    if let Some(root) = &release.store {
-        match store::download(root, release, &path, cancel, &mut progress).await {
+    while let Some(root) = &release.store {
+        let endpoint = store::Endpoint {
+            root,
+            local: root == &config.store_url,
+        };
+        match store::download(endpoint, release, &path, cancel, &mut progress).await {
             Ok(()) => {
                 if let Some(name) = &release.download_name {
                     let named = directory.join(name);
@@ -442,15 +501,14 @@ pub async fn download(
                 }
                 return Ok(path);
             }
-            Err(error)
-                if config.channel == Channel::Stable
-                    && error.retryable
-                    && !cancel.is_cancelled() =>
-            {
-                let verified = fixed_release(&client()?, config, &release.manifest.version).await?;
-                if verified.hash != release.hash {
-                    return Err("官方同版本安装器与商店不一致，已停止下载。".into());
-                }
+            Err(error) if error.retryable && !cancel.is_cancelled() => {
+                // 每次切换重新验签整套固定版本材料，丢弃原入口的不完整文件。
+                *release = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err("下载已取消。".into()),
+                    result = next_source(config, release, error.message) => result?,
+                };
+                progress(0, None);
             }
             Err(error) => return Err(error.message),
         }
@@ -471,23 +529,63 @@ pub async fn download(
 }
 
 pub async fn refresh(config: &Config, release: &Release) -> Result<Release> {
+    fixed_from(config, release, release.store.as_deref()).await
+}
+
+async fn next_source(config: &Config, release: &Release, error: String) -> Result<Release> {
+    let external = (release.store.as_ref() == Some(&config.store_url)
+        && !config.external_store_url.is_empty())
+    .then_some(config.external_store_url.as_str());
+    if external.is_none() && config.channel == Channel::Beta {
+        return Err(error);
+    }
+    fixed_from(config, release, external).await
+}
+
+async fn fixed_from(config: &Config, release: &Release, first: Option<&str>) -> Result<Release> {
     let channel = check_origin(config, release)?;
-    if let Some(root) = &release.store {
-        match store::release(
-            root,
-            channel,
-            store::Query::Fixed(&release.manifest.version),
-            channel.key(),
-        )
-        .await
+    let version = &release.manifest.version;
+    let mut verified = None;
+    if let Some(first) = first {
+        for endpoint in config
+            .stores()
+            .skip_while(|endpoint| endpoint.root != first)
         {
-            Ok(Some(verified)) => return Ok(verified),
-            Ok(None) => return Err("商店未返回指定版本。".into()),
-            Err(error) if error.retryable && config.channel == Channel::Stable => {}
-            Err(error) => return Err(error.message),
+            match store::release(
+                endpoint,
+                channel,
+                store::Query::Fixed(version),
+                channel.key(),
+            )
+            .await
+            {
+                Ok(Some(candidate)) => {
+                    verified = Some(candidate);
+                    break;
+                }
+                Ok(None) => return Err("商店未返回指定版本。".into()),
+                Err(error)
+                    if error.retryable
+                        && (endpoint.local && !config.external_store_url.is_empty()
+                            || config.channel == Channel::Stable) =>
+                {
+                    continue
+                }
+                Err(error) => return Err(error.message),
+            }
         }
     }
-    fixed_release(&client()?, config, &release.manifest.version).await
+    let verified = match verified {
+        Some(candidate) => candidate,
+        None if config.channel == Channel::Stable => {
+            fixed_release(&client()?, config, version).await?
+        }
+        None => return Err("Beta 更新仅支持工具商店。".into()),
+    };
+    if verified.hash != release.hash || verified.signed_files != release.signed_files {
+        return Err("同版本的签名材料或安装器已变化，请重新检查更新。".into());
+    }
+    Ok(verified)
 }
 
 /// 响应读取与落盘共用实现，网络验收与故障测试均经过实际流式校验。
@@ -610,6 +708,23 @@ pub(super) mod tests {
             .is_err());
     }
     #[tokio::test]
+    async fn old_store_settings_migrate_and_explicit_opt_out_survives() {
+        let config: Config =
+            serde_json::from_str(r#"{"storeUrl":"http://office/store/","automatic":false}"#)
+                .unwrap();
+        let mut config = config.normalize().unwrap();
+        assert_eq!(config.store_url, "http://office/store");
+        assert_eq!(config.external_store_url, "https://ugd.linyue.vip");
+        assert!(!config.automatic);
+        config.external_store_url.clear();
+        let saved: Config = serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        assert_eq!(saved.normalize().unwrap(), config);
+        config.channel = Channel::Beta;
+        config.store_url.clear();
+        assert!(probe(&config).await.is_err());
+        assert!(config.normalize().is_err());
+    }
+    #[tokio::test]
     async fn store_is_authoritative_and_fallback_is_restricted() {
         use std::io::{BufRead, Write};
         use std::sync::{
@@ -663,6 +778,7 @@ pub(super) mod tests {
             let config = Config {
                 channel: Channel::Beta,
                 store_url: url,
+                external_store_url: String::new(),
                 ..Config::default()
             };
             let mut source = "";
@@ -671,7 +787,7 @@ pub(super) mod tests {
             })
             .await
             .is_err());
-            assert_eq!(source, "工具商店");
+            assert_eq!(source, "工具商店 · 局域网");
             worker.join().unwrap();
         }
         let files = HashMap::from([
@@ -683,16 +799,44 @@ pub(super) mod tests {
             (format!("{prefix}1.2.3/SHA256SUMS.txt.minisig"), signature),
             (format!("{prefix}1.2.3/release-manifest.json"), manifest),
         ]);
+        let (lan, local_worker) = serve(503, HashMap::new(), 1);
+        let (external, external_worker) = serve(200, files.clone(), 4);
+        // 两个回环服务模拟内外入口，生产配置另行强制外网 TLS。
+        let routes = Config {
+            store_url: lan,
+            external_store_url: external.clone(),
+            ..Config::default()
+        };
+        let mut source = "";
+        let offer = check_using(&routes, "1.0.0", &key, &mut source, || async {
+            panic!("外网商店可用")
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(offer.store, Some(external));
+        assert_eq!(source, "工具商店 · 外网");
+        local_worker.join().unwrap();
+        external_worker.join().unwrap();
+        assert!(routes.normalize().is_err());
         for (current, promote) in [("1.2.3-beta.2", true), ("1.2.4-beta.1", false)] {
             let (url, worker) = serve(200, files.clone(), if promote { 4 } else { 1 });
-            let release = store_promotion(&url, &Version::parse(current).unwrap(), &key)
-                .await
-                .unwrap();
+            let release = store_promotion(
+                store::Endpoint {
+                    root: &url,
+                    local: true,
+                },
+                &Version::parse(current).unwrap(),
+                &key,
+            )
+            .await
+            .unwrap();
             assert_eq!(release.is_some(), promote);
             if let Some(mut stable) = release {
                 let config = Config {
                     channel: Channel::Beta,
                     store_url: url,
+                    external_store_url: String::new(),
                     ..Config::default()
                 };
                 assert_eq!(check_origin(&config, &stable).unwrap(), Channel::Stable);
@@ -705,6 +849,7 @@ pub(super) mod tests {
             let (url, worker) = serve(200, files.clone(), if current == "1.0.0" { 4 } else { 1 });
             let config = Config {
                 store_url: url,
+                external_store_url: String::new(),
                 ..Default::default()
             };
             let result = check_using(&config, current, &key, &mut "", || async {
@@ -722,6 +867,7 @@ pub(super) mod tests {
             let result = check_using(
                 &Config {
                     store_url: url,
+                    external_store_url: String::new(),
                     ..Default::default()
                 },
                 "1.0.0",
@@ -741,6 +887,7 @@ pub(super) mod tests {
         assert!(check_using(
             &Config {
                 store_url: url,
+                external_store_url: String::new(),
                 ..Default::default()
             },
             "1.0.0",
@@ -779,6 +926,8 @@ pub(super) mod tests {
         };
         assert!(config.url(RELEASES).is_err());
         config.store_url.clear();
+        assert!(config.clone().normalize().is_ok());
+        config.external_store_url.clear();
         assert!(config.normalize().is_err());
         assert_ne!(Channel::Beta.key(), Channel::Stable.key());
         for text in [
@@ -851,7 +1000,10 @@ pub(super) mod tests {
             let (url, worker) = server(body, declared, 10);
             let directory = tempfile::tempdir().unwrap();
             let result = store::download(
-                &url,
+                store::Endpoint {
+                    root: &url,
+                    local: true,
+                },
                 &release,
                 &directory.path().join("setup.exe"),
                 &CancellationToken::new(),
@@ -871,7 +1023,10 @@ pub(super) mod tests {
         cancel.cancel();
         let directory = tempfile::tempdir().unwrap();
         let error = store::download(
-            &format!("http://{}", listener.local_addr().unwrap()),
+            store::Endpoint {
+                root: &format!("http://{}", listener.local_addr().unwrap()),
+                local: true,
+            },
             &release,
             &directory.path().join("setup.exe"),
             &cancel,

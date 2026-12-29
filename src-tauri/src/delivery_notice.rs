@@ -22,6 +22,15 @@ pub struct Pending {
 pub struct DeliveryNotices(Mutex<Vec<Pending>>);
 
 impl DeliveryNotices {
+    // 下一次明确触发替换未执行的失败提示，部分执行回执必须由用户确认。
+    pub fn clear_failures(&self, library: &str, epoch: u64) -> bool {
+        let mut items = self.0.lock().unwrap();
+        let before = items.len();
+        items.retain(|item| {
+            item.library_id != library || item.session_epoch != epoch || item.status != "failed"
+        });
+        items.len() != before
+    }
     pub fn push(&self, notice: Pending) {
         let mut items = self.0.lock().unwrap();
         // 未开始投递的相同失败回执只保留最新一条，避免连续失败在底栏堆积延长显示。
@@ -106,6 +115,15 @@ mod tests {
             }),
         });
         assert!(notices.remaining(7, "b", 3).is_err());
+        notices.push(Pending {
+            id: 8,
+            status: "failed".into(),
+            remaining: None,
+            ..notices.list("a", 3)[0].clone()
+        });
+        assert!(!notices.clear_failures("a", 4));
+        assert!(notices.clear_failures("a", 3));
+        assert_eq!(notices.list("a", 3).len(), 1);
         assert!(notices.remaining(7, "a", 4).is_err());
         notices.consume(7, &[2], 1);
         assert!(notices.list("a", 3)[0]

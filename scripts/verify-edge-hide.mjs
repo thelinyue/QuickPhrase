@@ -292,16 +292,19 @@ try {
         const x = side === 'right' ? e.work.right - 12 : e.work.left + 12, y = e.rect.top + 130;
         const returned = await control('leave-reenter', { handle: handles.main, awayX, awayY, x, y });
         assert.equal(returned.pointerError, 0, '必须在开始收起后成功移回');
-        const first = returned.trace[0].rect;
-        assert.notEqual(first.left, e.rect.left, '必须已开始收起');
-        assert.notEqual(first.left, h.rect.left, '必须尚未完全收起');
+        const first = returned.trace[0].clip;
+        assert.ok(first.right - first.left < e.rect.right - e.rect.left, '必须已开始收起');
+        assert.ok(first.right - first.left > h.clip.right - h.clip.left, '必须尚未完全收起');
         await delay(400);
         const s = await control('trace-stop');
         snapshots.push({ name: 'reenter-' + side, wait, expanded: e, trace: s.trace });
         assert.deepEqual(s.cursor, { x, y }, '鼠标被外部操作移动，当前采样无效');
-        assert.deepEqual(main(s).rect, e.rect, '移回窗口后不应等待边条延时');
+        assert.equal(main(s).clipped, false, '移回窗口后不应等待边条延时');
         // 允许已经排队的一帧结束，但收起不得越过位于窗口内的鼠标。
-        for (const sample of s.trace) assert.ok(side === 'right' ? sample.rect.left < x : sample.rect.right > x, '收起动画不能从鼠标下方缩走');
+        for (const sample of s.trace) {
+          assert.deepEqual(sample.rect, e.rect, '动画期间窗口位置和尺寸应固定');
+          assert.ok(sample.clip.left <= x && x < sample.clip.right, '收起动画不能从鼠标下方缩走');
+        }
         for (const dx of [-3, 0, 3, 0]) {
           await control('pointer', { x: x + dx, y: y + 10 }); await delay(200);
           assert.deepEqual(main(await inspect()).rect, e.rect, '持续停留及移动不能收回');
@@ -346,22 +349,25 @@ try {
       const foreground = (await inspect()).foreground;
       await atEdge(side); await delay(200); await away(); await delay(550); await hidden(side);
       await atEdge(side); await delay(200); const early = main(await inspect()); assert.deepEqual(early.rect, h.rect);
-      const e = await expanded(side); assert.equal(e.rect.right - e.rect.left, width); assert.equal((await inspect()).foreground, foreground);
+      const e = await expanded(side); assert.deepEqual(e.rect, h.rect); assert.equal(e.rect.right - e.rect.left, width); assert.equal((await inspect()).foreground, foreground);
       snapshots.push({ name: side, hidden: h, expanded: e }); await away(); await hidden(side);
     });
     await check(side + '展开过程中快速移入话术区不会反向收回，停留和小幅移动保持展开', async () => {
       await drag(side); const h = await hidden(side);
       await atEdge(side);
-      const opening = await poll(async () => { const m = main(await inspect()); return m.rect.left !== h.rect.left && m; }, '开始展开');
+      const visibleWidth = m => m.clip.right - m.clip.left;
+      const opening = await poll(async () => { const m = main(await inspect()); return visibleWidth(m) > visibleWidth(h) && m; }, '开始展开');
       const x = side === 'right' ? h.work.right - (h.clientRect.right - h.clientRect.left) + 24 : h.work.left + (h.clientRect.right - h.clientRect.left) - 24;
       const y = h.rect.top + 130;
       assert.ok(x < opening.clip.left || x >= opening.clip.right, '移入点应领先于当前展开动画');
       await control('pointer', { x, y });
-      const frames = []; let previous = opening.rect.left;
+      const frames = []; let previous = visibleWidth(opening);
       for (let n = 0; n < 20; n++) {
         const m = main(await inspect()); frames.push(m);
-        assert.ok(side === 'right' ? m.rect.left <= previous : m.rect.left >= previous, '进入即将展开的话术区域不能让动画反向收回');
-        previous = m.rect.left;
+        assert.deepEqual(m.rect, h.rect, '收起和展开只改变裁剪，不能把窗口移入另一块屏幕');
+        assert.equal(m.dpi, h.dpi);
+        assert.ok(visibleWidth(m) >= previous, '进入即将展开的话术区域不能让动画反向收回');
+        previous = visibleWidth(m);
       }
       const e = await expanded(side);
       for (const dx of [-6, 0, 6, 0]) { await control('pointer', { x: x + dx, y: y + 6 }); await delay(250); assert.deepEqual(main(await inspect()).rect, e.rect); }
@@ -564,7 +570,12 @@ try {
     const clientSize = async () => { const m = main(await inspect()); return { width: m.clientRect.right * 96 / m.dpi, height: m.clientRect.bottom * 96 / m.dpi }; };
     const savedSize = async () => { const { width, height } = JSON.parse(await fs.readFile(sizeFile, 'utf8')); return { width, height }; };
     const restart = async expected => {
-      await invoke('window_action', { action: 'exit' }); await poll(() => app.exitCode !== null, '退出保存');
+      // WebView 可能在退出命令的 IPC 回包前销毁，以进程正常退出和重启后的实测尺寸确认保存。
+      await invoke('window_action', { action: 'exit' }).catch(error => {
+        if (!String(error).includes('Target page, context or browser has been closed')) throw error;
+      });
+      await poll(() => app.exitCode !== null, '退出保存');
+      assert.equal(app.exitCode, 0);
       await browser.close(); await control('minimize'); await startApp();
       await invoke('window_action', { action: 'show' }); await delay(350);
       assert.deepEqual(await clientSize(), expected, '重启后的逻辑客户区宽高必须一致');

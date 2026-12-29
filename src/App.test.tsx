@@ -91,7 +91,9 @@ it('发送前的焦点恢复失败在底栏直接显示原因', async () => {
   view();
   fireEvent.click(screen.getByRole('button', { name: '直接发送 A' }));
   const alert = await screen.findByRole('alert');
-  expect(alert.textContent).toContain('无法恢复输入焦点');
+  expect(alert.textContent).toContain('请检查聊天输入框');
+  fireEvent.click(screen.getByRole('button', { name: '查看投递详情 A' }));
+  expect((await screen.findByRole('region', { name: '提示详情' })).textContent).toContain('无法恢复输入焦点');
   expect(alert.textContent).not.toContain('Error:');
 });
 
@@ -267,7 +269,7 @@ it('主窗口显示插入及快捷键投递的占用程序提示', async () => {
   expect(screen.getByRole('alert').textContent).toContain(`${message} 快捷键`);
 });
 
-it('直接发送立即反馈，在当前调用返回前忽略重复触发并显示具体原因', async () => {
+it('直接发送仅图标反馈，在当前调用返回前忽略重复触发并显示具体原因', async () => {
   let finish!: (report: unknown) => void;
   const delivery = new Promise(resolve => { finish = resolve; });
   vi.mocked(call).mockImplementation(async name => {
@@ -278,7 +280,9 @@ it('直接发送立即反馈，在当前调用返回前忽略重复触发并显�
   view();
   const button = document.querySelector<HTMLButtonElement>('[data-row="A"] .row-send')!;
   fireEvent.click(button);
-  expect(screen.getByRole('status').textContent).toContain('正在发送话术');
+  expect(button.hasAttribute('title')).toBe(false);
+  expect(button.closest('[data-row]')?.getAttribute('data-action')).toBe('working');
+  expect(screen.queryByRole('status')).toBeNull();
   await waitFor(() => expect(call).toHaveBeenCalledWith('deliver_content', expect.objectContaining({ mode: 'send' })));
   act(() => callbacks.get('delivery-busy')!({ payload: false }));
   expect(button.disabled).toBe(true);
@@ -287,6 +291,36 @@ it('直接发送立即反馈，在当前调用返回前忽略重复触发并显�
   await act(async () => finish({ status: 'interrupted', error: '目标未确认文字粘贴' }));
   expect(screen.getByRole('alert').textContent).toContain('目标未确认文字粘贴');
   expect(button.disabled).toBe(false);
+  expect(button.getAttribute('aria-label')).toContain('查看投递详情');
+  fireEvent.click(button);
+  await screen.findByRole('region', { name: '提示详情' });
+  expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'deliver_content')).toHaveLength(1);
+  act(() => callbacks.get('delivery-session-changed')!({ payload: null }));
+  expect(button.getAttribute('aria-label')).toBe('直接发送 A');
+  expect(screen.getByRole('alert')).toBeTruthy();
+});
+
+it('点击最新一条失败的感叹号只查看本次回执，关闭后仍可核对之前的中断', async () => {
+  const rows = [
+    { id: 1, recipient: 'main', status: 'interrupted', message: '之前的中断' },
+    { id: 2, recipient: 'main', status: 'failed', message: '目标窗口已失效，请重新选择。' },
+  ];
+  vi.mocked(call).mockImplementation(async name => {
+    if (name === 'pending_delivery_notices') return [...rows];
+    if (name === 'dismiss_delivery_notice') rows.pop();
+    if (name === 'deliver_content') return { status: 'failed', noticeStored: true, noticeId: 2 };
+    return name === 'search_scoped_content' ? [] : null;
+  });
+  view();
+  const button = screen.getByRole('button', { name: '直接发送 A' });
+  fireEvent.click(button);
+  await screen.findByText('请选择聊天窗口');
+  fireEvent.click(button);
+  await screen.findByText('目标窗口已失效，请重新选择。');
+  fireEvent.click(screen.getByRole('button', { name: '关闭提示' }));
+  await screen.findByText('之前的中断');
+  expect(call).toHaveBeenCalledWith('dismiss_delivery_notice', { id: 2 });
+  expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'deliver_content')).toHaveLength(1);
 });
 
 it('未执行的回执不能借用另一条部分执行警告的标题', async () => {
@@ -326,11 +360,12 @@ it('无法读取投递结果时，收起摘要也直接提醒检查目标', asyn
   expect((await screen.findByRole('alert')).textContent).toContain('请核对聊天窗口');
 });
 
-it('等待进度和停止按钮不被上一次的短暂成功提示遮住', async () => {
+it('快速插入仅显示对勾，剪贴板等待时可停止', async () => {
   view();
   await waitFor(() => expect(callbacks.has('delivery-progress')).toBe(true));
   fireEvent.click(document.querySelector('[data-row="A"]')!);
-  expect((await screen.findByRole('status')).textContent).toContain('已提交插入');
+  await waitFor(() => expect(document.querySelector('[data-row="A"]')?.getAttribute('data-action')).toBe('submitted'));
+  expect(screen.queryByRole('status')).toBeNull();
   act(() => callbacks.get('delivery-progress')!({ payload: { operation: 9, sequence: 1, recipient: 'main', waiting: true } }));
   expect(screen.getByRole('status').textContent).toContain('等待剪贴板释放');
   fireEvent.click(screen.getByRole('button', { name: '停止' }));

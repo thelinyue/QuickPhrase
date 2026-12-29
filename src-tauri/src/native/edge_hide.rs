@@ -65,6 +65,8 @@ impl Anchor {
             dpi,
         })
     }
+    // 虚拟滑动矩形只用于计算裁剪与命中。真实 HWND 固定在 expanded，避免移入相邻
+    // 高 DPI 屏幕后 Windows 发送 WM_DPICHANGED，导致窗口放大、回弹和记忆位置漂移。
     fn rect(self, progress: f64) -> RECT {
         let x = (f64::from(self.expanded.left)
             + f64::from(self.hidden_x - self.expanded.left) * progress)
@@ -99,7 +101,7 @@ impl Anchor {
             }
         }
     }
-    /// 用原生实际位置还原已显示的进度；界面线程忙时，动画时钟可能领先于屏幕上的窗口。
+    /// 用界面线程已应用的虚拟帧还原进度，避免动画反向时跳过尚未渲染的帧。
     fn progress(self, current: RECT) -> f64 {
         if current.left == self.hidden_x {
             1.0
@@ -184,7 +186,7 @@ pub(super) struct EdgeHide {
     anchor: Option<Anchor>,
     motion: Motion,
     moving: bool,
-    last_rect: Option<RECT>,
+    last_frame: Option<RECT>,
     pending: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
     /// 显式唤起还可能发生在上一帧移动未完成时，保留意图到界面线程回执之后。
@@ -221,7 +223,7 @@ impl EdgeHide {
     }
     pub fn strip(&self) -> Option<(bool, bool)> {
         self.anchor
-            .filter(|a| self.motion.hidden && self.last_rect.is_some_and(|r| r.left == a.hidden_x))
+            .filter(|a| self.motion.hidden && self.last_frame.is_some_and(|r| r.left == a.hidden_x))
             .map(|a| (a.hidden_x < a.expanded.left, self.hovering))
     }
     pub fn edge_side(&self) -> Option<bool> {
@@ -252,13 +254,12 @@ impl EdgeHide {
         fallback: RECT,
         raise: bool,
     ) {
-        if self.last_rect == Some(rect) && clip.is_some() && !raise {
-            return;
-        }
         let Some(app) = state.app.get() else {
             return;
         };
-        self.last_rect = Some(rect);
+        let only_clip = self.last_frame.is_some() && self.anchor.is_some() && !raise;
+        self.last_frame = Some(rect);
+        let rect = self.anchor.map_or(rect, |anchor| anchor.expanded);
         // 贴边期间边条和展开面板临时置顶，避免被正在使用的软件挡住。
         // 清除贴边锚点后恢复用户的置顶选择，不改写设置或抢走输入焦点。
         let pinned = state.settings.read().unwrap().pinned;
@@ -293,20 +294,21 @@ impl EdgeHide {
             }
             // 区域成功后由 Windows 持有；失败时恢复完整窗口，不让用户困在不可见边条里。
             let moved = clipped
-                && SetWindowPos(
-                    main,
-                    Some(if topmost {
-                        HWND_TOPMOST
-                    } else {
-                        HWND_NOTOPMOST
-                    }),
-                    rect.left,
-                    rect.top,
-                    0,
-                    0,
-                    flags,
-                )
-                .is_ok();
+                && (only_clip
+                    || SetWindowPos(
+                        main,
+                        Some(if topmost {
+                            HWND_TOPMOST
+                        } else {
+                            HWND_NOTOPMOST
+                        }),
+                        rect.left,
+                        rect.top,
+                        0,
+                        0,
+                        flags,
+                    )
+                    .is_ok());
             if !moved {
                 log::error!("贴边窗口显示失败，已尝试恢复完整窗口。");
                 let _ = SetWindowRgn(main, None, true);
@@ -343,7 +345,7 @@ impl EdgeHide {
         self.restore_edge = false;
         self.left_at = None;
         self.reveal = false;
-        self.last_rect = None;
+        self.last_frame = None;
         !self.pending.load(Ordering::Acquire)
     }
 
@@ -353,7 +355,7 @@ impl EdgeHide {
         }
         if self.failed.swap(false, Ordering::AcqRel) {
             self.anchor = None;
-            self.last_rect = None;
+            self.last_frame = None;
             self.motion = Motion::default();
             state.notify_error("贴边隐藏暂未生效，主窗口已恢复；可重新拖到边缘再试。".into());
         }
@@ -380,7 +382,7 @@ impl EdgeHide {
             if self.anchor.take().is_some() {
                 self.place(state, main, rect, None, rect, false);
                 self.motion = Motion::default();
-                self.last_rect = None;
+                self.last_frame = None;
             }
             self.moving = true;
             return;
@@ -424,7 +426,7 @@ impl EdgeHide {
                 };
                 self.shared_edge = !MonitorFromPoint(point, MONITOR_DEFAULTTONULL).is_invalid();
             }
-            self.last_rect = None;
+            self.last_frame = None;
         }
         let Some(anchor) = self.anchor else {
             self.reveal = false;
@@ -440,10 +442,10 @@ impl EdgeHide {
             self.clear(state, main);
             return;
         }
-        if self.last_rect.is_some_and(|expected| expected != rect) {
+        if self.last_frame.is_some() && rect != anchor.expanded {
             self.anchor = None;
             self.place(state, main, rect, None, rect, false);
-            self.last_rect = None;
+            self.last_frame = None;
             self.motion = Motion::default();
             return;
         }
@@ -454,7 +456,8 @@ impl EdgeHide {
         // 原生缩放边框可能超出工作区，Windows 实际命中时仍视作停留在展开面板内。
         let pointer_on_main =
             contains(rect, pointer) && GetAncestor(WindowFromPoint(pointer), GA_ROOT) == main;
-        let inside = contains(anchor.hover_region(rect, self.motion.hidden), pointer)
+        let rendered = self.last_frame.unwrap_or(anchor.expanded);
+        let inside = contains(anchor.hover_region(rendered, self.motion.hidden), pointer)
             || (!self.motion.hidden && pointer_on_main);
         let preview_open = state.preview.lock().unwrap().source == main.0 as i64
             && state
@@ -504,13 +507,13 @@ impl EdgeHide {
             blocked || grace,
             foreground == main,
             delay,
-            anchor.progress(rect),
+            anchor.progress(rendered),
         );
         let raise = (was_hidden && !self.motion.hidden)
             || GetWindowLongPtrW(main, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize == 0;
         let next = anchor.rect(progress);
         // 展开首帧的位置可能尚未变化，层级更新仍必须排入同一界面队列。
-        if self.last_rect != Some(next) || raise {
+        if self.last_frame != Some(next) || raise {
             self.place(
                 state,
                 main,

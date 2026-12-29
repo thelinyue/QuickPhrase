@@ -24,7 +24,7 @@ async function mount(status = initial) {
   vi.mocked(call).mockResolvedValue(status);
   render(<UpdateSettings />);
   fireEvent.click(await screen.findByRole('button', { name: '更新设置' }));
-  await screen.findByRole('combobox', { name: '下载线路' });
+  await screen.findByRole('combobox', { name: status.config.channel === 'beta' ? '更新通道' : '下载线路' });
 }
 function publish(patch: Partial<UpdateStatus>) { act(() => updates.forEach(update => update({ payload: { ...initial, revision: 2, ...patch } }))); }
 
@@ -239,6 +239,20 @@ it('提醒等待弹窗关闭，同一版本去重且更高版本可再次提醒'
   } finally { existing.remove(); }
 });
 
+it('仅外网访问时先保存再检测，拒绝明文外网地址', async () => {
+  await mount({ ...initial, config: { ...initial.config, channel: 'beta', storeUrl: '' } });
+  vi.mocked(call).mockImplementation(async (name, args) => name === 'probe_update_store' ? '工具商店 · 外网' : { ...initial, config: args?.config, revision: 2 });
+  const address = screen.getByLabelText('外网地址');
+  fireEvent.change(address, { target: { value: 'http://store.test' } });
+  fireEvent.click(screen.getByText('检测连接'));
+  await screen.findByText(/外网地址请使用/);
+  expect(call).not.toHaveBeenCalledWith('probe_update_store');
+  fireEvent.change(address, { target: { value: 'https://store.test' } });
+  fireEvent.click(screen.getByText('检测连接'));
+  await screen.findByText('工具商店 · 外网');
+  expect(call).toHaveBeenCalledWith('save_update_config', { config: expect.objectContaining({ externalStoreUrl: 'https://store.test' }) });
+});
+
 it('Beta 通道只显示商店地址，清空地址不能提交检查', async () => {
   await mount({ ...initial, config: { ...initial.config, storeUrl: 'https://store.example/' } });
   vi.mocked(call).mockImplementation(async (name, args) => name === 'save_update_config' ? { ...initial, config: args?.config, revision: 2 } : initial);
@@ -246,7 +260,7 @@ it('Beta 通道只显示商店地址，清空地址不能提交检查', async ()
   fireEvent.change(screen.getByLabelText('更新通道'), { target: { value: 'beta' } });
   await waitFor(() => expect(call).toHaveBeenCalledWith('save_update_config', { config: expect.objectContaining({ channel: 'beta' }) }));
   expect(screen.queryByLabelText('下载线路')).toBeNull();
-  fireEvent.change(screen.getByLabelText('工具商店'), { target: { value: '' } });
+  fireEvent.change(screen.getByLabelText('局域网地址'), { target: { value: '' } });
   fireEvent.click(screen.getByRole('button', { name: '检查 Beta 版' }));
   await screen.findByText('Beta 更新仅来自工具商店，请先填写商店地址。');
   expect(call).not.toHaveBeenCalledWith('check_update');

@@ -30,7 +30,7 @@ import { deliveryClick, useDeliveryButtons } from './useDeliveryButtons';
 import { usePhraseClicks } from './usePhraseClicks';
 import { usePhraseDrag } from './usePhraseDrag';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
-import { showDoubleLine, categoryLabel, deliverySuccess, contentKey, searchHitKey, searchDeliveryKey, labelOf, type CompanyView, type Category, type DeliveryReport, type Library, type LinkedFile, type Phrase, type SearchHit, type TargetContext, type TeamView } from './types';
+import { showDoubleLine, categoryLabel, deliverySummary, contentKey, searchHitKey, searchDeliveryKey, labelOf, type CompanyView, type Category, type DeliveryReport, type Library, type LinkedFile, type Phrase, type SearchHit, type TargetContext, type TeamView } from './types';
 
 type MenuItem = { checked?: boolean; label: string; action: () => unknown; enabled?: boolean; nextPage?: boolean; danger?: boolean; editor?: boolean; setting?: never }
   | { label: string; setting: 'showCommon' | 'showSearch' } | null;
@@ -110,7 +110,8 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const [menu, setMenu] = useState<Menu | null>(null); const [dialog, setDialog] = useState<DialogSpec | null>(null);
   const notices = useNotices(); const setMessage = notices.error;
   const deliveryProgress = useDeliveryProgress('main');
-  const [sending, setSending] = useState<string | null>(null);
+  const [issue, setIssue] = useState<{ scope: string; id?: number; message: string; status: 'failed' | 'interrupted' }>();
+  const [openRequest, setOpenRequest] = useState(0);
   const noticeScope = JSON.stringify([privateLibrary.libraryId, teamStatus.server, teamStatus.user?.id, teamStatus.sessionEpoch]);
   const renameScope = JSON.stringify([noticeScope, teamId, kind, root, fileCategory]);
   const [rename, setRename] = useState<{ id: string; scope: string }>();
@@ -125,12 +126,13 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   useEffect(() => {
     if (guideError) { setMessage(guideError); consumeGuideError?.(''); }
   }, [guideError, consumeGuideError, setMessage]);
-  const pendingDelivery = pendingDeliveries.items[0];
-  const showSending = sending === noticeScope;
-  const showPending = !deliveryProgress.waiting && !showSending && !!pendingDelivery && (pendingDelivery.status === 'interrupted' || (!pendingDeliveries.problem && notices.current?.kind !== 'warning'));
-  const showDeliveryProblem = !deliveryProgress.waiting && !showSending && !showPending && !!pendingDeliveries.problem && notices.current?.kind !== 'warning';
+  const currentIssue = issue?.scope === noticeScope ? issue : undefined;
+  const matchingNotice = currentIssue?.id ? pendingDeliveries.items.find(item => item.id === currentIssue.id) : currentIssue;
+  const pendingDelivery = matchingNotice ?? pendingDeliveries.items[0];
+  const showPending = !deliveryProgress.waiting && !!pendingDelivery && (!!matchingNotice || pendingDelivery.status === 'interrupted' || (!pendingDeliveries.problem && notices.current?.kind !== 'warning'));
+  const showDeliveryProblem = !deliveryProgress.waiting && !showPending && !!pendingDeliveries.problem && notices.current?.kind !== 'warning';
   const showProgress = !!deliveryProgress.waiting;
-  const activeNotice = showPending ? { message: pendingDelivery.message, kind: pendingDelivery.status === 'interrupted' ? 'warning' as const : 'error' as const, title: pendingDelivery.status === 'interrupted' ? pendingDelivery.message.split('。')[0] : undefined } : showDeliveryProblem ? { message: pendingDeliveries.problem, kind: 'warning' as const, title: '请核对聊天窗口' } : showProgress ? undefined : notices.current;
+  const activeNotice = showPending ? { message: pendingDelivery.message, kind: pendingDelivery.status === 'interrupted' ? 'warning' as const : 'error' as const, title: deliverySummary(pendingDelivery.message, pendingDelivery.status) } : showDeliveryProblem ? { message: pendingDeliveries.problem, kind: 'warning' as const, title: '请核对聊天窗口' } : showProgress ? undefined : notices.current;
   // 选择云文件时固定账号、库和分类，后续切换不能把附件保存到另一个目标。
   const [cloudTarget, setCloudTarget] = useState<{ epoch: number; server: string; userId: string; libraryId?: string; teamId: string; lifecycle?: number; categoryId: string; groupId: string } | null>(null);
   const cloudAvailable = !!teamStatus.companyFiles && !!teamStatus.user && !teamStatus.offline && !teamStatus.user.mustChangePassword && scopeCanEdit && (!teamId || teamStatus.teams.some(t => t.teamId === teamId && t.editable));
@@ -189,10 +191,11 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const panelSide = followEnabled ? settings.dockSide : leftSide ? 'left' : 'right';
   const directionLabel = followEnabled ? (panelSide === 'left' ? '切换到右侧吸附' : '切换到左侧吸附') : (leftSide ? '移到屏幕右侧' : '移到屏幕左侧');
   const needsTarget = targetStatus === '请先点击输入框' || targetStatus === '目标已切换，请重新选择';
-  const [operationRow, setOperationRow] = useState<{ key: string; scope: string; state: 'working' | 'submitted' | 'interrupted' }>();
+  const [operationRow, setOperationRow] = useState<{ key: string; scope: string; state: 'working' | DeliveryReport['status'] }>();
   useEffect(() => {
-    if (operationRow?.state !== 'submitted') return;
-    const timer = setTimeout(() => setOperationRow(undefined), 700);
+    if (!operationRow || operationRow.state === 'working') return;
+    const duration = { submitted: 600, failed: 2000, interrupted: 3000 }[operationRow.state];
+    const timer = setTimeout(() => setOperationRow(undefined), duration);
     return () => clearTimeout(timer);
   }, [operationRow]);
   libraryRef.current = { ...library, settings };
@@ -349,8 +352,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     if (localBusyRef.current || nativeBusyRef.current || sorting) return;
     const session = searchSession.current;
     localBusyRef.current = true; setLocalBusy(true); const scope = noticeScopeRef.current;
-    if (mode === 'send') setSending(scope);
-    const sendProblem = (message: string, warning: boolean) => notices.show(message.replace(/^Error: /, ''), warning ? 'warning' : 'error');
+    setIssue(undefined); setOpenRequest(0);
     const visibleKey = fixedTarget === undefined && kind === 'phrase' && !id.startsWith('team:') && !id.startsWith('private:') && !id.startsWith('member:') ? results.find(hit => hit.id === id)?.privateKey || (libraryRef.current.phrases.find(p => p.id === id) ? contentKey(libraryRef.current.phrases.find(p => p.id === id)!) : id) : id;
     const current = { key: visibleKey, scope };
     setOperationRow({ ...current, state: 'working' });
@@ -361,29 +363,30 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       if (!target && (!mainPhraseSend || fixedTarget === null)) throw new Error('请先聚焦目标输入区，再返回闪语使用话术。');
       const report = await call<DeliveryReport>('deliver_content', { id: visibleKey, kind, mode, ...(target ? { target } : {}), ...(click ? { ticket: click.ticket } : {}), ...(triggerKey ? { triggerKey } : {}) });
       if (scope !== noticeScopeRef.current) return;
-      setOperationRow(report.status === 'failed' ? undefined : { ...current, state: report.status });
+      setOperationRow({ ...current, state: report.status });
       if (report.noticeStored) void pendingDeliveries.refresh();
       if (report.status !== 'submitted' && usage && session === searchSession.current) setHistoryActive(true);
       if (report.status === 'submitted') {
-        notices.success(deliverySuccess(report, mode));
         setSelected('');
         if (kind === 'file') setSelectedFiles([]);
         if (settings.exitSearch) clearSearch();
         if (usage) void history.record(usage);
         if (session !== undefined) finishSearch(session);
       }
-      else if (!report.noticeStored && mode === 'send') sendProblem(report.error || '请检查目标输入区和已发送内容。', report.status === 'interrupted');
-      else if (!report.noticeStored && report.status === 'interrupted') notices.show(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '已中断，请核对聊天窗口');
-      else if (!report.noticeStored) setMessage(report.error || '操作已停止');
+      else {
+        if (!report.noticeStored || report.noticeId) {
+          setIssue({ scope, id: report.noticeId, status: report.status, message: report.error || '请检查目标输入区和已发送内容。' });
+        }
+      }
     } catch (e) {
       if (scope === noticeScopeRef.current) {
         if (usage && session === searchSession.current) setHistoryActive(true);
-        if (mode === 'send') sendProblem(String(e), false); else setMessage(String(e));
+        setOperationRow({ ...current, state: 'failed' });
+        setIssue({ scope, status: 'failed', message: String(e).replace(/^Error: /, '') });
       }
     } finally {
       setOperationRow(row => row?.state === 'working' ? undefined : row);
       localBusyRef.current = false; setLocalBusy(false);
-      if (mode === 'send') setSending(null);
     }
   }, [settings.exitSearch, results, history.record, searchScope, searchStamp, sorting]);
   const phraseClicks = usePhraseClicks({
@@ -424,7 +427,12 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     // Windows 切换前台窗口时 WebView 可能仍报告 DOM 有焦点，以原生窗口失焦补齐收起并清除话术选中态。
     void listen('tauri://blur', () => { setHistoryActive(false); setSelected(''); phraseClicks.blur(); }, { target: { kind: 'Window', label: 'main' } }).then(un => disposed ? un() : unlisteners.push(un));
     on<[boolean, [boolean, boolean] | null]>('standalone-layout', ([left, edge]) => { setLeftSide(left); setStrip(edge); });
-    on<string>('delivery-target-status', setTargetStatus);
+    const clearRow = () => {
+      setOperationRow(row => row?.state === 'working' ? row : undefined);
+      setIssue(previous => previous?.status === 'failed' && !previous.id ? undefined : previous);
+    };
+    on<string>('delivery-target-status', status => { setTargetStatus(status); clearRow(); });
+    on<void>('delivery-session-changed', clearRow);
     void call<string>('delivery_target_status').then(value => { if (!disposed) setTargetStatus(current => current || value); }).catch(() => {});
     on<string>('native-error', setMessage); on<boolean>('delivery-busy', value => { nativeBusyRef.current = value; setNativeBusy(value); });
     void call<string | null>('native_status').then(e => { if (e) setMessage(e); });
@@ -814,7 +822,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     const specialSource = hit?.sourceLabel ?? (p?.contentRef?.source === 'team' ? teamView?.team.name : undefined);
     const path = p && (specialSource || p.contentRef?.source === 'member')
       ? [specialSource, categoryNames.get(p.rootId), categoryNames.get(p.groupId || '')].filter(Boolean).join(' / ') : undefined;
-    return <PhraseRow canReorder={canReorder} previewSource={hit?.previewSource || path} material={materials.get(f?.cloud?.assetId || deliveryKey)} source={hit?.sourceLabel} snippet={hit?.snippet} action={operationRow?.scope === noticeScope && operationRow.key === deliveryKey ? operationRow.state : undefined} key={hit ? searchHitKey(hit) : id} deliveryKey={sorting ? undefined : deliveryKey} onCopy={needsTarget && p ? () => run(() => copyPhrase(deliveryKey)) : undefined} sendDirection={panelSide === 'left' ? 'right' : 'left'} phrase={p || undefined} file={f || undefined} index={index} settings={settings} selected={isSearch ? index === searchIndex : f ? selectedFiles.includes(id) : selected === id || phraseClicks.highlighted.includes(deliveryKey)} query={isSearch ? [query, hit?.matched].filter(Boolean).join(' ') : undefined} busy={busy || sorting || (isSearch && searchPending)} reorder={reorder}
+    return <PhraseRow onInspect={() => setOpenRequest(value => value + 1)} canReorder={canReorder} previewSource={hit?.previewSource || path} material={materials.get(f?.cloud?.assetId || deliveryKey)} source={hit?.sourceLabel} snippet={hit?.snippet} action={operationRow?.scope === noticeScope && operationRow.key === deliveryKey ? operationRow.state : undefined} key={hit ? searchHitKey(hit) : id} deliveryKey={sorting ? undefined : deliveryKey} onCopy={needsTarget && p ? () => run(() => copyPhrase(deliveryKey)) : undefined} sendDirection={panelSide === 'left' ? 'right' : 'left'} phrase={p || undefined} file={f || undefined} index={index} settings={settings} selected={isSearch ? index === searchIndex : f ? selectedFiles.includes(id) : selected === id || phraseClicks.highlighted.includes(deliveryKey)} query={isSearch ? [query, hit?.matched].filter(Boolean).join(' ') : undefined} busy={busy || sorting || (isSearch && searchPending)} reorder={reorder}
       onPhraseClick={ordinaryPhrase ? detail => { setSelected(''); phraseClicks.press(deliveryKey, detail, p?.ready === false); } : undefined}
       onSelect={e => { if (f && !isSearch) selectFile(f, e); else setSelected(id); if (isSearch) setSearchIndex(index); }} onDeliver={(mode, triggerKey) => { if (isSearch && searchGuard.current.pending) return; if (ordinaryPhrase) phraseClicks.cancel(); void deliver(deliveryKey, f ? 'file' : 'phrase', mode, triggerKey, isSearch ? searchUsage() : undefined); }} onContext={e => { if (isSearch && searchPending) { e.preventDefault(); return; } p ? phraseMenu(p, e, isSearch) : fileMenu(f!, e, isSearch); }} />;
   };
@@ -971,7 +979,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     {searchVisible && historyActive && <div className="search-backdrop" aria-hidden="true" />}
     {showingResults && <section className="search-panel" aria-label="搜索结果"><header><span>搜索结果{!searchPending && !searchFailed && <small className="search-result-count">{results.length}</small>}</span><IconButton aria-label="关闭搜索" onClick={clearSearch}><Icon name="close" /></IconButton></header><div id="search-results" onFocus={focusRow} role="listbox" aria-label="搜索结果" aria-busy={searchPending && !searchFailed}>{results.length ? <SearchResults doubleLine={doubleLine} selectedIndex={searchIndex} results={results} renderRow={(hit, i) => row(hit.phrase, hit.file, i, true, hit)} /> : <div className="no-results">{searchFailed ? '搜索失败，请重新输入关键词' : searchPending ? '正在搜索…' : '没有找到匹配的内容'}</div>}</div></section>}
     {(settings.showCommon || searchVisible) && <div ref={floatingToolsRef} className="main-floating-tools">
-    {settings.showCommon && !(searchVisible && historyActive) && <CommonPhraseBar key={privateLibrary.libraryId} library={library} scope={noticeScope} busy={busy} onDeliver={(id, mode, triggerKey, target) => deliver(id, 'common', mode, triggerKey, undefined, target)} onError={setMessage} />}
+    {settings.showCommon && !(searchVisible && historyActive) && <CommonPhraseBar submitted={operationRow?.scope === noticeScope && operationRow.state === 'submitted' ? operationRow.key : undefined} key={privateLibrary.libraryId} library={library} scope={noticeScope} busy={busy} onDeliver={(id, mode, triggerKey, target) => deliver(id, 'common', mode, triggerKey, undefined, target)} onError={setMessage} />}
     {searchVisible && historyActive && !query.trim() && <SearchHistoryBar presentation="main" items={history.items} clearing={history.clearing} onSelect={chooseHistory} onClear={() => run(history.confirmClear)} />}
     {searchVisible && <div className="search-bar" id="search-bar"><Icon name="search" /><input ref={searchRef} data-shortcut-search aria-label="搜索话术、文件" aria-controls={historyActive && query.trim() ? 'search-results' : undefined} aria-activedescendant={historyActive && !searchPending && results[searchIndex] ? 'search-option-' + searchIndex : undefined} placeholder="搜索话术、文件" value={query} onChange={e => { setHistoryActive(true); setQuery(e.target.value); setSearchIndex(0); setSearching(!!e.target.value.trim()); }} onCompositionStart={() => { composing.current = true; setSearching(true); }} onCompositionEnd={e => { composing.current = false; setQuery(e.currentTarget.value); endComposition(v => v + 1); }} onKeyDown={e => {
       if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -983,19 +991,22 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     </div>
     </div>
     <footer className="main-footer"><IconButton aria-label="主菜单" onClick={mainMenu}><Icon name="menu" /></IconButton><IconButton className="display-options-trigger" aria-label="显示选项" title="显示选项" aria-haspopup="menu" aria-expanded={displayOptionsOpen} onClick={displayOptions}><Icon name={settings.showCommon || searchVisible ? 'eye' : 'eye-off'} /></IconButton>
-      {showSending ? <div className="footer-notice" role="status"><span className="footer-notice-summary">{deliveryProgress.summary || '正在发送话术…'}</span></div> : activeNotice || showProgress ? <FooterNotice
+      {activeNotice || showProgress ? <FooterNotice openRequest={showPending && matchingNotice ? openRequest : 0}
         key={showPending ? `pending-${pendingDelivery!.id}` : showDeliveryProblem ? 'delivery-problem' : showProgress ? `progress-${deliveryProgress.waiting!.operation}` : `notice-${notices.current!.id}`}
         message={activeNotice?.message || deliveryProgress.summary} title={activeNotice?.title} kind={activeNotice?.kind || 'progress'}
         persistent={showPending && pendingDelivery?.status === 'interrupted'}
-        count={pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0)}
+        count={pendingDeliveries.items.length + (currentIssue && !currentIssue.id ? 1 : 0) + notices.count + (pendingDeliveries.problem ? 1 : 0)}
         dismiss={() => {
-          if (showPending) void pendingDeliveries.dismiss(pendingDelivery!.id).then(() => {
-            setOperationRow(row => row?.state === 'interrupted' ? undefined : row);
-          }).catch(e => setMessage(String(e)));
+          if (showPending) {
+            const id = pendingDelivery.id;
+            if (id) void pendingDeliveries.dismiss(id).catch(e => setMessage(String(e)));
+            setIssue(undefined); setOpenRequest(0);
+            setOperationRow(row => row?.state === 'interrupted' || row?.state === 'failed' ? undefined : row);
+          }
           else if (showDeliveryProblem) pendingDeliveries.dismissProblem();
           else if (showProgress) deliveryProgress.dismissWaiting();
           else if (notices.current) notices.dismiss(notices.current.id);
-        }} >{showPending && !!pendingDelivery?.remaining && <RemainingSegments notice={pendingDelivery.id} refresh={pendingDeliveries.refresh} />}</FooterNotice> : <span className="footer-spacer" data-bound={targetStatus === '企微 · 已吸附' || targetStatus === '钉钉 · 已吸附'} data-tauri-drag-region>{targetStatus}</span>}
+        }} >{showPending && pendingDelivery.id && 'remaining' in pendingDelivery && !!pendingDelivery.remaining && <RemainingSegments notice={pendingDelivery.id} refresh={pendingDeliveries.refresh} />}</FooterNotice> : <span className="footer-spacer" data-bound={targetStatus === '企微 · 已吸附' || targetStatus === '钉钉 · 已吸附'} data-tauri-drag-region>{targetStatus}</span>}
       {(busy || deliveryProgress.operation) && <Button variant="ghost" className="stop-delivery" disabled={!deliveryProgress.operation} onClick={() => run(() => call('cancel_delivery', { operationId: deliveryProgress.operation }))}>停止</Button>}
       <IconButton aria-label="设置" title="设置" className="settings-button" onPointerEnter={() => warmWindow('settings')} onClick={() => run(() => openWindow('settings'))}><Icon name="settings" /></IconButton></footer>
     {menu && <div className={`context-menu${menu.primary || menu.phrase ? ' category-context-menu' : ''}`} data-search-menu={menu.search} role="menu" tabIndex={-1} style={menu.bottom === undefined ? { left: menu.x, top: menu.y, maxHeight: Math.max(0, innerHeight - menu.y - 2) } : { left: menu.x, bottom: menu.bottom, maxHeight: Math.max(0, innerHeight - menu.bottom - 2) }} onKeyDown={e => {

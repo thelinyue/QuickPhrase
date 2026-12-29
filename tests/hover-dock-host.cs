@@ -58,14 +58,15 @@ public static class ShanyuHoverDockHost {
     static volatile bool traceRunning = true;
     static void TraceWindows() {
         SetThreadDpiAwarenessContext(new IntPtr(-4));
-        Rect previous = new Rect(); bool wasVisible = false;
+        Rect previous = new Rect(), previousClip = new Rect(); bool wasVisible = false;
         while (traceRunning) {
             lock (traceLock) {
                 if (traceHandle != IntPtr.Zero) {
                     Rect r; GetWindowRect(traceHandle, out r);
                     var visible = IsWindowVisible(traceHandle);
-                    if (trace.Count == 0 || visible != wasVisible || !r.Equals(previous)) trace.Add(new { visible = visible, rect = r });
-                    previous = r; wasVisible = visible;
+                    var clip = Clip(traceHandle, r) ?? r;
+                    if (trace.Count == 0 || visible != wasVisible || !r.Equals(previous) || !clip.Equals(previousClip)) trace.Add(new { visible = visible, rect = r, clip = clip });
+                    previous = r; previousClip = clip; wasVisible = visible;
                 }
             }
             System.Threading.Thread.Sleep(1);
@@ -77,12 +78,20 @@ public static class ShanyuHoverDockHost {
         while ((h = GetWindow(h, 3)) != IntPtr.Zero) order++;
         return order;
     }
+    // 裁剪窗口的 DWM 范围可能仍为完整外框，用实际区域核对隐藏边条及命中范围。
+    static Rect? Clip(IntPtr h, Rect rect) {
+        var region = CreateRectRgn(0, 0, 0, 0);
+        try {
+            if (GetWindowRgn(h, region) == 0) return null;
+            Rect clip; GetRgnBox(region, out clip);
+            clip.left += rect.left; clip.right += rect.left; clip.top += rect.top; clip.bottom += rect.top;
+            return clip;
+        }
+        finally { DeleteObject(region); }
+    }
     static Dictionary<string, object> Inspect(IntPtr h) {
         Rect rect, frame; GetWindowRect(h, out rect); if (DwmGetWindowAttribute(h, 9, out frame, 16) != 0) frame = rect;
-        // 裁剪窗口的 DWM 范围可能仍为完整外框，用实际区域核对隐藏边条及命中范围。
-        Rect clip = frame; var region = CreateRectRgn(0, 0, 0, 0); bool clipped = false;
-        try { clipped = GetWindowRgn(h, region) != 0; if (clipped) { GetRgnBox(region, out clip); clip.left += rect.left; clip.right += rect.left; clip.top += rect.top; clip.bottom += rect.top; } }
-        finally { DeleteObject(region); }
+        var region = Clip(h, rect); var clip = region ?? frame; bool clipped = region.HasValue;
         var client = new Point(); ClientToScreen(h, ref client);
         Rect clientRect; GetClientRect(h, out clientRect);
         var monitor = new MonitorInfo { size = Marshal.SizeOf(typeof(MonitorInfo)) }; GetMonitorInfo(MonitorFromWindow(h, 2), ref monitor);
@@ -123,14 +132,14 @@ public static class ShanyuHoverDockHost {
                 if (action == "trace-stop") { lock (traceLock) { traceHandle = IntPtr.Zero; } }
                 // 在首个收起位移后立即移回，避免文件轮询延迟让150毫秒动画提前结束。
                 if (action == "leave-reenter") {
-                    Rect before, current; GetWindowRect(handle, out before); current = before;
+                    Rect before; GetWindowRect(handle, out before); Rect? current = null;
                     pointerError = SetCursorPos((int)Number(command, "awayX", 0), (int)Number(command, "awayY", 0)) ? 0 : Marshal.GetLastWin32Error();
                     var wait = System.Diagnostics.Stopwatch.StartNew();
-                    while (current.Equals(before) && wait.ElapsedMilliseconds < 1000) { System.Threading.Thread.Sleep(1); GetWindowRect(handle, out current); }
+                    while (!current.HasValue && wait.ElapsedMilliseconds < 1000) { System.Threading.Thread.Sleep(1); current = Clip(handle, before); }
                     lastPointer = new Point { x = (int)Number(command, "x", 0), y = (int)Number(command, "y", 0) }; movedPointer = true;
                     if (!SetCursorPos(lastPointer.x, lastPointer.y)) pointerError = Marshal.GetLastWin32Error();
-                    if (current.Equals(before)) pointerError = 1460;
-                    lock (traceLock) { trace.Clear(); traceHandle = handle; trace.Add(new { visible = IsWindowVisible(handle), rect = current }); }
+                    if (!current.HasValue) pointerError = 1460;
+                    lock (traceLock) { trace.Clear(); traceHandle = handle; trace.Add(new { visible = IsWindowVisible(handle), rect = before, clip = current }); }
                 }
                 // 模拟用户从前台启动程序时由 Shell 授予的激活权限，仅指定隔离客户端进程。
                 if (action == "allow-foreground") AllowSetForegroundWindow((uint)Number(command, "processId", 0));

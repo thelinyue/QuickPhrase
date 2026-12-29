@@ -7,7 +7,7 @@ import { Button, Titlebar } from './ui';
 import { useEditorEscape } from './close';
 import { SettingInput, useSettingsCommit, useSettingsPreparation } from './settingsAutosave';
 
-export interface UpdateConfig { channel?: 'stable' | 'beta'; automatic: boolean; route: 'default' | 'backup' | 'custom' | 'direct'; customProxy: string; storeUrl?: string }
+export interface UpdateConfig { channel?: 'stable' | 'beta'; automatic: boolean; route: 'default' | 'backup' | 'custom' | 'direct'; customProxy: string; storeUrl?: string; externalStoreUrl?: string }
 export interface UpdateStatus {
   manualInstallAvailable?: boolean; promptDue?: boolean; manualOnly?: boolean; checkSource?: string; checkError?: string;
   config: UpdateConfig; phase: 'idle' | 'checking' | 'available' | 'current' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error';
@@ -70,6 +70,7 @@ export function UpdateSettings({ location }: { location?: { target: string } }) 
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const [pending, setPending] = useState(false); const submitting = useRef(false);
   const [showConfig, setShowConfig] = useState(false);
+  const [connection, setConnection] = useState('');
   const config = draft ?? status?.config;
   const ready = !!config;
   const channelControl = useRef<HTMLSelectElement>(null);
@@ -92,7 +93,13 @@ export function UpdateSettings({ location }: { location?: { target: string } }) 
   function validation(value: UpdateConfig) {
     try {
       const store = value.storeUrl?.trim();
-      if (!store && value.channel === 'beta') return 'Beta 更新仅来自工具商店，请先填写商店地址。';
+      const external = value.externalStoreUrl?.trim();
+      if (external) {
+        const url = new URL(external);
+        if (store && new URL(store).href === url.href) return '内外网地址相同，请只保留一个。';
+        if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return '外网地址请使用不含账号、密码和参数的 HTTPS 地址。';
+      }
+      if (!store && !external && value.channel === 'beta') return 'Beta 更新仅来自工具商店，请先填写商店地址。';
       if (store) { const url = new URL(store); if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return '工具商店请填写不含账号、密码和参数的 HTTP 或 HTTPS 地址。'; }
       if (value.route === 'custom' && !value.customProxy.trim()) return '请填写自定义代理地址。';
       if (value.customProxy.trim()) { const url = new URL(value.customProxy.trim()); if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return '代理地址请使用不含账号、密码和参数的 HTTPS 地址。'; }
@@ -121,7 +128,7 @@ export function UpdateSettings({ location }: { location?: { target: string } }) 
   function mark(patch: Partial<UpdateConfig>) {
     if (!config) return Promise.resolve(false);
     candidate.current = { ...(candidate.current ?? savedConfig.current ?? config), ...patch };
-    ++configVersion.current; failedVersion.current = -1; setDraft(candidate.current); setError('');
+    ++configVersion.current; failedVersion.current = -1; setDraft(candidate.current); setError(''); setConnection('');
     return Promise.resolve(true);
   }
   function edit(patch: Partial<UpdateConfig>) { void mark(patch); return saveConfig(); }
@@ -143,6 +150,11 @@ export function UpdateSettings({ location }: { location?: { target: string } }) 
     if (submitting.current) return; submitting.current = true; setPending(true); setError('');
     try { await action(); } catch (e) { setError(String(e)); } finally { submitting.current = false; setPending(false); }
   }
+  const probe = () => run(async () => {
+    setConnection('');
+    if (!await prepare() || !await flushConfig()) return;
+    setConnection(await call<string>('probe_update_store'));
+  });
   const check = () => run(async () => {
     if (!config) return;
     if (!await prepare() || !await flushConfig()) return;
@@ -180,7 +192,11 @@ export function UpdateSettings({ location }: { location?: { target: string } }) 
       <label>更新通道<select ref={channelControl} data-setting="updateChannel" aria-label="更新通道" value={config.channel ?? 'stable'} onChange={e => changeChannel(e.target.value === 'beta' ? 'beta' : 'stable')}>
         <option value="stable">正式版</option><option value="beta">Beta 版 · 仅工具商店</option>
       </select></label>
-      <label>工具商店<SettingInput type="url" label="工具商店" value={config.storeUrl ?? ''} placeholder="http://192.168.101.104:9863" onEdit={value => { void mark({ storeUrl: value }); }} save={value => edit({ storeUrl: value })}/></label>
+      <label>局域网地址<SettingInput type="url" label="局域网地址" value={config.storeUrl ?? ''} placeholder="http://192.168.101.104:9863" onEdit={value => { void mark({ storeUrl: value }); }} save={value => edit({ storeUrl: value })}/></label>
+      <label>外网地址<SettingInput type="url" label="外网地址" value={config.externalStoreUrl ?? ''} placeholder="https://ugd.linyue.vip" onEdit={value => { void mark({ externalStoreUrl: value }); }} save={value => edit({ externalStoreUrl: value })}/></label>
+      <div className="settings-section-heading"><span role="status">{connection || '未检测'}</span>
+        <Button size="compact" disabled={!config.storeUrl?.trim() && !config.externalStoreUrl?.trim()} onClick={probe}>检测连接</Button>
+      </div>
       {config.channel !== 'beta' && <>
       <label>下载线路<select ref={routeControl} data-setting="updateRoute" aria-label="下载线路" value={config.route} onChange={e => { void edit({ route: e.target.value as UpdateConfig['route'] }); }}>
         <option value="default">默认代理 · gh-proxy.com</option><option value="backup">备用代理 · ghfast.top</option><option value="custom">自定义代理</option><option value="direct">不使用 GitHub 代理</option>

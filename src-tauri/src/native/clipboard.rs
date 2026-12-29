@@ -1071,8 +1071,8 @@ impl DeliveryDriver for WindowsDriver {
             cancel,
         )
     }
-    fn send_key(&mut self, ctrl: bool) -> Result<()> {
-        keys(VK_RETURN, ctrl, || {
+    fn send_key(&mut self, ctrl: bool, submitted: &mut bool) -> Result<()> {
+        modified_keys(VK_RETURN, ctrl.then_some(VK_CONTROL), 1, submitted, || {
             if self.editor.is_some() {
                 self.chat_caret()?;
             }
@@ -1248,8 +1248,8 @@ impl WindowsDriver {
             if self.chat {
                 self.await_clipboard_reader()?;
             }
-            let mut checked = false;
-            let key = keys(VK_V, true, || {
+            let mut submitted = false;
+            let key = modified_keys(VK_V, Some(VK_CONTROL), 1, &mut submitted, || {
                 self.ensure_target()?;
                 if let Some(chat) = &self.qt_chat {
                     unsafe { chat.check(&self.target, false)? };
@@ -1264,10 +1264,9 @@ impl WindowsDriver {
                     before_paste = Some(self.chat_caret()?);
                 }
                 self.ensure_target()?;
-                checked = true;
                 Ok(())
             });
-            if key.is_err() && checked {
+            if key.is_err() && submitted {
                 // SendInput 可能只提交了部分按键，不能按“未开始”处理。
                 self.trigger_progress = Some("粘贴按键结果待核对");
             }
@@ -1336,8 +1335,21 @@ impl WindowsDriver {
         if let Some(chat) = &self.qt_chat {
             return unsafe { chat.caret() };
         }
-        let point = unsafe { super::trigger_input::caret_position(hwnd(self.target.focus)) }
-            .map_err(|_| "无法核对目标的文字输入光标，已停止发送。")?;
+        let start = Instant::now();
+        let point = loop {
+            if let Ok(point) =
+                unsafe { super::trigger_input::caret_position(hwnd(self.target.focus)) }
+            {
+                break point;
+            }
+            // 企微刷新时短暂丢失光标。重读只针对原控件，绝不重放粘贴或发送键。
+            if !self.wecom || start.elapsed() >= Duration::from_millis(80) {
+                return Err("无法核对目标的文字输入光标，已停止发送。".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            self.ensure_focus()?;
+            self.check_clipboard()?;
+        };
         if let Some(editor) = &self.editor {
             editor.check(hwnd(self.target.hwnd), point)?;
         }
@@ -1360,10 +1372,23 @@ impl WindowsDriver {
     }
 
     fn ensure_input_focus(&self) -> Result<()> {
-        if self.input_focus()? != hwnd(self.target.focus) {
-            return Err("目标输入焦点已变化，操作已停止。".into());
+        let start = Instant::now();
+        loop {
+            let focus = self.input_focus()?;
+            if focus == hwnd(self.target.focus) {
+                return Ok(());
+            }
+            if !self.wecom || !focus.0.is_null() || start.elapsed() >= Duration::from_millis(60) {
+                return Err("目标输入焦点已变化，操作已停止。".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            self.valid()?;
+            if self.cancelled.load(Ordering::Acquire)
+                || unsafe { GetForegroundWindow() } != hwnd(self.target.hwnd)
+            {
+                return Err("目标焦点已变化，操作已停止。".into());
+            }
         }
-        Ok(())
     }
 
     fn input_focus(&self) -> Result<HWND> {
@@ -1395,14 +1420,20 @@ pub(super) fn repeated_keys(
     count: usize,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<()> {
-    modified_keys(key, ctrl.then_some(VK_CONTROL), count, &mut check)
+    modified_keys(
+        key,
+        ctrl.then_some(VK_CONTROL),
+        count,
+        &mut false,
+        &mut check,
+    )
 }
 pub(super) fn select_characters(
     key: VIRTUAL_KEY,
     count: usize,
     check: impl FnMut() -> Result<()>,
 ) -> Result<()> {
-    modified_keys(key, Some(VK_SHIFT), count, check)
+    modified_keys(key, Some(VK_SHIFT), count, &mut false, check)
 }
 fn wait_modifiers(mut check: impl FnMut() -> Result<()>) -> Result<()> {
     unsafe {
@@ -1424,6 +1455,7 @@ fn modified_keys(
     key: VIRTUAL_KEY,
     modifier: Option<VIRTUAL_KEY>,
     count: usize,
+    submitted: &mut bool,
     mut check: impl FnMut() -> Result<()>,
 ) -> Result<()> {
     wait_modifiers(&mut check)?;
@@ -1461,7 +1493,10 @@ fn modified_keys(
         if let Some(modifier) = modifier {
             inputs.push(input(modifier, true));
         }
-        if SendInput(&inputs, size_of::<INPUT>() as i32) != inputs.len() as u32 {
+        let sent = SendInput(&inputs, size_of::<INPUT>() as i32);
+        // 修饰键可能单独进入队列。只有业务键按下已提交，才需要用户核对结果。
+        *submitted = sent > u32::from(modifier.is_some());
+        if sent != inputs.len() as u32 {
             // 释放可能已经按下的键，避免局部提交后留下 Ctrl 按住状态。
             let _ = SendInput(
                 &[

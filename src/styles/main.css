@@ -125,7 +125,7 @@
 .content-row.selected:where(:not([data-phrase-click])) :is(.row-origin, .row-shortcut) { background: #00000014; color: var(--selected-ink); }
 .content-row.selected:where(:not([data-phrase-click])) .row-icon { color: var(--selected-muted); }
 .content-row.selected:where(:not([data-phrase-click])) .row-status,
-.content-row.selected[data-action="interrupted"]:where(:not([data-phrase-click])) .row-send { color: #ffceca; }
+.content-row.selected[data-action="failed"]:where(:not([data-phrase-click])) .row-send { color: #ffceca; }
 .content-row:is(:hover,.forced-hover):not(.selected),
 .content-row[data-phrase-click].selected { background: var(--theme-hover); }
 .row-slot { position: relative; display: grid; grid-template-columns: var(--phrase-slot-width, 24px); place-items: center; width: var(--phrase-slot-width, 24px); height: 100%; margin-right: var(--phrase-slot-gap, 4px); flex: none; }
@@ -142,8 +142,10 @@
 .row-send:has(svg + svg) .send-arrow { display: none; }
 .row-send:is(:hover,:focus-visible):not(:disabled) { background: transparent; }
 .row-send:is(:hover,:focus-visible):not(:disabled) .send-arrow { background: var(--theme-accent); color: var(--theme-on-accent); }
-.content-row[data-action="submitted"] .row-send svg { background: transparent; color: var(--theme-text); width: 16px; height: 16px; stroke-width: 2; }
-.content-row[data-action="interrupted"] .row-send { color: var(--theme-danger); }
+.content-row[data-action="submitted"] .row-send svg { background: transparent; color: var(--theme-accent); width: 16px; height: 16px; stroke-width: 2; }
+.content-row[data-action="failed"] .row-send { color: var(--theme-danger); }
+.content-row[data-action="interrupted"] .row-send { color: light-dark(#b45100, #ffb45c); }
+.row-send:active:not(:disabled) .send-arrow { scale: .9; }
 .row-send:disabled { opacity: .55; }
 @keyframes row-working { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: no-preference) {
@@ -233,6 +235,8 @@
 .common-phrase-list { display: contents; }
 .common-phrase-list button { flex-shrink: 0; border: 1px solid transparent; background: var(--theme-panel); color: var(--theme-text); padding: 3px 7px; height: 25px; max-width: 100%; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-body); line-height: 18px; display: block; }
 .common-phrase-list button:disabled { opacity: .55; }
+.common-phrase-list button[data-submitted] { position: relative; }
+.common-phrase-list button[data-submitted]::after { content: '✓'; position: absolute; inset: 0; display: grid; place-items: center; background: var(--theme-panel); color: var(--theme-accent); }
 .add-common { flex-shrink: 0; width: 25px; height: 25px; border: 0; background: var(--theme-surface); color: var(--theme-muted); padding: 0; font-size: var(--font-detail); line-height: 22px; }
 .common-empty { color: var(--theme-muted); line-height: 25px; padding: 0 5px; }
 .common-phrases.compact { display: flex; flex-wrap: wrap; align-items: center; align-content: start; gap: 3px 5px; min-height: 28px; max-height: 150px; padding: 1px 3px; border: 1px solid var(--theme-line); background: var(--theme-surface); overflow-y: auto; scrollbar-width: thin; }
@@ -492,8 +496,8 @@ button[role="option"]:focus-visible:not([aria-selected="true"]) { background: va
 
 /* 贴边收起后屏幕上留下的是窗口的另一侧。只染色可见边缘，命中范围由原生裁剪决定。 */
 .main-window[data-strip]::after { content: ''; position: absolute; inset-block: 0; width: 3px; z-index: 10; background: var(--theme-accent); opacity: .65; pointer-events: none; }
-.main-window[data-strip="left"]::after { right: 0; }
-.main-window[data-strip="right"]::after { left: 0; }
+.main-window[data-strip="left"]::after { left: 0; }
+.main-window[data-strip="right"]::after { right: 0; }
 .main-window[data-strip-hover="true"]::after { opacity: 1; }
 .content-row .row-copy-button { flex: 0 0 24px; width: 24px; height: 24px; visibility: hidden; }
 .content-row:is(:hover,:focus-within,.selected) .row-copy-button { visibility: visible; }

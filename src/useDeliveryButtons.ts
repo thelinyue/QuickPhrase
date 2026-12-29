@@ -28,6 +28,7 @@ export function useDeliveryButtons(scope: string) {
       const width = innerWidth, height = innerHeight;
       const candidates = document.querySelectorAll<HTMLElement>('.row-send,[data-common]');
       for (const button of candidates) {
+        if (!button.dataset.deliveryKey) continue;
         const { left, right, top, bottom } = button.getBoundingClientRect();
         const x = (left + right) / 2, y = (top + bottom) / 2;
         if (right <= left || bottom <= top || x < 0 || x >= width || y < 0 || y >= height || !hit(button, x, y)) continue;

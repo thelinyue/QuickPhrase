@@ -3,19 +3,20 @@ import { IconButton, FileIcon, Highlight, Icon, phraseTitleStyle, useEnterSubmit
 import { usePhraseHover } from './PhrasePreview';
 import { labelOf, textOf, type Phrase, type LinkedFile, type Settings } from './types';
 
-interface Props { canReorder?: boolean; previewSource?: string; material?: string; source?: string; snippet?: string; action?: 'working' | 'submitted' | 'interrupted'; deliveryKey?: string; searchSendOnly?: boolean; sendDirection?: 'left' | 'right'; phrase?: Phrase; file?: LinkedFile; index: number; selected: boolean; busy: boolean; settings: Settings; query?: string; onSelect: (e: MouseEvent) => void; onDeliver: (mode: 'insert' | 'send', triggerKey?: number) => void; onContext: (e: MouseEvent) => void;
+interface Props { canReorder?: boolean; previewSource?: string; material?: string; source?: string; snippet?: string; onInspect?: () => void; action?: 'failed' | 'working' | 'submitted' | 'interrupted'; deliveryKey?: string; searchSendOnly?: boolean; sendDirection?: 'left' | 'right'; phrase?: Phrase; file?: LinkedFile; index: number; selected: boolean; busy: boolean; settings: Settings; query?: string; onSelect: (e: MouseEvent) => void; onDeliver: (mode: 'insert' | 'send', triggerKey?: number) => void; onContext: (e: MouseEvent) => void;
   onCopy?: () => void;
   onPhraseClick?: (detail: number) => void;
   reorder?: { drop?: string; picked: boolean; press: (e: PointerEvent<HTMLDivElement>) => void; key: (e: KeyboardEvent<HTMLButtonElement>) => void; clear: () => void };
 }
 /** 行内容和发送按钮分开处理。发送始终使用该行身份，固定按钮列保证显隐时文字不移动。 */
-export function PhraseRow({ onCopy, canReorder, previewSource, material, source, snippet, action, deliveryKey, searchSendOnly = false, sendDirection = 'left', phrase, file, index, selected, busy, settings, query, onSelect, onDeliver, onContext, onPhraseClick, reorder }: Props) {
+export function PhraseRow({ onInspect, onCopy, canReorder, previewSource, material, source, snippet, action, deliveryKey, searchSendOnly = false, sendDirection = 'left', phrase, file, index, selected, busy, settings, query, onSelect, onDeliver, onContext, onPhraseClick, reorder }: Props) {
   const hover = usePhraseHover(phrase, busy, previewSource || source);
   const enterSubmit = useEnterSubmit();
   const label = file?.name || (phrase ? labelOf(phrase) : '');
+  const inspect = action === 'failed' || action === 'interrupted' ? onInspect : undefined;
   // 旧版以橙色写入默认色；保留原记录，渲染时让旧默认色和新空值共同跟随全局设置。
   return <div className={`content-row${file ? ' file-row' : ''}${selected || reorder?.picked ? ' selected' : ''}`} data-phrase-click={onPhraseClick ? '' : undefined} data-action={action} role="option" id={query ? 'search-option-' + index : undefined} aria-selected={selected || !!reorder?.picked} tabIndex={0} data-row={file?.id || phrase?.id} data-row-index={index} data-drag-phrase={reorder ? phrase?.id : undefined} data-drop-ungrouped={reorder && !phrase?.groupId ? phrase?.rootId : undefined} data-drop={reorder?.drop} {...hover}
-    onPointerDown={reorder?.press} onClick={e => {
+    onPointerDown={e => { if (!inspect || !(e.target as Element).closest('.row-send')) reorder?.press(e); }} onClick={e => {
       if (onPhraseClick) {
         if (!busy && !(e.ctrlKey || e.shiftKey || e.metaKey || e.altKey)) onPhraseClick(e.detail);
       } else if (!reorder || !(e.ctrlKey || e.shiftKey || e.metaKey)) onSelect(e);
@@ -24,15 +25,17 @@ export function PhraseRow({ onCopy, canReorder, previewSource, material, source,
     onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && !(e.target as HTMLElement).closest('.row-send,.reorder-grip,.row-copy-button')) { e.preventDefault(); if (!busy && enterSubmit()) onDeliver(searchSendOnly ? 'send' : 'insert', 13); } }}>
     <span className="row-slot">
       {settings.showNumbers && <span className="row-index" data-digits={String(index + 1).length}>{index + 1}</span>}
-      <IconButton type="button" className={`row-send${reorder ? ' reorder-grip row-grip' : ''}`} data-can-reorder={canReorder || undefined} data-delivery-key={deliveryKey} data-material={file?.cloud?.assetId || (phrase?.ready === false ? deliveryKey : undefined)} title={reorder ? '点击发送，按住拖动。聊天窗口在前台时按 Alt 拖动，Ctrl／Shift 多选' : '直接发送'} aria-label={`直接发送 ${label}`} aria-keyshortcuts={reorder ? 'Alt+ArrowUp Alt+ArrowDown' : undefined} disabled={busy}
+      <IconButton type="button" className={`row-send${reorder ? ' reorder-grip row-grip' : ''}`} data-can-reorder={canReorder || undefined} data-delivery-key={inspect ? undefined : deliveryKey} data-material={file?.cloud?.assetId || (phrase?.ready === false ? deliveryKey : undefined)} aria-label={`${inspect ? '查看投递详情' : '直接发送'} ${label}`} aria-keyshortcuts={reorder ? 'Alt+ArrowUp Alt+ArrowDown' : undefined} disabled={busy}
         data-picked={reorder?.picked || undefined}
         onMouseDown={e => { if (e.button === 0) e.preventDefault(); }}
         onKeyDown={e => {
+          if (inspect) return;
           if (reorder && (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)) { reorder.key(e); return; }
           if (e.key === 'Enter') { e.preventDefault(); if (!busy && !e.nativeEvent.isComposing && enterSubmit()) { reorder?.clear(); onDeliver('send', 13); } }
         }}
         onClick={e => {
           e.stopPropagation();
+          if (inspect) { inspect(); return; }
           if (reorder && (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)) return;
           if (!busy && e.detail < 2) { reorder?.clear(); onDeliver('send'); }
         }} onDoubleClick={e => e.stopPropagation()}>

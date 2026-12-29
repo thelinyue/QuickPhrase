@@ -1,6 +1,7 @@
 //! 商店只提供发现与传输；安装信任仍来自内置 Minisign 公钥。
 use super::*;
 
+#[derive(Debug)]
 pub(super) struct Failure {
     pub message: String,
     pub retryable: bool,
@@ -36,10 +37,20 @@ pub(super) fn root(value: &str) -> Result<Url> {
     }
     Ok(url)
 }
-fn connection(base: &Url) -> Result<Client> {
+#[derive(Clone, Copy)]
+pub(super) struct Endpoint<'a> {
+    pub root: &'a str,
+    pub local: bool,
+}
+
+fn connection(base: &Url, local: bool) -> Result<Client> {
     let base = base.clone();
     Client::builder()
-        .connect_timeout(Duration::from_secs(5))
+        .connect_timeout(if local {
+            Duration::from_millis(1500)
+        } else {
+            Duration::from_secs(5)
+        })
         .read_timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= 5 || !within(&base, attempt.url()) {
@@ -140,7 +151,7 @@ fn app_base(store: &str, channel: Channel) -> Result<Url> {
         .map_err(|_| "工具商店路径无效。".to_string())
 }
 pub(super) async fn release(
-    store: &str,
+    store: Endpoint<'_>,
     channel: Channel,
     query: Query<'_>,
     key: &str,
@@ -159,13 +170,13 @@ pub(super) async fn release(
     })
 }
 async fn read_release(
-    store: &str,
+    store: Endpoint<'_>,
     channel: Channel,
     query: Query<'_>,
     key: &str,
 ) -> std::result::Result<Option<Release>, Failure> {
-    let base = app_base(store, channel)?;
-    let client = connection(&base)?;
+    let base = app_base(store.root, channel)?;
+    let client = connection(&base, store.local)?;
     let version = match query {
         Query::NewerThan(_) => None,
         Query::Fixed(version) => Some(version),
@@ -240,12 +251,12 @@ async fn read_release(
     release.download_name = metadata.installer.download_name.filter(|name| {
         name == &metadata.installer.name || name == &format!("ugreen_{}", metadata.installer.name)
     });
-    release.store = Some(store.to_string());
+    release.store = Some(store.root.to_string());
     Ok(Some(release))
 }
 
 pub(super) async fn download(
-    store: &str,
+    store: Endpoint<'_>,
     release: &Release,
     path: &Path,
     cancel: &CancellationToken,
@@ -256,8 +267,8 @@ pub(super) async fn download(
     } else {
         Channel::Stable
     };
-    let base = app_base(store, channel)?;
-    let client = connection(&base)?;
+    let base = app_base(store.root, channel)?;
+    let client = connection(&base, store.local)?;
     let request = response(
         &client,
         address(

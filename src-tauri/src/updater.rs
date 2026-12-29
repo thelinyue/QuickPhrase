@@ -339,7 +339,8 @@ pub fn save_update_config(
     let previous = inner.preferences.clone();
     let route_changed = previous.config.route != config.route
         || previous.config.custom_proxy != config.custom_proxy
-        || previous.config.store_url != config.store_url;
+        || previous.config.store_url != config.store_url
+        || previous.config.external_store_url != config.external_store_url;
     let channel_changed = previous.config.channel != config.channel;
     if channel_changed {
         inner.preferences.cached = None;
@@ -374,6 +375,12 @@ pub fn save_update_config(
     }
     inner.status.check_error.clear();
     Ok(inner.publish(&app))
+}
+
+#[tauri::command]
+pub async fn probe_update_store(state: State<'_, AppState>) -> Result<String> {
+    let config = state.updater.0.lock().unwrap().preferences.config.clone();
+    protocol::probe(&config).await
 }
 
 #[tauri::command]
@@ -660,7 +667,7 @@ pub fn download_update(app: tauri::AppHandle) -> Result<Status> {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let download = async {
-            let verified = tokio::select! { biased;
+            let mut verified = tokio::select! { biased;
                 _ = cancel.cancelled() => return Err("下载已取消。".into()),
                 result = protocol::refresh(&config, &release) => result?,
             };
@@ -672,9 +679,16 @@ pub fn download_update(app: tauri::AppHandle) -> Result<Status> {
                 .tempdir_in(&root)
                 .map_err(|_| "无法创建更新缓存目录。".to_string())?;
             let mut tick = std::time::Instant::now();
-            let path =
-                protocol::download(&config, &verified, dir.path(), &cancel, |done, total| {
-                    if tick.elapsed() < Duration::from_millis(150) && Some(done) != total {
+            let path = protocol::download(
+                &config,
+                &mut verified,
+                dir.path(),
+                &cancel,
+                |done, total| {
+                    if done != 0
+                        && tick.elapsed() < Duration::from_millis(150)
+                        && Some(done) != total
+                    {
                         return;
                     }
                     tick = std::time::Instant::now();
@@ -683,8 +697,9 @@ pub fn download_update(app: tauri::AppHandle) -> Result<Status> {
                     inner.status.downloaded = done;
                     inner.status.total = total;
                     inner.publish(&app);
-                })
-                .await?;
+                },
+            )
+            .await?;
             for ((name, _), bytes) in protocol::SIGNED_FILES
                 .into_iter()
                 .zip(&verified.signed_files)

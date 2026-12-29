@@ -27,6 +27,7 @@ pub struct DeliveryReport {
     pub last_step: &'static str,
     pub error: Option<String>,
     pub notice_stored: bool,
+    pub notice_id: Option<u64>,
 }
 
 /// 进程内所有发送入口共用这把锁。前端禁用按钮只是反馈，真正的防重入在 Rust。
@@ -84,7 +85,7 @@ pub trait DeliveryDriver {
     fn interval(&self, _completed: usize, _total: usize) {}
     fn ensure_target(&mut self) -> Result<()>;
     fn paste(&mut self, block: &Block) -> Result<()>;
-    fn send_key(&mut self, ctrl: bool) -> Result<()>;
+    fn send_key(&mut self, ctrl: bool, submitted: &mut bool) -> Result<()>;
     fn pause(&mut self, millis: u64, cancel: &AtomicBool) -> Result<()>;
     fn pause_after_text(&mut self, cancel: &AtomicBool) -> Result<()> {
         self.pause(120, cancel)
@@ -140,6 +141,8 @@ pub fn execute(
     driver: &mut impl DeliveryDriver,
     cancel: &AtomicBool,
 ) -> DeliveryReport {
+    let started = std::time::Instant::now();
+    let mut stage = "准备";
     let mut report = DeliveryReport {
         status: "submitted".into(),
         mode,
@@ -152,6 +155,7 @@ pub fn execute(
         last_step: "none",
         error: None,
         notice_stored: false,
+        notice_id: None,
     };
     let mut send_key_pending = false;
     let mut text_ready = false;
@@ -168,6 +172,7 @@ pub fn execute(
         driver.prepare()?;
         // 发送始终按用户指定的模式提交，旧库的草稿设置不再改变本次操作。
         for (si, segment) in segments.iter().enumerate() {
+            stage = "核对目标";
             text_ready = false;
             driver.segment(si + 1, segments.len());
             if cancel.load(Ordering::Acquire) {
@@ -206,9 +211,11 @@ pub fn execute(
                     }
                 }
                 let merged = combined.map(|text| Block::Text { text });
+                stage = "粘贴";
                 driver.paste(merged.as_ref().unwrap_or(block))?;
                 report.completed_blocks += count;
                 report.last_step = "paste";
+                stage = "核对粘贴";
                 driver.confirm_paste()?;
                 if mode == Mode::Send && matches!(block, Block::Text { .. }) {
                     text_ready = blocks.peek().is_none();
@@ -220,15 +227,16 @@ pub fn execute(
                 }
             }
             if mode == Mode::Send {
+                stage = "提交发送键";
                 driver.ensure_target()?;
-                send_key_pending = true;
-                driver.send_key(settings.enter == "ctrl-enter")?;
+                driver.send_key(settings.enter == "ctrl-enter", &mut send_key_pending)?;
                 send_key_pending = false;
                 text_ready = false;
                 report.last_step = "sendKey";
             }
             report.completed_segments += 1;
             if mode == Mode::Send && si + 1 < segments.len() {
+                stage = "分段等待";
                 driver.interval(si + 1, segments.len());
                 driver.pause(settings.interval, cancel)?;
             }
@@ -236,6 +244,30 @@ pub fn execute(
         Ok(())
     })();
     if let Err(error) = work {
+        // 只记录固定分类。底层错误可能带用户文件路径或输入内容。
+        let reason = if send_key_pending {
+            "发送结果待核对"
+        } else if error.contains("会话") {
+            "会话已切换"
+        } else if error.contains("剪贴板") {
+            "剪贴板异常"
+        } else if error.contains("粘贴") {
+            "粘贴未确认"
+        } else if error.contains("焦点") || error.contains("光标") {
+            "输入焦点异常"
+        } else if error.contains("取消") {
+            "已取消"
+        } else {
+            "操作停止"
+        };
+        log::warn!(
+            "投递阶段={}，原因={}，耗时={}ms，已完成={}/{}",
+            stage,
+            reason,
+            started.elapsed().as_millis(),
+            report.completed_segments,
+            report.total_segments
+        );
         report.status = if report.completed_blocks > 0 || driver.input_change().is_some() {
             "interrupted"
         } else {
@@ -249,10 +281,15 @@ pub fn execute(
             Some(step) => format!("{error}；{step}，不会自动重试或回填。"),
             None => error,
         };
-        let error = if send_key_pending {
-            format!("发送键结果待核对，请检查聊天窗口。{error}")
+        let error = if mode == Mode::Send && report.completed_segments > 0 {
+            format!(
+                "已提交 {}/{} 段，发送已停止。{error}",
+                report.completed_segments, report.total_segments
+            )
+        } else if send_key_pending {
+            format!("发送结果待核对。{error}")
         } else if text_ready {
-            format!("本段已粘贴，未发送，请核对输入框。{error}")
+            format!("已粘贴，请检查输入框。{error}")
         } else {
             error
         };
@@ -263,7 +300,7 @@ pub fn execute(
                 "目标输入区和已发送内容"
             };
             format!(
-                "{error}；已提交{}块内容，请先检查{target}，已执行内容不会自动重发。",
+                "{error}\n已提交{}块内容，请先检查{target}，已执行内容不会自动重发。",
                 report.completed_blocks,
             )
         } else {
@@ -272,23 +309,13 @@ pub fn execute(
     } else if mode == Mode::Send {
         driver.clear_sent_clipboard();
     }
-    if report.completed_segments > 0 {
-        if let Some(message) = &mut report.error {
-            message.push_str(&format!(" 已完成 {} 段。", report.completed_segments));
-        }
-    }
     if report.status == "interrupted" {
         if report.completed_segments < report.total_segments {
             report.interrupted_segment = Some(report.completed_segments + 1);
         }
-        let action = if report.mode == Mode::Send {
-            "已提交发送键"
-        } else {
-            "已提交插入"
-        };
         let mut lines = Vec::new();
-        if report.completed_segments > 0 {
-            lines.push(format!("前 {} 段{}", report.completed_segments, action));
+        if report.mode == Mode::Insert && report.completed_segments > 0 {
+            lines.push(format!("前 {} 段已提交插入", report.completed_segments));
         }
         if report.touched_segments > report.completed_segments {
             let state = match send_key_pending {
@@ -417,7 +444,8 @@ mod tests {
             }
             Ok(())
         }
-        fn send_key(&mut self, ctrl: bool) -> Result<()> {
+        fn send_key(&mut self, ctrl: bool, submitted: &mut bool) -> Result<()> {
+            *submitted = true;
             self.calls
                 .push(if ctrl { "Ctrl+Enter" } else { "Enter" }.into());
             Ok(())
@@ -574,6 +602,31 @@ mod tests {
         assert_eq!(report.touched_segments, 1);
     }
 
+    #[test]
+    fn failed_target_check_after_paste_is_not_an_uncertain_send_key() {
+        let mut driver = Fake {
+            calls: vec![],
+            fail_after: 1,
+            cancel_after_paste: None,
+            reject_confirmation: false,
+        };
+        let content = [Segment {
+            blocks: vec![Block::Text {
+                text: "文字".into(),
+            }],
+        }];
+        let report = execute(
+            &content,
+            Mode::Send,
+            &Settings::default(),
+            &mut driver,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(driver.calls, ["文字"]);
+        let message = report.error.unwrap();
+        assert!(message.starts_with("已粘贴，请检查输入框"));
+        assert!(!message.contains("发送结果待核对"));
+    }
     #[test]
     fn unconfirmed_paste_never_submits_return_or_rewrites_the_next_block() {
         let mut driver = Fake {

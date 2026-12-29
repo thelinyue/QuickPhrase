@@ -4,6 +4,7 @@ import { Button } from './ui';
 
 interface Props {
   persistent?: boolean;
+  openRequest?: number;
   children?: React.ReactNode;
   message: string;
   title?: string;
@@ -14,8 +15,9 @@ interface Props {
 
 /** 成功提示 3.5 秒、错误与警告提示 6 秒在窗口可见且未悬停、聚焦或展开时自动消失；
  * 进度提示不自动消失。收起详情只改变显示，仍可展开或手动关闭提前移除。 */
-export function FooterNotice({ children, persistent, message, title, kind, count, dismiss }: Props) {
+export function FooterNotice({ children, openRequest, persistent, message, title, kind, count, dismiss }: Props) {
   const [expanded, setExpanded] = useState(false);
+  useEffect(() => { if (openRequest) setExpanded(true); }, [openRequest]);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [hidden, setHidden] = useState(() => document.hidden);

@@ -11,7 +11,7 @@ import { deliveryClick, useDeliveryButtons } from './useDeliveryButtons';
 import { usePhraseClicks } from './usePhraseClicks';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
 import { useCloseGuard, useEditorEscape } from './close';
-import { categoryLabel, deliverySuccess, type CommonPhrase, type DeliveryReport, type Library, type TargetContext } from './types';
+import { categoryLabel, deliverySummary, type CommonPhrase, type DeliveryReport, type Library, type TargetContext } from './types';
 
 /** 换行短语按真实布局导航：上下先找相邻行，再选择横向中心最近的项。 */
 export function commonNavigationIndex(rects: Pick<DOMRect, 'left' | 'top' | 'width'>[], index: number, key: string) {
@@ -26,8 +26,8 @@ export function commonNavigationIndex(rects: Pick<DOMRect, 'left' | 'top' | 'wid
 
 /** 两种布局共用短语和操作；新增按钮与短语一起自适应换行，空列表不占提示行。
  * 管理菜单由独立窗口承载，避免被窄底栏裁切。 */
-export function CommonPhraseBar({ library, scope, compact = false, busy, onDeliver, onError, onHide }: {
-  library: Library; scope?: string; compact?: boolean; busy: boolean;
+export function CommonPhraseBar({ submitted, library, scope, compact = false, busy, onDeliver, onError, onHide }: {
+  library: Library; submitted?: string; scope?: string; compact?: boolean; busy: boolean;
   onDeliver: (id: string, mode: 'insert' | 'send', triggerKey?: number, fixedTarget?: TargetContext | null) => void | Promise<void>; onError: (message: string) => void; onHide?: () => void;
 }) {
   const [selected, setSelected] = useState('');
@@ -67,7 +67,7 @@ export function CommonPhraseBar({ library, scope, compact = false, busy, onDeliv
   return <div className={compact ? 'dock-wrap' : 'short-wrap'}><section ref={barRef} className={`common-phrases${compact ? ' compact' : ''}`} style={{ maxHeight: compact ? Math.min(150, library.settings.dockCommonRows ? library.settings.dockCommonRows * 27 + 1 : 150) : (library.settings.commonHeight || 144) < 70 ? 40 : 70 }} aria-label="常用短语" tabIndex={-1} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget) || !e.relatedTarget?.closest('[data-common]')) setSelected(''); }} onContextMenu={e => run(() => popup(e))}>
     {compact && <IconButton className="common-dock-toggle" title="隐藏短语" aria-label="隐藏短语" disabled={busy || !onHide} onClick={onHide}><Icon name="eye" /></IconButton>}
     {compact && <Button variant="ghost" className="common-label" aria-label="常用短语菜单" title="常用短语菜单" onClick={e => run(() => popup(e))}>常用短语<span className="common-menu-arrow" /></Button>}
-    <div className="common-phrase-list" role="listbox" aria-label="常用短语列表">{library.commonPhrases.map(phrase => <Button variant="ghost" key={phrase.id} role="option" aria-selected={selected === phrase.id} data-common={phrase.id} data-delivery-key={deliveryKey(phrase.id)} title={phrase.text + ' · 单击插入，双击或 Enter 发送'} disabled={busy}
+    <div className="common-phrase-list" role="listbox" aria-label="常用短语列表">{library.commonPhrases.map(phrase => <Button variant="ghost" key={phrase.id} role="option" aria-selected={selected === phrase.id} data-common={phrase.id} data-submitted={submitted === deliveryKey(phrase.id) || undefined} data-delivery-key={deliveryKey(phrase.id)} title={phrase.text + ' · 单击插入，双击或 Enter 发送'} disabled={busy}
       onMouseDown={e => { if (e.button === 0) e.preventDefault(); }}
       onClick={e => {
         if (busy || e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) return;
@@ -126,6 +126,12 @@ export function CommonPhraseEditor({ library, id }: { library: Library; id: stri
 export function CommonDockWindow({ library }: { library: Library }) {
   const { status: teamStatus } = useTeams();
   const [busy, setBusy] = useState(false); const busyRef = useRef(false);
+  const [submitted, setSubmitted] = useState<{ id: string; scope: string }>();
+  useEffect(() => {
+    if (!submitted) return;
+    const timer = setTimeout(() => setSubmitted(undefined), 600);
+    return () => clearTimeout(timer);
+  }, [submitted]);
   const notices = useNotices(); const setMessage = notices.error;
   const deliveryProgress = useDeliveryProgress('common-dock');
   const noticeScope = JSON.stringify([library.libraryId, teamStatus.server, teamStatus.user?.id, teamStatus.sessionEpoch]);
@@ -136,8 +142,8 @@ export function CommonDockWindow({ library }: { library: Library }) {
   const pendingDelivery = pendingDeliveries.items[0];
   const showPending = !deliveryProgress.operation && !!pendingDelivery && (pendingDelivery.status === 'interrupted' || (!pendingDeliveries.problem && notices.current?.kind !== 'warning'));
   const showDeliveryProblem = !deliveryProgress.operation && !showPending && !!pendingDeliveries.problem && notices.current?.kind !== 'warning';
-  const showProgress = !!deliveryProgress.operation;
-  const activeNotice: { message: string; kind: NoticeKind; title?: string } | undefined = showPending ? { message: pendingDelivery.message, kind: pendingDelivery.status === 'interrupted' ? 'warning' as const : 'error' as const, title: pendingDelivery.status === 'interrupted' ? '请先检查目标，操作已中断' : undefined } : showDeliveryProblem ? { message: pendingDeliveries.problem, kind: 'warning' as const, title: '请先检查目标，投递结果暂不可用' } : showProgress ? undefined : notices.current;
+  const showProgress = !!deliveryProgress.waiting;
+  const activeNotice: { message: string; kind: NoticeKind; title?: string } | undefined = showPending ? { message: pendingDelivery.message, kind: pendingDelivery.status === 'interrupted' ? 'warning' as const : 'error' as const, title: deliverySummary(pendingDelivery.message, pendingDelivery.status) } : showDeliveryProblem ? { message: pendingDeliveries.problem, kind: 'warning' as const, title: '请先检查目标，投递结果暂不可用' } : showProgress ? undefined : notices.current;
   const activeNoticeKey = showPending ? `pending-${pendingDelivery!.id}` : showDeliveryProblem ? 'delivery-problem' : activeNotice && notices.current ? `notice-${notices.current.id}` : '';
   const [noticeExpanded, setNoticeExpanded] = useState(false); const noticeRef = useRef<HTMLDivElement>(null);
   const [noticeHovered, setNoticeHovered] = useState(false);
@@ -184,7 +190,7 @@ export function CommonDockWindow({ library }: { library: Library }) {
       window.removeEventListener('blur', windowBlur);
     };
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     setNoticeExpanded(false);
     if (!activeNotice) { setNoticeHovered(false); setNoticeFocused(false); }
   }, [activeNoticeKey, !!activeNotice]);
@@ -197,6 +203,7 @@ export function CommonDockWindow({ library }: { library: Library }) {
   }, [activeNoticeKey, activeNotice?.kind, activeNotice?.message, activeNotice?.title, !!activeNotice, documentHidden, noticeHovered, noticeFocused, noticeExpanded]);
   async function deliver(id: string, mode: 'insert' | 'send', triggerKey?: number, fixedTarget?: TargetContext | null) {
     if (busyRef.current) return; busyRef.current = true; setBusy(true); const scope = noticeScopeRef.current;
+    setSubmitted(undefined);
     const feedback = async (message: string, kind: 'success' | 'warning' | 'error', title?: string) => {
       if (scope !== noticeScopeRef.current) return;
       const forwarded = await call<boolean>('show_common_delivery_feedback', { feedback: { scope, message, kind, title } }).catch(() => false);
@@ -209,7 +216,7 @@ export function CommonDockWindow({ library }: { library: Library }) {
       const report = await call<DeliveryReport>('deliver_content', { id, kind: 'common', mode, target, ...(click ? { ticket: click.ticket } : {}), ...(triggerKey ? { triggerKey } : {}) });
       if (scope !== noticeScopeRef.current) return;
       if (report.noticeStored) void pendingDeliveries.refresh();
-      else if (report.status === 'submitted') await feedback(deliverySuccess(report, mode), 'success');
+      else if (report.status === 'submitted') setSubmitted({ id, scope });
       else if (report.status === 'interrupted') await feedback(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '请先检查目标，操作已中断');
       else await feedback(report.error || '操作已停止', 'error');
     } catch (e) { await feedback(String(e), 'error'); } finally { busyRef.current = false; setBusy(false); }
@@ -229,9 +236,9 @@ export function CommonDockWindow({ library }: { library: Library }) {
       <div className="dock-notice-row" role="alert" title={activeNotice.message}><span className="dock-notice-mark" aria-hidden="true">!</span><span className="dock-notice-summary">{activeNotice.title || (noticeExpanded ? '提示详情' : activeNotice.message)}</span>{activeNotice.title && <span className="visually-hidden">{activeNotice.message}</span>}{pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0) > 1 && <small>{pendingDeliveries.items.length + notices.count + (pendingDeliveries.problem ? 1 : 0)} 条</small>}<Button variant="ghost" type="button" aria-expanded={noticeExpanded} onClick={() => setNoticeExpanded(value => !value)}>{noticeExpanded ? '收起' : '查看'}</Button><IconButton type="button" aria-label="关闭提示" title="关闭提示" onClick={dismissActiveNotice}>×</IconButton></div>
       {noticeExpanded && <div className="dock-notice-detail">{activeNotice.message}{showPending && !!pendingDelivery?.remaining && <RemainingSegments key={pendingDelivery.id} notice={pendingDelivery.id} refresh={pendingDeliveries.refresh} />}</div>}
     </div>}
-    {!activeNotice && deliveryProgress.operation && <div className="dock-notice dock-notice-progress" ref={noticeRef}><div className="dock-notice-row" role="status"><span className="dock-notice-summary">{deliveryProgress.summary || '正在处理…'}</span><Button variant="ghost" type="button" onClick={() => void call('cancel_delivery', { operationId: deliveryProgress.operation }).catch(e => setMessage(String(e)))}>停止</Button></div></div>}
+    {!activeNotice && showProgress && <div className="dock-notice dock-notice-progress" ref={noticeRef}><div className="dock-notice-row" role="status"><span className="dock-notice-summary">{deliveryProgress.summary}</span><Button variant="ghost" type="button" onClick={() => void call('cancel_delivery', { operationId: deliveryProgress.operation }).catch(e => setMessage(String(e)))}>停止</Button></div></div>}
     <div className="dock-common-slot">
-      {library.settings.dockCommon && <CommonPhraseBar library={library} scope={noticeScope} compact busy={busy || hiding} onDeliver={deliver} onError={setMessage} onHide={() => void hideCommon()} />}
+      {library.settings.dockCommon && <CommonPhraseBar submitted={submitted?.scope === noticeScope ? submitted.id : undefined} library={library} scope={noticeScope} compact busy={busy || hiding} onDeliver={deliver} onError={setMessage} onHide={() => void hideCommon()} />}
     </div>
     </div>
   </section>;
