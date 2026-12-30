@@ -26,6 +26,7 @@ struct Anchor {
     outer: RECT,
     observed: Instant,
     punctuation: bool,
+    qt_caret: Option<crate::native::SearchCaret>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,13 +117,25 @@ unsafe fn locate(target: TargetContext) -> Option<Anchor> {
     let mut input = RECT::default();
     let mut class = [0u16; 256];
     let count = GetClassNameW(gui.hwndFocus, &mut class);
-    let class = String::from_utf16_lossy(&class[..count.max(0) as usize]).to_ascii_lowercase();
+    let class = String::from_utf16_lossy(&class[..count.max(0) as usize]);
+    if crate::native::qt_class(&class) {
+        let (caret, input) = crate::native::SearchCaret::locate(&target)?;
+        return intersects(input, client).then_some(Anchor {
+            target,
+            input,
+            outer,
+            observed: Instant::now(),
+            punctuation: true,
+            qt_caret: Some(caret),
+        });
+    }
+    let class = class.to_ascii_lowercase();
     let editable = class == "edit"
         || class.starts_with("richedit")
         || class.starts_with("windowsforms10.edit.")
         || class.starts_with("windowsforms10.richedit");
     let standard = class == "edit" || class.starts_with("windowsforms10.edit.");
-    // 标点触发需要可撤回的系统光标。Qt 聊天区没有该光标，避免每轮巡检都跨进程查询 UIA。
+    // 其他自绘聊天区需要可撤回的系统光标。
     let adapted = !editable
         && !gui.hwndCaret.0.is_null()
         && crate::native::dock_target::accepts_search_window(root);
@@ -151,6 +164,7 @@ unsafe fn locate(target: TargetContext) -> Option<Anchor> {
             outer,
             observed: Instant::now(),
             punctuation,
+            qt_caret: None,
         });
     }
     if gui.hwndCaret.0.is_null()
@@ -179,6 +193,7 @@ unsafe fn locate(target: TargetContext) -> Option<Anchor> {
         outer,
         observed: Instant::now(),
         punctuation,
+        qt_caret: None,
     })
 }
 unsafe fn usable_anchor(target: TargetContext) -> Option<Anchor> {
@@ -692,18 +707,36 @@ pub fn poll(app: &tauri::AppHandle, native: &NativeState) {
         {
             let pending = quick.pending.take();
             let replacement = quick.replacement.take();
-            if let Some(input) = replacement.as_ref() {
-                input.observe_caret();
-            }
             pending.map(|anchor| (anchor, replacement))
         } else {
             None
         }
     };
-    if let Some((anchor, replacement)) = pending {
+    if let Some((mut anchor, mut replacement)) = pending {
+        // 松键后才访问原编辑器，不能在键盘钩子使用的锁内等待 UIA。
+        if let Some(input) = replacement.as_mut() {
+            if let Some(caret) = anchor.qt_caret.take() {
+                if let Err(e) = input.bind_search_caret(anchor.target.clone(), caret) {
+                    error(app, e);
+                    return;
+                }
+            } else {
+                input.observe_caret();
+            }
+        }
         queue_open(app, native, anchor, replacement);
     }
-    let anchor = unsafe { foreground_context().and_then(|target| usable_anchor(target)) };
+    let anchor = unsafe { foreground_context() }.and_then(|target| {
+        let cached = native.quick_search.lock().unwrap().anchor.clone();
+        if let Some(anchor) = cached.filter(|a| {
+            a.qt_caret.is_some()
+                && a.target == target
+                && a.observed.elapsed() < Duration::from_millis(70)
+        }) {
+            return Some(anchor);
+        }
+        unsafe { usable_anchor(target) }
+    });
     let mut quick = native.quick_search.lock().unwrap();
     quick.anchor = anchor;
     // 身份核验可能等待同步持有的数据库/授权锁，独立于轻量焦点巡检。

@@ -69,11 +69,18 @@ impl DeliveryState {
     }
     /// 等待提示上的停止按钮绑定原操作，迟到点击不能取消随后开始的投递。
     pub fn cancel(&self, operation: Option<u64>) {
+        self.cancel_from(operation, "操作取消");
+    }
+    pub(crate) fn cancel_from(&self, operation: Option<u64>, reason: &'static str) {
         let _lock = self.cancel_lock.lock().unwrap();
         if operation.is_none_or(|id| {
             self.busy.load(Ordering::Acquire) && self.operation.load(Ordering::Acquire) == id
-        }) {
-            self.cancelled.store(true, Ordering::Release);
+        }) && !self.cancelled.swap(true, Ordering::AcqRel)
+        {
+            log::info!(
+                "投递中断来源={reason}，操作编号={}",
+                self.operation.load(Ordering::Acquire)
+            );
         }
     }
 }
@@ -89,6 +96,8 @@ pub trait DeliveryDriver {
     fn insert(&mut self, submitted: &mut bool) -> Result<()>;
     /// 附件由独立确认框提交时，前后的图文必须分别在原编辑器提交。
     fn files_in_dialog(&self) -> bool;
+    /// 仅支持本地图文格式的编辑器能在一次粘贴中保留文字与图片的顺序。
+    fn rich_paste(&self) -> bool;
     fn paste(&mut self, blocks: &[Block], submitted: &mut bool) -> Result<()>;
     fn confirm_files(&mut self, submitted: &mut bool) -> Result<()>;
     fn send_key(&mut self, ctrl: bool, submitted: &mut bool) -> Result<()>;
@@ -122,9 +131,8 @@ pub async fn await_preparation<T>(
     }
 }
 
-/// 直接发送按原顺序粘贴文字、单张位图和文件列表。钉钉编辑器能显示 HTML 图片，
-/// 但发送时会丢图，所以也用系统位图。空文字不参与组计数。
-fn paste_groups(mut blocks: &[Block]) -> impl Iterator<Item = &[Block]> {
+/// 同段图文只在附件处断开。通用宿主仍分别接收纯文字、位图和文件列表。
+pub(crate) fn paste_groups(mut blocks: &[Block], rich: bool) -> impl Iterator<Item = &[Block]> {
     std::iter::from_fn(move || {
         while matches!(blocks.first(), Some(Block::Text { text }) if text.is_empty()) {
             blocks = &blocks[1..];
@@ -137,6 +145,10 @@ fn paste_groups(mut blocks: &[Block]) -> impl Iterator<Item = &[Block]> {
                     matches!(b, Block::File { .. })
                         || matches!(b, Block::Text { text } if text.is_empty())
                 })
+                .count(),
+            _ if rich => blocks
+                .iter()
+                .take_while(|b| !matches!(b, Block::File { .. }))
                 .count(),
             Block::Text { .. } => blocks
                 .iter()
@@ -155,6 +167,10 @@ fn block_count(blocks: &[Block]) -> usize {
         .iter()
         .filter(|b| !matches!(b, Block::Text { text } if text.is_empty()))
         .count()
+}
+
+pub(crate) fn mixed_images(group: &[Block]) -> bool {
+    group.iter().any(|b| matches!(b, Block::Image { .. })) && block_count(group) > 1
 }
 
 pub fn execute(
@@ -216,7 +232,7 @@ pub fn execute(
             paste_submitted = false;
             submitted_in_segment = false;
             driver.segment(si + 1, segments.len());
-            let mut groups = paste_groups(&segment.blocks).peekable();
+            let mut groups = paste_groups(&segment.blocks, driver.rich_paste()).peekable();
             while let Some(group) = groups.next() {
                 if cancel.load(Ordering::Acquire) {
                     return Err("操作已停止。".into());
@@ -466,6 +482,9 @@ mod tests {
         fn files_in_dialog(&self) -> bool {
             self.files_in_dialog
         }
+        fn rich_paste(&self) -> bool {
+            self.files_in_dialog
+        }
         fn insert(&mut self, submitted: &mut bool) -> Result<()> {
             self.calls.push("整条粘贴".into());
             *submitted = true;
@@ -690,7 +709,7 @@ mod tests {
         assert!(!message.contains("发送结果待核对"));
     }
     #[test]
-    fn dialog_sends_text_and_bitmap_before_confirming_the_ordered_file_list() {
+    fn dialog_sends_rich_content_once_before_confirming_the_ordered_file_list() {
         let mut driver = Fake {
             calls: vec![],
             pauses: vec![],
@@ -719,19 +738,53 @@ mod tests {
         assert_eq!(
             driver.calls,
             [
-                "文字",
-                "图片",
-                "说明",
+                "文字图片说明",
                 "Enter",
                 "文件文件",
                 "确认附件",
                 "清空剪贴板"
             ]
         );
-        assert_eq!(driver.pauses, [300, 300, 300]);
+        assert_eq!(driver.pauses, [300]);
         assert_eq!(report.last_step, "fileConfirm");
         assert_eq!(report.completed_blocks, 5);
         assert_eq!(report.completed_segments, 1);
+    }
+    #[test]
+    fn long_rich_segment_has_one_paste_no_wait_and_no_replay_on_cancel() {
+        let mut content = segments().remove(0);
+        let text = "长文\n".repeat(90);
+        let image = content.blocks[1].clone();
+        content.blocks = vec![image.clone(), Block::Text { text: text.clone() }, image];
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut driver = Fake {
+            calls: vec![],
+            pauses: vec![],
+            fail_after: usize::MAX,
+            cancel_after_paste: None,
+            files_in_dialog: true,
+        };
+        for interrupt in [false, true] {
+            driver.calls.clear();
+            driver.cancel_after_paste = interrupt.then(|| cancel.clone());
+            let report = execute(
+                std::slice::from_ref(&content),
+                Mode::Send,
+                &Settings::default(),
+                &mut driver,
+                &cancel,
+            );
+            assert_eq!(driver.calls[0], format!("图片{text}图片"));
+            assert_eq!(report.completed_blocks, 3);
+            assert!(driver.pauses.is_empty());
+            if interrupt {
+                assert_eq!(report.status, "interrupted");
+                assert_eq!(driver.calls.len(), 1);
+            } else {
+                assert_eq!(report.status, "submitted");
+                assert_eq!(driver.calls[1..], ["Enter", "清空剪贴板"]);
+            }
+        }
     }
     #[test]
     fn file_confirmation_is_required_before_following_text_or_segments() {

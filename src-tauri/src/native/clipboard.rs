@@ -480,6 +480,8 @@ pub struct WindowsDriver {
     insert: Option<phrase_copy::PreparedPhrase>,
     send_files: Option<tempfile::TempDir>,
     images: HashMap<String, Arc<Formats>>,
+    rich_format: Option<phrase_copy::RichFormat>,
+    rich_images: HashMap<String, phrase_copy::LocalImage>,
     returning_from_dialog: Option<i64>,
     progress: Option<crate::delivery_feedback::Progress>,
 }
@@ -509,6 +511,8 @@ impl WindowsDriver {
             insert: None,
             send_files: None,
             images: HashMap::new(),
+            rich_format: None,
+            rich_images: HashMap::new(),
             returning_from_dialog: None,
             progress: None,
         }
@@ -542,6 +546,13 @@ impl WindowsDriver {
                 return Err("请切换到钉钉聊天窗口后重试。".into());
             }
         }
+        self.rich_format = if self.qt_chat.is_some() {
+            Some(phrase_copy::RichFormat::DingTalk)
+        } else if self.wecom && target.is_some_and(|t| !t.fixture) {
+            Some(phrase_copy::RichFormat::WeCom)
+        } else {
+            None
+        };
         self.source = source;
         if self.chat {
             self.chat_title = Some(self.window_title());
@@ -840,7 +851,7 @@ impl WindowsDriver {
         }
         Err("目标没有提供选中的触发斜杠，草稿已保留。请重新呼出，或改用 F 键／组合快捷键。".into())
     }
-    /// 在首个系统输入前完整预检。直接发送的图片按路径复用位图。
+    /// 在首个系统输入前完整预检。图文按组准备本地副本，单图仍复用系统位图。
     pub(crate) fn prepare_assets(
         &mut self,
         segments: &mut [Segment],
@@ -891,18 +902,41 @@ impl WindowsDriver {
                         index,
                     )?;
                 }
-                Block::Image { path, .. } => {
-                    count += 1;
-                    if let Some(progress) = &self.progress {
-                        progress.stage(Phase::Image, count, total);
-                    }
-                    if !self.images.contains_key(path) {
-                        let formats = Self::image_formats(path, &mut remaining, &self.cancelled)?;
-                        self.images.insert(path.clone(), Arc::new(formats));
-                    }
-                }
+                Block::Image { .. } => continue,
             }
             self.check_preparation()?;
+        }
+        let rich = self.rich_paste();
+        let groups = segments
+            .iter()
+            .flat_map(|s| crate::delivery::paste_groups(&s.blocks, rich));
+        for group in groups {
+            let mixed = crate::delivery::mixed_images(group);
+            for block in group {
+                let Block::Image { path, .. } = block else {
+                    continue;
+                };
+                count += 1;
+                if let Some(progress) = &self.progress {
+                    progress.stage(Phase::Image, count, total);
+                }
+                if mixed {
+                    if !self.rich_images.contains_key(path) {
+                        let image = phrase_copy::local_image(
+                            path,
+                            &mut self.send_files,
+                            &crate::clipboard_dir(app)?,
+                            count,
+                            &mut remaining,
+                        )?;
+                        self.rich_images.insert(path.clone(), image);
+                    }
+                } else if !self.images.contains_key(path) {
+                    let formats = Self::image_formats(path, &mut remaining, &self.cancelled)?;
+                    self.images.insert(path.clone(), Arc::new(formats));
+                }
+                self.check_preparation()?;
+            }
         }
         Ok(())
     }
@@ -928,17 +962,22 @@ impl WindowsDriver {
         let decoded = crate::backup::decode_image(&Self::read_image(path)?)?;
         Self::bitmap_formats(decoded, remaining, cancelled)
     }
+    fn reserve_image(decoded: &image::DynamicImage, remaining: &mut usize) -> Result<()> {
+        let size = decoded.width() as usize * decoded.height() as usize * 4;
+        *remaining = remaining
+            .checked_sub(size * 2 + size_of::<BITMAPV5HEADER>() + size_of::<BITMAPINFOHEADER>())
+            .ok_or("话术图片展开后超过 128 MiB，请压缩或分开发送。")?;
+        Ok(())
+    }
     fn bitmap_formats(
         decoded: image::DynamicImage,
         remaining: &mut usize,
         cancelled: &AtomicBool,
     ) -> Result<Formats> {
-        let size = decoded.width() as usize * decoded.height() as usize * 4;
-        *remaining = remaining
-            .checked_sub(size * 2 + size_of::<BITMAPV5HEADER>() + size_of::<BITMAPINFOHEADER>())
-            .ok_or("话术图片展开后超过 128 MiB，请压缩或分开发送。")?;
+        Self::reserve_image(&decoded, remaining)?;
         let image = decoded.into_rgba8();
         let (width, height) = image.dimensions();
+        let size = image.len();
         let header = BITMAPV5HEADER {
             bV5Size: size_of::<BITMAPV5HEADER>() as u32,
             bV5Width: width as i32,
@@ -1006,6 +1045,12 @@ impl WindowsDriver {
     }
     fn paste_formats(&mut self, blocks: &[Block]) -> Result<Arc<Formats>> {
         self.last_text = None;
+        if let Some(kind) = self
+            .rich_format
+            .filter(|_| crate::delivery::mixed_images(blocks))
+        {
+            return phrase_copy::rich_formats(kind, blocks, &self.rich_images).map(Arc::new);
+        }
         match &blocks[0] {
             Block::Text { .. } => {
                 let mut merged = String::new();
@@ -1168,12 +1213,15 @@ impl DeliveryDriver for WindowsDriver {
     fn files_in_dialog(&self) -> bool {
         self.qt_chat.is_some()
     }
+    fn rich_paste(&self) -> bool {
+        self.rich_format.is_some()
+    }
     fn paste(&mut self, blocks: &[Block], submitted: &mut bool) -> Result<()> {
         let formats = self.paste_formats(blocks)?;
         let files = matches!(blocks[0], Block::File { .. });
         let previous = self.owned_seq;
         let result = self.paste_formats_once(&formats, submitted, files && self.files_in_dialog());
-        if files && self.owned_seq != previous {
+        if (files || crate::delivery::mixed_images(blocks)) && self.owned_seq != previous {
             phrase_copy::keep_files(self.send_files.take());
         }
         result
@@ -1343,6 +1391,9 @@ impl WindowsDriver {
     ) -> Result<()> {
         let first = self.owned_seq.is_none();
         wait_modifiers(|| self.ensure_target())?;
+        if let Some(input) = &self.trigger_input {
+            input.check_search_range()?;
+        }
         self.write_formats(formats)?;
         let mut ime = None;
         let focus = hwnd(self.target.focus);
@@ -1489,7 +1540,7 @@ impl WindowsDriver {
         }
     }
 }
-fn slash_selection_matches(actual: &[u16], expected: &[u16]) -> bool {
+pub(super) fn slash_selection_matches(actual: &[u16], expected: &[u16]) -> bool {
     !expected.is_empty()
         && expected.iter().all(|c| *c == b'/' as u16)
         && actual.len() == expected.len()

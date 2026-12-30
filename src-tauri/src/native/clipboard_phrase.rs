@@ -70,6 +70,14 @@ fn named_file(
     if source.file_name().is_some_and(|old| old == name) {
         return Ok(source.to_owned());
     }
+    let folder = staging_root(staging, temp_root)?.join(index.to_string());
+    fs::create_dir(&folder).map_err(|_| "无法创建剪贴板素材目录。")?;
+    let target = folder.join(name);
+    fs::copy(source, &target).map_err(|_| "无法准备剪贴板素材，请检查可用空间和文件权限。")?;
+    Ok(target)
+}
+
+fn staging_root<'a>(staging: &'a mut Option<TempDir>, temp_root: &Path) -> Result<&'a Path> {
     let staging = match staging {
         Some(dir) => dir,
         slot @ None => {
@@ -82,11 +90,138 @@ fn named_file(
             )
         }
     };
-    let folder = staging.path().join(index.to_string());
-    fs::create_dir(&folder).map_err(|_| "无法创建剪贴板素材目录。")?;
-    let target = folder.join(name);
-    fs::copy(source, &target).map_err(|_| "无法准备剪贴板素材，请检查可用空间和文件权限。")?;
-    Ok(target)
+    Ok(staging.path())
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RichFormat {
+    WeCom,
+    DingTalk,
+}
+
+pub(super) struct LocalImage {
+    path: String,
+    width: u32,
+    height: u32,
+}
+
+/// 两端都会延后读取图片。只向编辑器交付本次预检过的本地副本，避免缓存回收影响异步读取。
+pub(super) fn local_image(
+    path: &str,
+    staging: &mut Option<TempDir>,
+    temp_root: &Path,
+    index: usize,
+    remaining: &mut usize,
+) -> Result<LocalImage> {
+    let bytes = WindowsDriver::read_image(path)?;
+    let decoded = crate::backup::decode_image(&bytes)?;
+    WindowsDriver::reserve_image(&decoded, remaining)?;
+    // 钉钉提交时会合并同名图片，即使位于不同目录。每份不同素材使用独立文件名。
+    let format = image::guess_format(&bytes).map_err(|_| "无法识别话术图片的格式。")?;
+    let extension = if format == image::ImageFormat::Jpeg {
+        "jpg"
+    } else {
+        "png"
+    };
+    let file = staging_root(staging, temp_root)?.join(format!("image-{index}.{extension}"));
+    if matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+        fs::write(&file, bytes).map_err(|_| "无法准备图文中的图片，请检查磁盘空间。")?;
+    } else {
+        decoded
+            .save(&file)
+            .map_err(|_| "无法转换图文中的图片，请检查图片及磁盘空间。")?;
+    }
+    Ok(LocalImage {
+        path: crate::model::external_path(&file),
+        width: decoded.width(),
+        height: decoded.height(),
+    })
+}
+
+/// 钉钉接收 HTML 时草稿可见图片，但提交后只剩文字。使用本地草稿的 markdown 结构，
+/// 仅传本地图片和尺寸；企微用带本地 URI 的 CF_HTML。两者均不混入会优先被读取的文件列表。
+pub(super) fn rich_formats(
+    kind: RichFormat,
+    blocks: &[Block],
+    images: &HashMap<String, LocalImage>,
+) -> Result<Formats> {
+    use serde_json::json;
+    let mut html = String::new();
+    let mut items = Vec::new();
+    let mut plain = String::new();
+    let mut after_image = false;
+    for block in blocks {
+        match block {
+            Block::Text { text } if text.is_empty() => continue,
+            Block::Text { text } => {
+                let text = text.replace("\r\n", "\n");
+                plain.push_str(&text);
+                match kind {
+                    RichFormat::WeCom => push_text(&mut html, &text),
+                    RichFormat::DingTalk => {
+                        if after_image && !text.starts_with('\n') {
+                            items.push(json!({"type":"newLine"}));
+                        }
+                        for (index, line) in text.split('\n').enumerate() {
+                            if index > 0 {
+                                items.push(json!({"type":"newLine"}));
+                            }
+                            if !line.is_empty() {
+                                items.push(json!({"type":"text", "data":{"text":line}}));
+                            }
+                        }
+                    }
+                }
+                after_image = false;
+            }
+            Block::Image { path, .. } => {
+                let image = images.get(path).ok_or("图文中的图片尚未准备好。")?;
+                WindowsDriver::readable_file(&image.path)?;
+                match kind {
+                    RichFormat::WeCom => {
+                        let uri = tauri::Url::from_file_path(&image.path)
+                            .map_err(|_| "无法定位图文中的图片。")?;
+                        let _ = write!(html, "<img src=\"{}\" />", escape_html(uri.as_str()));
+                    }
+                    RichFormat::DingTalk => {
+                        if items.last().is_some_and(|item| item["type"] != "newLine") {
+                            items.push(json!({"type":"newLine"}));
+                        }
+                        let filename = Path::new(&image.path)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .ok_or("图片路径无效。")?;
+                        items.push(
+                            json!({"type":"image", "data":{"path":image.path, "filename":filename},
+                            "style":{"mode":1, "height":image.height, "width":image.width}}),
+                        );
+                    }
+                }
+                after_image = true;
+            }
+            Block::File { .. } => return Err("图文不能包含附件列表。".into()),
+        }
+    }
+    let rich = match kind {
+        RichFormat::WeCom => html_format(&html)?,
+        RichFormat::DingTalk => {
+            let format = unsafe { RegisterClipboardFormatW(windows::core::w!("json")) };
+            if format == 0 {
+                return Err("无法注册钉钉图文格式。".into());
+            }
+            let value =
+                json!({"contents":[{"type":"markdown", "text":{"version":"2.0", "items":items}}]});
+            let mut bytes = value.to_string().into_bytes();
+            bytes.push(0);
+            (format, bytes)
+        }
+    };
+    let mut formats = vec![rich];
+    if !plain.is_empty() {
+        formats.push((13, text_bytes(&plain)));
+        formats.push((delivery_format(), vec![1]));
+    }
+    Ok(formats)
 }
 
 pub(super) fn attachment(
@@ -321,6 +456,75 @@ mod tests {
         );
         assert!(text[offset("StartHTML:")..offset("EndHTML:")].ends_with("</body></html>"));
         assert_eq!(bytes[offset("EndHTML:")], 0);
+    }
+
+    #[test]
+    fn chat_formats_keep_local_images_text_and_blank_lines_in_one_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.png");
+        image::RgbaImage::new(3, 2).save(&source).unwrap();
+        let mut staging = None;
+        let mut budget = IMAGE_BUDGET;
+        let prepared = local_image(
+            source.to_str().unwrap(),
+            &mut staging,
+            &dir.path().join("中文 图片"),
+            0,
+            &mut budget,
+        )
+        .unwrap();
+        assert_ne!(Path::new(&prepared.path), source);
+        image::RgbaImage::new(4, 3).save(&source).unwrap();
+        let second = local_image(
+            source.to_str().unwrap(),
+            &mut staging,
+            &dir.path().join("中文 图片"),
+            1,
+            &mut budget,
+        )
+        .unwrap();
+        let images = HashMap::from([("a".into(), prepared), ("b".into(), second)]);
+        let picture = Block::Image {
+            path: "a".into(),
+            name: "原图.png".into(),
+        };
+        let blocks = [
+            Block::Text {
+                text: "之前<&\r\n\r\n".into(),
+            },
+            picture,
+            Block::Image {
+                path: "b".into(),
+                name: "原图.png".into(),
+            },
+            Block::Text {
+                text: "\n之后".into(),
+            },
+        ];
+        let html = rich_formats(RichFormat::WeCom, &blocks, &images).unwrap();
+        assert!(!html.iter().any(|(format, _)| *format == 15));
+        let fragment = std::str::from_utf8(&html[0].1).unwrap();
+        assert!(fragment.contains("之前&lt;&amp;<br><br><img"));
+        assert_eq!(fragment.matches("file:///").count(), 2);
+        assert!(fragment.contains("%20"));
+        assert!(fragment.contains("<br>之后"));
+        let json = rich_formats(RichFormat::DingTalk, &blocks, &images).unwrap();
+        assert_eq!(html[1..], json[1..]);
+        let data = &json[0].1;
+        assert_eq!(data.last(), Some(&0));
+        let draft: serde_json::Value = serde_json::from_slice(&data[..data.len() - 1]).unwrap();
+        let items = draft["contents"][0]["text"]["items"].as_array().unwrap();
+        let kinds: Vec<_> = items.iter().map(|i| i["type"].as_str().unwrap()).collect();
+        assert_eq!(
+            kinds,
+            ["text", "newLine", "newLine", "image", "newLine", "image", "newLine", "text"]
+        );
+        assert_eq!(items[3]["style"]["width"], 3);
+        assert_eq!(items[3]["data"]["path"], images["a"].path);
+        assert_eq!(items[5]["data"]["path"], images["b"].path);
+        assert_ne!(items[3]["data"]["filename"], items[5]["data"]["filename"]);
+        drop(staging);
+        assert!(rich_formats(RichFormat::DingTalk, &blocks, &images).is_err());
     }
 
     #[test]

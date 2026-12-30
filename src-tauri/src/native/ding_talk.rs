@@ -7,7 +7,7 @@ use super::{
 use crate::model::Result;
 use std::time::{Duration, Instant};
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, RECT},
     System::SystemInformation::GetTickCount,
     UI::{
         Accessibility::*,
@@ -20,7 +20,7 @@ const UNAVAILABLE: &str = "未找到可用的钉钉聊天输入框，请打开�
 const CHANGED: &str = "钉钉会话或输入位置已变化，已停止投递。";
 const UNCONFIRMED: &str = "无法核对钉钉文件确认框，请手动核对收件人和附件。";
 
-pub(super) fn qt_class(name: &str) -> bool {
+pub(crate) fn qt_class(name: &str) -> bool {
     qt_window(name, "QWindowIcon")
 }
 
@@ -134,7 +134,7 @@ pub(super) unsafe fn chat_window(window: HWND) -> bool {
 
 // 9.0.18 发送后会重排列表并重新创建选中项。绑定编辑器、会话标题控件及其当前值，
 // 仅在本次投递内存中比对，不读消息列表，不将标题放入诊断或日志。
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Chat {
     edit: Vec<i32>,
     header: Vec<i32>,
@@ -270,6 +270,140 @@ impl Chat {
     }
 }
 
+const RANGE_CHANGED: &str = "无法核对钉钉中本次输入的标点，草稿已保留。请重新定位输入框后再试。";
+
+/// Qt 在焦点交还后可能不重建 Win32 光标。只保存编辑器身份和插入点两侧的字符数，
+/// UIA 对象留在调用线程，后台巡检不读取草稿正文。
+#[derive(Clone, PartialEq)]
+pub(crate) struct SearchCaret {
+    edit: Vec<i32>,
+    left: i32,
+    right: i32,
+}
+
+impl SearchCaret {
+    unsafe fn read(edit: &IUIAutomationElement) -> Result<(Self, IUIAutomationTextRange)> {
+        let pattern = edit
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .map_err(|_| UNAVAILABLE)?;
+        let ranges = pattern.GetSelection().map_err(|_| UNAVAILABLE)?;
+        if ranges.Length().ok() != Some(1) {
+            return Err(RANGE_CHANGED.into());
+        }
+        let range = ranges.GetElement(0).map_err(|_| UNAVAILABLE)?;
+        let start = TextPatternRangeEndpoint_Start;
+        let end = TextPatternRangeEndpoint_End;
+        if range.CompareEndpoints(start, &range, end).ok() != Some(0) {
+            return Err(RANGE_CHANGED.into());
+        }
+        // CompareEndpoints 只保证符号，偏移量使用实际移动量，达到上限时拒绝截断。
+        let edges = range.Clone().map_err(|_| UNAVAILABLE)?;
+        let left = -edges
+            .MoveEndpointByUnit(start, TextUnit_Character, -65536)
+            .map_err(|_| UNAVAILABLE)?;
+        let right = edges
+            .MoveEndpointByUnit(end, TextUnit_Character, 65536)
+            .map_err(|_| UNAVAILABLE)?;
+        if !(0..65536).contains(&left) || !(0..65536).contains(&right) {
+            return Err(RANGE_CHANGED.into());
+        }
+        Ok((
+            Self {
+                edit: runtime_id(edit, UNAVAILABLE)?,
+                left,
+                right,
+            },
+            range,
+        ))
+    }
+
+    pub(crate) unsafe fn locate(target: &TargetContext) -> Option<(Self, RECT)> {
+        if !super::clipboard::process_name(target.pid)
+            .is_some_and(|s| s.eq_ignore_ascii_case("DingTalk.exe"))
+        {
+            return None;
+        }
+        with_automation(|client| {
+            let edit = client.GetFocusedElement().map_err(|_| UNAVAILABLE)?;
+            if edit.CurrentProcessId().ok() != Some(target.pid as i32)
+                || !edit
+                    .CurrentClassName()
+                    .is_ok_and(|s| s == "im_chat::InputRichTextEdit")
+                || GetForegroundWindow() != hwnd(target.hwnd)
+            {
+                return Err(UNAVAILABLE.into());
+            }
+            let bounds = edit.CurrentBoundingRectangle().map_err(|_| UNAVAILABLE)?;
+            Ok((Self::read(&edit)?.0, bounds))
+        })
+        .ok()
+    }
+
+    fn inserted(&self, current: &Self, count: i32) -> bool {
+        self.edit == current.edit
+            && self.left + count == current.left
+            && self.right == current.right
+    }
+
+    unsafe fn inspect(&self, target: &TargetContext, count: i32) -> Result<(Chat, Vec<u16>)> {
+        with_automation(|client| {
+            let (chat, _) = Chat::locate(client, target, false)?;
+            let (current, range) = Self::read(&chat.focused(client)?)?;
+            if GetForegroundWindow() != hwnd(target.hwnd) || !self.inserted(&current, count) {
+                return Err(RANGE_CHANGED.into());
+            }
+            let mut actual = vec![];
+            if count > 0 {
+                if range
+                    .MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -count)
+                    .ok()
+                    != Some(-count)
+                {
+                    return Err(RANGE_CHANGED.into());
+                }
+                actual = range.GetText(count).map_err(|_| RANGE_CHANGED)?.to_vec();
+            }
+            Ok((chat, actual))
+        })
+    }
+
+    pub(super) unsafe fn bind(
+        self,
+        target: TargetContext,
+        expected: &[u16],
+    ) -> Result<SearchTrigger> {
+        let (chat, actual) = self.inspect(&target, expected.len() as i32)?;
+        if actual != expected && !super::clipboard::slash_selection_matches(&actual, expected) {
+            return Err(RANGE_CHANGED.into());
+        }
+        Ok(SearchTrigger {
+            target,
+            chat,
+            before: self,
+            actual,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct SearchTrigger {
+    target: TargetContext,
+    chat: Chat,
+    before: SearchCaret,
+    actual: Vec<u16>,
+}
+
+impl SearchTrigger {
+    pub(super) fn check(&self, cleared: bool) -> Result<()> {
+        let expected: &[u16] = if cleared { &[] } else { &self.actual };
+        let (chat, actual) = unsafe { self.before.inspect(&self.target, expected.len() as i32)? };
+        if self.chat != chat || actual != expected {
+            return Err(CHANGED.into());
+        }
+        Ok(())
+    }
+}
+
 fn matches_recipient(label: &[u16], title: &[u16]) -> bool {
     !title.is_empty()
         && label
@@ -281,6 +415,24 @@ fn matches_recipient(label: &[u16], title: &[u16]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn punctuation_must_extend_only_the_original_insertion_point() {
+        let before = SearchCaret {
+            edit: vec![1, 2],
+            left: 7,
+            right: 3,
+        };
+        let mut current = before.clone();
+        assert!(!before.inserted(&current, 1));
+        current.left += 2;
+        assert!(before.inserted(&current, 2));
+        assert!(!before.inserted(&current, 1));
+        current.right -= 1;
+        assert!(!before.inserted(&current, 2));
+        current.right += 1;
+        current.edit[0] += 1;
+        assert!(!before.inserted(&current, 2));
+    }
     #[test]
     fn file_confirmation_requires_the_exact_recipient_and_dialog_class() {
         let wide = |s: &str| s.encode_utf16().collect::<Vec<_>>();

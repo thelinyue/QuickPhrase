@@ -19,6 +19,8 @@ pub(crate) use trigger_input::TriggerInput;
 #[path = "native/ding_talk.rs"]
 mod ding_talk;
 #[cfg(windows)]
+pub(crate) use ding_talk::{qt_class, SearchCaret};
+#[cfg(windows)]
 #[path = "native/dock_target.rs"]
 pub(crate) mod dock_target;
 #[cfg(windows)]
@@ -285,6 +287,19 @@ enum Control {
     FinishSearch(u64),
 }
 impl NativeState {
+    /// 只记录首个中断事件的类别。窗口观察携带原操作编号，迟到的事件不能打断下一条。
+    #[cfg(windows)]
+    fn interrupt_delivery(&self, operation: Option<u64>, reason: &'static str) {
+        if let Some(id) = operation {
+            if let Some(app) = self.app.get() {
+                app.state::<crate::AppState>()
+                    .delivery
+                    .cancel_from(Some(id), reason);
+            }
+        } else if !self.cancelled.swap(true, Ordering::AcqRel) {
+            log::info!("投递中断来源={reason}");
+        }
+    }
     pub(crate) fn glass(&self, saved: u8) -> crate::windows_theme::Glass {
         crate::windows_theme::Glass::new(self.blur_preview.lock().unwrap().unwrap_or(saved))
     }
@@ -1398,7 +1413,7 @@ mod platform {
             && state.busy.load(Ordering::Acquire)
             && !modifier_key(event.key)
         {
-            state.cancelled.store(true, Ordering::Release);
+            state.interrupt_delivery(None, "键盘输入");
         }
         if let Some(id) = action.fired.take() {
             let replacement = action.passed_input.take().map(|events| {
@@ -1470,7 +1485,7 @@ mod platform {
                 {
                     // 外部合成输入不触发快捷键，但仍可能改变输入区，不能继续沿用旧替换范围。
                     if state.busy.load(Ordering::Acquire) {
-                        state.cancelled.store(true, Ordering::Release);
+                        state.interrupt_delivery(None, "外部合成输入");
                     }
                     state.invalidate_trigger_input();
                     state.cancel_candidates();
@@ -1520,7 +1535,7 @@ mod platform {
                 // 搜索浮窗的触发凭据独立保存；投递期间用户点击也必须中断，
                 // 不能把同一企微进程中随后通过菜单发起的复制认作本次范围核验。
                 if state.busy.load(Ordering::Acquire) {
-                    state.cancelled.store(true, Ordering::Release);
+                    state.interrupt_delivery(None, "鼠标点击");
                 }
                 if state.candidates.lock().unwrap().payload.is_some()
                     || state.trigger_input.lock().unwrap().is_some()
@@ -1536,9 +1551,6 @@ mod platform {
                     });
                     if !inside {
                         state.invalidate_trigger_input();
-                        if state.busy.load(Ordering::Acquire) {
-                            state.cancelled.store(true, Ordering::Release);
-                        }
                         state.cancel_candidates();
                     }
                 }
@@ -1700,15 +1712,18 @@ mod platform {
                     {
                         delivery_click::invalidate();
                     }
-                    if state
-                        .session_watch
-                        .lock()
-                        .unwrap()
-                        .is_some_and(|(_, id, start)| {
-                            hwnd(id) == root && time.wrapping_sub(start) as i32 >= 0
-                        })
-                    {
-                        state.cancelled.store(true, Ordering::Release);
+                    let session = *state.session_watch.lock().unwrap();
+                    if let Some((operation, _, _)) = session.filter(|&(_, id, start)| {
+                        hwnd(id) == root && time.wrapping_sub(start) as i32 >= 0
+                    }) {
+                        state.interrupt_delivery(
+                            Some(operation),
+                            if event == EVENT_OBJECT_NAMECHANGE {
+                                "会话标题变化"
+                            } else {
+                                "会话选择变化"
+                            },
+                        );
                     }
                 }
             }
@@ -1747,14 +1762,20 @@ mod platform {
                             && window != hwnd(target.focus)
                             && GetAncestor(window, GA_ROOT) == hwnd(target.hwnd)))
                 {
-                    state.cancelled.store(true, Ordering::Release);
+                    state.interrupt_delivery(
+                        Some(watch.operation),
+                        if event == EVENT_SYSTEM_FOREGROUND {
+                            "切换前台"
+                        } else {
+                            "输入焦点变化"
+                        },
+                    );
                 }
             }
-            if let (Some(id), Some(app)) = (
-                crate::quick_search::focus_cancel_operation(state, event, window, time),
-                state.app.get(),
-            ) {
-                app.state::<crate::AppState>().delivery.cancel(Some(id));
+            if let Some(id) =
+                crate::quick_search::focus_cancel_operation(state, event, window, time)
+            {
+                state.interrupt_delivery(Some(id), "快捷搜索交接后焦点变化");
             }
         }
     }

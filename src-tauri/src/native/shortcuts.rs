@@ -144,8 +144,9 @@ impl ShortcutMatcher {
         self.flush(context)
     }
     pub fn consume(&mut self, key: u32) {
-        self.consumed.insert(key);
-        self.submit_key = Some(key);
+        if self.consumed.insert(key) {
+            self.submit_key = Some(key);
+        }
     }
     /// WebView 失焦或按钮禁用时可能收不到松键消息，按系统键态解除界面提交键的消费。
     pub fn release_submit_key(&mut self, down: impl FnOnce(u32) -> bool) {
@@ -201,13 +202,15 @@ impl ShortcutMatcher {
             false
         };
         if self.consumed.contains(&event.key) {
+            // 界面收到过原始按下，只拦长按重复；吞掉它的松开会让系统仍认为按键按着。
+            // 从按下起就拦截的全局快捷键继续成对消费。
+            action.swallowed = event.down || self.submit_key != Some(event.key);
             if !event.down {
                 self.consumed.remove(&event.key);
                 if self.submit_key == Some(event.key) {
                     self.submit_key = None;
                 }
             }
-            action.swallowed = true;
             return action;
         }
         let Some(context) = context else {
@@ -323,7 +326,7 @@ mod tests {
             .conflicts(&parse_shortcut("Ctrl+Y+D").unwrap()));
     }
     #[test]
-    fn ui_submit_key_remains_consumed_after_target_focus_changes_until_release() {
+    fn ui_submit_key_swallows_repeats_but_releases_the_original_press() {
         let mut matcher = ShortcutMatcher::default();
         let now = Instant::now();
         let enter = KeyEvent {
@@ -337,7 +340,7 @@ mod tests {
             assert!(matcher.event(enter, Some((20, 21)), 0, &[], now).swallowed);
         }
         assert!(
-            matcher
+            !matcher
                 .event(
                     KeyEvent {
                         down: false,
