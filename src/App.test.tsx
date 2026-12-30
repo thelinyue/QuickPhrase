@@ -30,8 +30,8 @@ const library: Library = {
 const mapping = () => { const args = vi.mocked(call).mock.calls.filter(([name]) => name === 'sync_sequence_map').at(-1)?.[1]; return args ? { ids: args.ids, loading: args.loading } : undefined; };
 const view = () => render(<MainWindow library={library} refresh={vi.fn(async () => {})} />);
 
-it('左侧一级分类按上下顺序调整，分隔条改宽后文件页沿用同一宽度', async () => {
-  const settings = { ...library.settings, categoryLayout: 'left' as const, categorySidebarWidth: 92 };
+it.each(['left', 'right'] as const)('%s 侧一级分类按上下顺序调整，分隔条改宽后文件页沿用同一宽度', async categoryLayout => {
+  const settings = { ...library.settings, categoryLayout, categorySidebarWidth: 92 };
   vi.mocked(call).mockImplementation(async (command, args) => command === 'patch_settings'
     ? { settings: { ...settings, ...args?.patch as object }, revision: 1 } : null);
   render(<MainWindow library={{ ...library, settings }} refresh={vi.fn(async () => {})} />);
@@ -40,6 +40,8 @@ it('左侧一级分类按上下顺序调整，分隔条改宽后文件页沿用�
   fireEvent.keyDown(within(bar).getByText('常用'), { key: 'ArrowDown', altKey: true });
   await waitFor(() => expect(call).toHaveBeenCalledWith('reorder_categories', expect.objectContaining({ ids: ['other', 'common'] })));
   const splitter = screen.getByRole('separator', { name: '调整分类栏宽度' });
+  fireEvent.keyDown(splitter, { key: 'ArrowLeft' });
+  await waitFor(() => expect(splitter.getAttribute('aria-valuenow')).toBe(categoryLayout === 'right' ? '100' : '84'));
   fireEvent.keyDown(splitter, { key: 'Home' });
   await waitFor(() => expect(call).toHaveBeenCalledWith('patch_settings', expect.objectContaining({ patch: { categorySidebarWidth: 64 } })));
   fireEvent.click(screen.getByRole('button', { name: '文件', pressed: false }));
@@ -889,8 +891,11 @@ describe('成员分类混合显示且整类只读', () => {
   it('本人分类在前；同名来源有标记，分类菜单不能修改但仍可创建本人一级分类', async () => {
     setupMember();view();
     const categories=[...document.querySelectorAll('.category-tabs button:not(.add-category)')];
-    expect(categories.map(c=>c.textContent)).toEqual(['常用','其他','常用成员002 · 只读']);
-    const followed=screen.getByRole('button',{name:'常用成员002 · 只读'});
+    expect(categories.map(c=>c.textContent)).toEqual(['常用','其他','常用']);
+    const followed=screen.getByRole('button',{name:'常用 · 来自成员002 · 只读'});
+    expect(categories[0].querySelector('svg')).toBeNull();
+    expect(followed.querySelector('svg')).toBeTruthy();
+    expect(followed.hasAttribute('title')).toBe(false);
     fireEvent.click(followed);
     expect(screen.getByRole('button',{name:'分组'})).toBeTruthy();
     expect(screen.queryByRole('button',{name:'编辑分类 分组'})).toBeNull();
@@ -901,9 +906,33 @@ describe('成员分类混合显示且整类只读', () => {
     expect(screen.getByRole('dialog')).toBeTruthy();
     expect(screen.getByText('新增一级分类')).toBeTruthy();
   });
+  it('成员分类停留 300ms 显示来源，移开或滚动撤下，话术预览带完整路径', () => {
+    vi.useFakeTimers();
+    try {
+      const { key } = setupMember(); view();
+      const tab = screen.getByRole('button', { name: '常用 · 来自成员002 · 只读' });
+      const tick = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+      fireEvent.mouseEnter(tab, { clientX: 42, clientY: 80 }); tick(200);
+      fireEvent.mouseMove(tab, { clientX: 62, clientY: 85 }); tick(99);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      tick(1);
+      const tip = screen.getByRole('tooltip');
+      expect(tip.textContent).toBe('来自成员002 · 只读');
+      expect([tip.style.left, tip.style.top]).toEqual(['70px', '99px']);
+      fireEvent.mouseMove(tab, { clientX: 66, clientY: 84 });
+      expect([tip.style.left, tip.style.top]).toEqual(['70px', '99px']);
+      fireEvent.mouseLeave(tab);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      fireEvent.mouseEnter(tab); fireEvent.scroll(tab.parentElement!); tick(300);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      fireEvent.click(tab);
+      fireEvent.mouseEnter(document.querySelector('[data-row="' + key + '"] [data-preview-text]')!); tick(240);
+      expect(call).toHaveBeenCalledWith('show_phrase_preview', expect.objectContaining({ id: key, source: '成员002 / 常用 / 分组' }));
+    } finally { vi.useRealTimers(); }
+  });
   it('话术继承分类只读；仍可投递与下载，序号使用含授权版本的来源引用', async () => {
     const {key}=setupMember();view();
-    fireEvent.click(screen.getByRole('button',{name:'常用成员002 · 只读'}));
+    fireEvent.click(screen.getByRole('button',{name:'常用 · 来自成员002 · 只读'}));
     expect(mapping()?.ids).toEqual([key]);
     const row=document.querySelector(`[data-row="${key}"]`)!;
     fireEvent.contextMenu(row);
@@ -916,7 +945,7 @@ describe('成员分类混合显示且整类只读', () => {
   it.each([false, true])('成员话术可设置或清除自己的快捷键，正文仍只读（清除=%s）', async remove => {
     const { key } = setupMember(); view();
     vi.mocked(call).mockImplementation(async (name, args) => name === 'validate_phrase_shortcut' ? args?.shortcut : null);
-    fireEvent.click(screen.getByRole('button', { name: '常用成员002 · 只读' }));
+    fireEvent.click(screen.getByRole('button', { name: '常用 · 来自成员002 · 只读' }));
     fireEvent.contextMenu(document.querySelector(`[data-row="${key}"]`)!);
     fireEvent.click(screen.getByRole('menuitem', { name: '自定义快捷键' }));
     expect(screen.getByText('仅保存在本机当前账号，不影响来源成员的话术。')).toBeTruthy();
@@ -935,7 +964,7 @@ describe('成员分类混合显示且整类只读', () => {
     expect(screen.getAllByRole('option').map(c=>c.textContent).some(s=>s?.includes('成员002'))).toBe(false);
     expect(document.querySelector('select[name="root"]')?.querySelector('option[value^="member-category:"]')).toBeNull();
     fireEvent.click(screen.getByRole('button',{name:'取消'}));
-    fireEvent.click(screen.getByRole('button',{name:'常用成员002 · 只读'}));
+    fireEvent.click(screen.getByRole('button',{name:'常用 · 来自成员002 · 只读'}));
     fireEvent.contextMenu(screen.getByRole('button',{name:/^其他$/}));
     fireEvent.click(screen.getByRole('menuitem',{name:'返回，其他'}));
     fireEvent.click(screen.getByRole('menuitem',{name:'新增话术'}));

@@ -430,7 +430,7 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     <Row label="一级分类布局"><select aria-label="一级分类布局" data-setting="categoryLayout" value={settings.categoryLayout ?? 'auto'} disabled={busy('categoryLayout')}
       onChange={e => void change({ categoryLayout: e.target.value as Settings['categoryLayout'] })}>
       <option value="auto">顶部自动</option><option value="oneRow">顶部最多一行</option>
-      <option value="twoRows">顶部最多两行</option><option value="left">左侧纵向排列</option>
+      <option value="twoRows">顶部最多两行</option><option value="left">左侧纵向排列</option><option value="right">右侧纵向排列</option>
     </select></Row>
     {(!settings.categoryLayout || settings.categoryLayout === 'auto') && <>
       <Row label="话术分类（像素）">{number('categoryHeight', '一级分类区域高度', 31, 200)}</Row>

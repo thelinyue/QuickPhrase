@@ -320,7 +320,7 @@ try {
       await invoke('window_action', { action: 'show' });
       return native(['-ProcessId', String(app.pid), '-Title', '闪语']);
     }, value => value.visible);
-    await page.locator('.category-tabs button').filter({ hasText: /只读/ }).first().evaluate(el => el.click());
+    await page.locator('.category-tabs').getByRole('button', { name: /来自.*只读/ }).first().evaluate(el => el.click());
     const send = page.locator('.row-send[aria-label="直接发送 动态确认"]');
     await send.evaluate(el => el.scrollIntoView({ block: 'nearest' }));
     const hostInfo = await snapshot();

@@ -489,7 +489,8 @@ try {
     });
     try {
       for (const dockSide of ['right', 'left']) {
-        await invoke('save_settings', { settings: { ...saved, dockSide } });
+        // 独立窗口按屏幕位置确定方向，只有开启目标吸附时才使用 dockSide。
+        await invoke('save_settings', { settings: { ...saved, dock: true, dockWecom: true, dockSide } });
         await page.waitForFunction(side => document.querySelector('.main-window').dataset.dockSide === side, dockSide, { polling: 50 });
         const expected = await textStart(title);
         assert.equal(await textStart(heading.locator('.group-name')), expected);
@@ -738,11 +739,20 @@ try {
     await page.getByRole('button', { name: longName, exact: true }).waitFor();
     await page.waitForFunction(() => { const el = document.querySelector('.category-tabs'); return el.getBoundingClientRect().height > 31 && el.getBoundingClientRect().height <= 200; }, undefined, { polling: 50 });
     const sizes = await page.locator('.category-tabs').evaluate(el => ({ width: el.clientWidth, scroll: el.scrollWidth, lines: new Set(Array.from(el.querySelectorAll('button')).map(b => b.getBoundingClientRect().y)).size })); assert.ok(sizes.scroll <= sizes.width + 1); assert.ok(sizes.lines > 1);
+    const stretched = await page.locator('.category-tabs [data-category-id]').evaluateAll(tabs => tabs.some(tab => {
+      const range = document.createRange();
+      range.selectNodeContents(tab);
+      const style = getComputedStyle(tab);
+      const natural = range.getBoundingClientRect().width + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      return tab.offsetWidth > Math.max(parseFloat(style.minWidth), natural) + 1;
+    }));
+    assert.equal(stretched, false, '短分类应按内容宽度排列，避免额外分配行尾空白');
     assert.ok((await page.locator('.content-list').boundingBox()).height > 100); await captureMain('category-auto-wrap.png');
     const viewport = page.viewportSize() || await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     try {
       await page.setViewportSize({ width: 300, height: 400 });
       await invoke('save_settings', { settings: { ...current.settings, categoryLayout: 'auto', categoryHeight: 200, showCommon: true, showSearch: true, doubleLinePhrases: true, fontSize: 18 } });
+      // 隐藏 WebView 可能暂停动画帧，按时间轮询实际布局和命中范围。
       await page.waitForFunction(() => {
         const list = document.querySelector('.content-list[data-double-line]');
         return list && list.clientHeight >= 112 && ['#search-bar input', '.common-phrases'].every(selector => {
@@ -751,7 +761,7 @@ try {
           const box = el.getBoundingClientRect();
           return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
         });
-      });
+      }, undefined, { polling: 50 });
     } finally {
       await page.setViewportSize(viewport);
       await invoke('save_settings', { settings: { ...current.settings, categoryHeight: 31 } });
@@ -1271,7 +1281,7 @@ try {
     }
     await invoke('save_settings', { settings: previous });
   });
-  await check('一级分类限一行或两行，左栏跨主题拖宽、窄窗回缩及纵向排序', async () => {
+  await check('一级分类限一行或两行，左右栏共享宽度、反向拖宽、窄窗回缩及纵向排序', async () => {
     const { settings: previous } = await invoke('get_library');
     for (let i = 1; i <= 15; i++) await category('售后与技术支持' + i);
     const patch = patch => invoke('patch_settings', { patch });
@@ -1358,6 +1368,22 @@ try {
     await click(page.locator('.main-scope-tabs').getByRole('button', { name: '文件', exact: true }));
     await page.locator('.files-tabs').waitFor();
     assert.equal((await bar.boundingBox()).width, 114);
+    await patch({ categoryLayout: 'right' });
+    await page.locator('[data-category-layout="right"] .category-splitter').waitFor();
+    const rightSplit = await separator.boundingBox();
+    const fileList = await page.locator('.content-list').boundingBox();
+    assert.equal((await bar.boundingBox()).width, 114);
+    assert.equal(rightSplit.x, fileList.x + fileList.width, '右栏把手从列表边缘开始，避开滚动条');
+    await page.mouse.move(rightSplit.x + 4, rightSplit.y + 60);
+    await page.mouse.down();
+    await page.mouse.move(rightSplit.x - 32, rightSplit.y + 60, { steps: 4 });
+    await page.mouse.up();
+    await waitMain(() => document.querySelector('.category-wrap').offsetWidth === 150);
+    await page.setViewportSize({ width: 300, height: 400 });
+    await waitMain(() => document.querySelector('.category-wrap').offsetWidth === 100);
+    assert.equal((await page.locator('.content-list').boundingBox()).width, 200);
+    await page.setViewportSize({ width: 440, height: 580 });
+    await waitMain(() => document.querySelector('.category-wrap').offsetWidth === 150);
     const reset = await separator.boundingBox();
     await page.mouse.dblclick(reset.x + reset.width / 2, reset.y + 60);
     await waitMain(() => document.querySelector('.category-wrap').offsetWidth === 92);

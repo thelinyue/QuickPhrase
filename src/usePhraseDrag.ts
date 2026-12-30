@@ -27,7 +27,7 @@ function insert(original: string[], ids: string[], drop: Extract<Drop, { id: str
 export function usePhraseDrag(options: {
   library: Library; root: string; scope: string; enabled: boolean; collapsed: Set<string>;
   container: RefObject<HTMLElement | null>; list: RefObject<HTMLDivElement | null>;
-  categoryBar: RefObject<HTMLElement | null>; leftCategories: boolean;
+  categoryBar: RefObject<HTMLElement | null>; verticalCategories: boolean;
   refresh: () => Promise<void>; success: (message: string) => void; error: (message: string) => void;
   onStart: () => void;
 }) {
@@ -138,7 +138,7 @@ export function usePhraseDrag(options: {
 
   function key(kind: Kind, id: string, event: KeyboardEvent<HTMLElement>) {
     if (!latest.current.enabled || committing.current || event.nativeEvent.isComposing) return;
-    const horizontal = kind === 'root' && !latest.current.leftCategories;
+    const horizontal = kind === 'root' && !latest.current.verticalCategories;
     const previous = horizontal ? 'ArrowLeft' : 'ArrowUp';
     const next = horizontal ? 'ArrowRight' : 'ArrowDown';
     if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === previous || event.key === next)) {
@@ -208,7 +208,7 @@ export function usePhraseDrag(options: {
       update(active);
       const { list, container, categoryBar } = latest.current;
       const { x, y } = active.point;
-      // 限行和左栏都可能有屏外落点，拖动分类或话术时滚动鼠标所在的区域。
+      // 限行和侧栏都可能有屏外落点，拖动分类或话术时滚动鼠标所在的区域。
       const bar = categoryBar.current;
       const inBar = active.source.kind !== 'group' && bar?.contains(document.elementFromPoint(x, y));
       const element = inBar ? bar : list.current;
@@ -311,7 +311,7 @@ function destination(library: Library, drop: Extract<Drop, { place: 'move' }>) {
   return [root && categoryLabel(root, library.categories), group ? categoryLabel(group, library.categories) : '未分组'].filter(Boolean).join(' / ');
 }
 
-function findDrop(source: Source, hit: Element | null, point: Point, { library, leftCategories }: { library: Library; leftCategories: boolean }): Drop | null {
+function findDrop(source: Source, hit: Element | null, point: Point, { library, verticalCategories }: { library: Library; verticalCategories: boolean }): Drop | null {
   if (!hit) return null;
   const orderTarget = (node: HTMLElement | null | undefined, id: string | undefined, horizontal = false): Drop | null => {
     if (!node || !id || !source.original.includes(id) || source.ids.includes(id)) return null;
@@ -321,7 +321,7 @@ function findDrop(source: Source, hit: Element | null, point: Point, { library, 
   };
   const root = hit.closest<HTMLElement>('[data-drag-root]');
   const group = hit.closest<HTMLElement>('[data-drag-group]');
-  if (source.kind === 'root') return orderTarget(root, root?.dataset.dragRoot, !leftCategories);
+  if (source.kind === 'root') return orderTarget(root, root?.dataset.dragRoot, !verticalCategories);
   if (source.kind === 'group') return orderTarget(group, group?.dataset.dragGroup);
   const row = hit.closest<HTMLElement>('[data-drag-phrase]');
   const ungrouped = hit.closest<HTMLElement>('[data-drop-ungrouped]')?.dataset.dropUngrouped;

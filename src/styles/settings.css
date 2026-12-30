@@ -300,7 +300,6 @@
 .settings-section + .settings-section { margin-top: var(--space-4); }
 .settings-section-title { display: flex; align-items: center; margin: 0 0 8px; color: var(--theme-title); font-size: var(--font-group); font-weight: 600; }
 @media (max-width: 520px) { .settings-content { padding: 16px; } }
-.member-source { margin-left: 6px; font-size: var(--font-small); font-weight: 400; }
 .member-root-choices { display: grid; gap: 9px; max-height: 220px; overflow: auto; }
 .member-root-choices + .member-root-choices { margin-top: var(--space-2); padding-left: calc(15px + var(--space-2)); }
 .member-root-choices label { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); margin: 0; }

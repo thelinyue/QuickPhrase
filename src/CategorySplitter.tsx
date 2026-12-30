@@ -3,7 +3,8 @@ import { useLayoutEffect, useRef, useState } from 'react';
 const minWidth = 64, defaultWidth = 92;
 
 /** 窄窗临时给话术留出 200px。拖动只更新当前分隔条和 CSS，松手才提交本机偏好。 */
-export function CategorySplitter({ value = defaultWidth, save }: {
+export function CategorySplitter({ side, value = defaultWidth, save }: {
+  side: 'left' | 'right';
   value?: number;
   save: (width: number) => void;
 }) {
@@ -14,6 +15,8 @@ export function CategorySplitter({ value = defaultWidth, save }: {
   const clamp = (width: number) => Math.max(minWidth, Math.min(maximum, Math.round(width)));
   const requested = preview ?? value;
   const width = clamp(requested);
+  // 鼠标和方向键都移动分隔条。右栏的左边界向左移动时宽度增加。
+  const direction = side === 'right' ? -1 : 1;
 
   // WebView 恢复时 CSS 可能已经重排，ResizeObserver 的通知仍在等待下一帧。
   function measure() {
@@ -60,7 +63,7 @@ export function CategorySplitter({ value = defaultWidth, save }: {
     }}
     onPointerMove={event => {
       const active = drag.current;
-      if (active?.id === event.pointerId) setPreview(clamp(active.start + event.clientX - active.origin));
+      if (active?.id === event.pointerId) setPreview(clamp(active.start + direction * (event.clientX - active.origin)));
     }}
     onPointerUp={event => {
       if (drag.current?.id !== event.pointerId) return;
@@ -72,7 +75,7 @@ export function CategorySplitter({ value = defaultWidth, save }: {
     onDoubleClick={() => save(defaultWidth)}
     onKeyDown={event => {
       if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
-      const step = event.shiftKey ? 24 : 8;
+      const step = direction * (event.shiftKey ? 24 : 8);
       const values: Record<string, number> = { ArrowLeft: width - step, ArrowRight: width + step, Home: minWidth, End: maximum };
       if (event.key !== 'Escape' && !(event.key in values)) return;
       event.preventDefault();

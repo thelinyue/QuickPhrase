@@ -220,6 +220,7 @@ pub enum CategoryLayout {
     OneRow,
     TwoRows,
     Left,
+    Right,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

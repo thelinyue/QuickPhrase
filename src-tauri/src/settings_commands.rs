@@ -274,6 +274,14 @@ mod tests {
         assert_eq!(next.category_layout, CategoryLayout::Left);
         assert_eq!(next.category_height, 87);
         assert_eq!(next.category_sidebar_width, 115);
+        let right: SettingsPatch = serde_json::from_str(r#"{"categoryLayout":"right"}"#).unwrap();
+        let next = right.merge(&next).unwrap();
+        assert_eq!(next.category_layout, CategoryLayout::Right);
+        assert_eq!(next.category_sidebar_width, 115);
+        assert_eq!(
+            serde_json::to_value(&next).unwrap()["categoryLayout"],
+            "right"
+        );
         for width in [63, 64, 240, 241] {
             let patch = SettingsPatch {
                 category_sidebar_width: Some(width),

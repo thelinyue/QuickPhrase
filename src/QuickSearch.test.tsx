@@ -253,6 +253,22 @@ it('共享缓存真正就绪会刷新，同步提示不刷新，撤权后立即�
   fireEvent.keyDown(input, { key: 'Enter' }); expect(deliveries()).toHaveLength(0);
 });
 
+it.each([['来自小林（售后）（lin01）', '小林（售后）'], ['来自lin01', 'lin01']])('成员搜索行精简来源 %s，悬停保留完整路径', async (sourceLabel, name) => {
+  const base = vi.mocked(call).getMockImplementation()!;
+  const id = 'member:g:1:1:v:A:1';
+  const member: Phrase = { ...phrase('A'), id, contentRef: { source: 'member', grantId: 'g', grantVersion: 1, subscriptionVersion: 1, generation: 'v', id: 'A', revision: 1 } };
+  const previewSource = sourceLabel + ' / 售后 / 退款';
+  vi.mocked(call).mockImplementation(async (command, args) => command === 'search_scoped_content'
+    ? [{ id, kind: 'phrase', phrase: member, file: null, sourceLabel, previewSource }]
+    : base(command, args));
+  await search();
+  const origin = screen.getByTitle(sourceLabel);
+  expect(origin.textContent).toBe(name);
+  expect(origin.querySelector('svg')).toBeTruthy();
+  fireEvent.mouseEnter(screen.getByRole('option', { name: /正文A/ }).querySelector('[data-preview-text]')!);
+  await waitFor(() => expect(call).toHaveBeenCalledWith('show_phrase_preview', expect.objectContaining({ id, source: previewSource })));
+});
+
 it('成员话术内容变化会刷新，状态提示变化不重搜', async () => {
   const member = { phrases: [phrase('成员')], categories: [], subscription: { grantId: 'grant', version: 1 }, state: '已同步', message: '', ownerLabel: '成员', lastSuccessfulSyncAt: 1 };
   vi.mocked(useMembers).mockReturnValue(member);

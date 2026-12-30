@@ -124,6 +124,17 @@ describe('预览窗口标题与测高', () => {
     expect(item.title).toBe(title);
   });
 
+  it('成员预览将来源放在正文末尾并纳入测量', async () => {
+    const item = { ...phrase, id: 'member:grant:2:3:generation:source:5', title: '', shortcut: '' };
+    const source = '小林（lin01） / 售后 / 退款';
+    vi.mocked(call).mockImplementation(async command => command === 'get_phrase_preview' ? { ...preview, phrase: item, source } : null);
+    render(<PhrasePreviewWindow />);
+    const footer = await screen.findByText(source);
+    expect(footer.parentElement?.lastElementChild).toBe(footer);
+    expect(footer.previousElementSibling?.textContent).toBe('第一行\n第二行');
+    expect(resize.observe).toHaveBeenCalledWith(footer.parentElement);
+  });
+
   it('真实标题与正文相同仍保留标题、自定义颜色和背景', async () => {
     const item = { ...phrase, title: '第一行\n第二行', color: '#654321', background: '#fff0c7' };
     vi.mocked(call).mockImplementation(async command => command === 'get_phrase_preview' ? { ...preview, phrase: item } : null);

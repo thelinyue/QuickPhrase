@@ -107,12 +107,18 @@ export function PhrasePreviewWindow() {
   }, [preview]);
   if (!preview) return null;
   const phrase = preview.phrase;
+  // 原生预览传回的是本地话术，不带列表中的 contentRef，成员引用保留在 id 中。
+  const member = phrase.id.startsWith('member:');
   // 正文摘要只用于列表识别，预览没有真实标题时不能重复正文。
   const title = phrase.title.trim() ? phrase.title : '';
   return <section className="phrase-preview-window" ref={root} role="region" aria-label="话术正文预览">
     {(title || phrase.shortcut) && <header>{title && <strong data-colored={phrase.background || undefined} style={phraseTitleStyle(phrase.color, preview.titleColor, phrase?.background)}>{title}</strong>}
       {phrase.shortcut && <span className="row-shortcut">{phrase.shortcut.replaceAll('+', ',')}</span>}
     </header>}
-    <div className="phrase-preview-body"><div className="phrase-preview-content">{preview.source && <small>{preview.source}</small>}<PhrasePreviewContent phrase={phrase} sizes={preview.sizes} /></div></div>
+    <div className="phrase-preview-body"><div className="phrase-preview-content">
+      {!member && preview.source && <small>{preview.source}</small>}
+      <PhrasePreviewContent phrase={phrase} sizes={preview.sizes} />
+      {member && preview.source && <small className="member-preview-source"><Icon name="users" />{preview.source}</small>}
+    </div></div>
   </section>;
 }

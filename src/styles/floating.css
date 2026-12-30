@@ -13,6 +13,7 @@
 .phrase-preview-body { min-height: 0; flex: 1; overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
 .phrase-preview-content { padding: 5px 12px 9px; font-size: var(--phrase-size); line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap; }
 .phrase-preview-body:first-child .phrase-preview-content { padding-top: 9px; }
+.member-preview-source { display: flex; align-items: center; gap: 4px; margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--theme-line); color: var(--theme-muted); font-size: var(--font-caption); }
 .phrase-preview-segment + .phrase-preview-segment { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
 .phrase-preview-segment small { display: block; color: var(--theme-muted); font-size: var(--font-caption); margin-bottom: 5px; }
 .phrase-preview-segment img { display: block; max-width: 100%; max-height: 160px; object-fit: contain; border-radius: var(--theme-radius); margin: 8px 0; }

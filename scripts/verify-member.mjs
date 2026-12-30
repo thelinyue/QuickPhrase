@@ -215,7 +215,24 @@ async function verify() {
     await dialog.waitFor({ state: 'hidden' });
     oldKey = member.phrases[0].id;
     assert.equal(member.categories.length, 2); assert.ok(member.categories.every(c => c.readOnly)); assert.ok(!member.phrases[0].shortcut);
-    const categories = page.locator('.category-tabs button:not(.add-category)'); await until(() => categories.count(), n => n === 2); assert.equal(await categories.nth(0).innerText(), '常用'); assert.match(await categories.nth(1).innerText(), /001.*只读/);
+    const categories = page.locator('.category-tabs button:not(.add-category)');
+    await until(() => categories.count(), n => n === 2);
+    assert.deepEqual(await categories.allInnerTexts(), ['常用', '常用']);
+    assert.equal(await categories.nth(0).locator('svg').count(), 0);
+    assert.equal(await categories.nth(1).locator('svg').count(), 1);
+    assert.match(await categories.nth(1).getAttribute('aria-label'), /001.*只读/);
+    const sharedTab = categories.nth(1);
+    const box = await sharedTab.boundingBox();
+    const clientX = Math.floor(box.x + box.width / 2), clientY = Math.floor(box.y + box.height / 2);
+    await sharedTab.dispatchEvent('mouseover', { bubbles: true, clientX, clientY });
+    const tooltip = page.getByRole('tooltip');
+    await tooltip.waitFor();
+    assert.match(await tooltip.innerText(), /来自.*001.*只读/);
+    const bounds = await tooltip.evaluate(el => ({ x: el.offsetLeft, y: el.offsetTop, height: el.offsetHeight }));
+    assert.ok(bounds.height <= box.height, '单行来源提示应比分类按钮紧凑');
+    assert.ok(bounds.x > clientX && bounds.x < clientX + 16 && bounds.y > clientY && bounds.y < clientY + 20, '从鼠标停留处展开');
+    await sharedTab.dispatchEvent('mouseout', { bubbles: true });
+    await tooltip.waitFor({ state: 'hidden' });
     await click(categories.nth(1)); await page.getByRole('button', { name: '二级分类', exact: true }).waitFor(); assert.equal(await page.locator('.group-edit').count(), 0);
     await page.screenshot({ path: path.join(evidence, 'mixed-readonly.png') });
     await page.locator(`[data-row="${oldKey}"]`).dispatchEvent('contextmenu', { clientX: 40, clientY: 160 });
@@ -345,7 +362,7 @@ async function verify() {
   });
   await check('同步后图片与附件自动缓存，主搜索与全部搜索都保留成员来源', async () => {
     // 重启／注销回归后默认回到本人分类；切回成员分类核对后台缓存后的展示。
-    await click(page.locator('.category-tabs button').filter({ hasText: /001.*只读/ }));
+    await click(page.locator('.category-tabs').getByRole('button', { name: /001.*只读/ }));
     await memberView(v => v.phrases[0]?.segments[0].blocks.find(b => b.kind === 'image')?.path);
     const ready = await memberView(v => v.phrases[0]?.ready);
     savedPath = ready.phrases[0].segments[0].blocks.find(b => b.kind === 'file').path; assert.equal(await fs.readFile(savedPath, 'utf8'), 'member-attachment');

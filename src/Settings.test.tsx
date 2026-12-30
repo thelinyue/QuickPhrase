@@ -43,12 +43,12 @@ it('旧设置默认单行，只显示标题或内容时保留双行偏好', asyn
   await waitFor(() => expect(savedSettings.doubleLinePhrases).toBe(false));
 });
 
-it('旧设置沿用顶部布局，限行和左侧模式保留原高度，吸附高度可来回切换', async () => {
+it('旧设置沿用顶部布局，限行和左右侧模式保留原高度，吸附高度可来回切换', async () => {
   const settings = { ...library.settings, categoryHeight: 87, fileCategoryHeight: 31, freeResize: true };
   render(<SettingsWindow library={{ ...library, settings }} initialTab="界面设置" />);
   const layout = screen.getByLabelText('一级分类布局') as HTMLSelectElement;
   expect(layout.value).toBe('auto');
-  for (const value of ['oneRow', 'twoRows', 'left', 'auto']) {
+  for (const value of ['oneRow', 'twoRows', 'left', 'right', 'auto']) {
     fireEvent.change(layout, { target: { value } });
     await waitFor(() => expect(savedSettings.categoryLayout).toBe(value));
     expect(!!screen.queryByLabelText('一级分类区域高度')).toBe(value === 'auto');

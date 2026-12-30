@@ -63,6 +63,8 @@ const RowContent = memo(function RowContent({ phrase, file, settings, query, lab
   const body = phrase ? textOf(phrase).trim().replace(/\s+/g, ' ') : '';
   const title = file?.name || phrase?.title.trim() || (!body && hasImage && !hasFile ? imageCount + ' 张图片' : '') || (phrase && (!settings.showPreview || !body) ? label : '');
   const hasPreviewText = !!(settings.showPreview && (snippet || body));
+  // 成员搜索来源由闪云客户端格式化为「来自昵称（账号）」或「来自账号」。仅缩短行尾显示。
+  const memberName = phrase?.contentRef?.source === 'member' && source?.replace(/^来自/, '').replace(/（[^（）]+）$/, '');
   const extension = file ? /\.[a-z0-9]{1,12}$/i.exec(title) : null;
   const terms = query?.trim().toLowerCase().split(/\s+/).filter(Boolean) || [];
   const matchedFiles = terms.length && phrase?.segments.flatMap(s => s.blocks).filter(b => b.kind !== 'text' && terms.some(t => b.name.toLowerCase().includes(t))).map(b => b.kind !== 'text' ? b.name : '').join(' · ') || '';
@@ -75,7 +77,9 @@ const RowContent = memo(function RowContent({ phrase, file, settings, query, lab
     {phrase?.shortcut && <span className="row-shortcut" title={phrase.shortcut}>{phrase.shortcut.replaceAll('+', ',')}</span>}
     </span>
     {phraseIcon && <span className="row-icon" data-kind={phraseIcon} title={hasImage ? '含图片话术' : '含文件话术'}><Icon name={phraseIcon} /></span>}
-    {source && <span className="row-origin search-origin" title={source}>{source === '个人话术' ? '个人' : source}</span>}
+    {memberName ? <span className="row-origin search-origin member-origin" title={source}>
+      <Icon name="users" /><span>{memberName}</span>
+    </span> : source && <span className="row-origin search-origin" title={source}>{source === '个人话术' ? '个人' : source}</span>}
     {!source && phrase && phrase.segments.length > 1 && <span className="row-origin">{phrase.segments.length}段</span>}
     {file && !query && <span className="row-source">{file.cloud ? '云端' : '本地'}</span>}
     {file && (file.status || file.missing) && <span className="row-status">{material || file.status || '文件失效'}</span>}

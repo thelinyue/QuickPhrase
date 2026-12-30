@@ -308,14 +308,25 @@
 .content-row:not(.file-row) .row-icon { width: 16px; height: 16px; margin: 0 0 0 4px; }
 .content-row:not(.file-row) .row-icon svg { width: 16px; height: 16px; }
 .category-tabs.wrapping { flex-wrap: wrap; align-content: start; overflow: auto; align-items: flex-end; }
-.category-tabs.auto-wrapping button[data-category-id], .category-tabs.auto-wrapping .category-rename-tab { flex-grow: 1; max-width: min(100%, 156px); }
-/* 只在末行吸收余宽，抵消自身前面的列间距，避免刚好排满时多出一行。 */
-.category-tabs.auto-wrapping::after { content: ''; flex-grow: 1000; margin-inline-start: -5px; }
+/* 每行都按内容排版，避免同排长标签达到上限后把余宽全分给短标签。 */
+.category-tabs.auto-wrapping button[data-category-id], .category-tabs.auto-wrapping .category-rename-tab { flex: none; max-width: min(100%, 156px); }
+.category-tabs button[data-member-category], .row-origin.member-origin { display: flex; align-items: center; justify-content: flex-start; gap: 4px; }
+.category-tabs button[data-member-category] span, .member-origin span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.category-tabs button[data-member-category] svg, .member-origin svg, .member-preview-source svg { width: 14px; height: 14px; opacity: .88; }
+.help-popover.member-category-tip {
+  pointer-events: none; user-select: none; border-radius: var(--theme-radius);
+  padding: 3px 7px; font-size: var(--font-small); line-height: 16px;
+}
+.member-category-tip strong { display: block; }
+@media (prefers-reduced-motion: no-preference) {
+  .member-category-tip { animation: member-tip-open 100ms ease-out; }
+  @keyframes member-tip-open { from { opacity: 0; transform: scale(.94); } }
+}
 /* 新增入口固定在右端，避免它单独撑出一行，顶部分类过多时在栏内滚动。 */
 [data-category-layout="auto"] .category-tabs { max-height: var(--category-limit, 200px); }
 .category-tabs.auto-wrapping { height: auto; }
-.main-search-content:not([data-category-layout="left"]) .category-tabs { padding-right: 36px; }
-.main-search-content:not([data-category-layout="left"]) .category-tabs .add-category { position: absolute; right: 5px; top: 2px; width: 26px; }
+.main-search-content:not([data-category-layout="left"], [data-category-layout="right"]) .category-tabs { padding-right: 36px; }
+.main-search-content:not([data-category-layout="left"], [data-category-layout="right"]) .category-tabs .add-category { position: absolute; right: 5px; top: 2px; width: 26px; }
 .category-tabs.wrapping button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 /* 标签 26px、行间距 2px、上下内边距及边框共 5px。限行只设上限，分类少时让出空行。 */
 [data-category-layout="oneRow"] .category-tabs { max-height: 31px; }
@@ -326,54 +337,60 @@
 :is([data-category-layout="oneRow"], [data-category-layout="twoRows"]) .category-tabs > * { scroll-snap-align: start; }
 .dragging-order .category-tabs.wrapping { scroll-snap-type: none; }
 
-/* 左栏只占列表上方的可用高度。搜索结果、常用短语和搜索框仍按整窗宽度定位。 */
-.main-search-content[data-category-layout="left"] {
+/* 侧栏只占列表上方的可用高度。搜索结果、常用短语和搜索框仍按整窗宽度定位。 */
+.main-search-content:is([data-category-layout="left"], [data-category-layout="right"]) {
   display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto;
   --category-width: clamp(64px, var(--category-preferred-width, 92px), 100% - 200px);
   --category-hover-surface: color-mix(in srgb, var(--theme-accent) 9%, transparent);
   --category-selected-surface: color-mix(in srgb, var(--theme-accent) 18%, transparent);
 }
-[data-category-layout="left"] > :is(.category-wrap, .list-area) { grid-area: 2 / 1; }
-[data-category-layout="left"] > .category-wrap {
+:is([data-category-layout="left"], [data-category-layout="right"]) > :is(.category-wrap, .list-area) { grid-area: 2 / 1; }
+:is([data-category-layout="left"], [data-category-layout="right"]) > .category-wrap {
   width: var(--category-width); z-index: 2; margin-bottom: var(--category-bottom, 0px);
 }
-[data-category-layout="left"]:has(.floating-tools-enabled) { --category-bottom: calc(var(--floating-tools-height, 0px) + 14px); }
+:is([data-category-layout="left"], [data-category-layout="right"]):has(.floating-tools-enabled) { --category-bottom: calc(var(--floating-tools-height, 0px) + 14px); }
 [data-category-layout="left"] .content-list { margin-inline-start: var(--category-width); }
-[data-category-layout="left"] .category-tabs {
+[data-category-layout="right"] > .category-wrap { justify-self: end; }
+[data-category-layout="right"] .content-list { margin-inline-end: var(--category-width); }
+[data-category-layout="right"] .ungrouped-drop-target { right: calc(var(--category-width) + 8px); }
+:is([data-category-layout="left"], [data-category-layout="right"]) .category-tabs {
   flex-direction: column; align-items: stretch; height: 100%; gap: 3px; padding: 2px 6px;
   overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 2px;
 }
+/* 右栏把手完全落在分类栏内，避开话术列表右侧的滚动条和发送列。 */
+[data-category-layout="right"] .category-tabs { padding-inline: 9px 3px; }
+[data-category-layout="right"] .category-splitter { inset: 0 auto 0 0; }
 /* 用色块高度区分选中态，保留原配色及文字基线。键盘焦点沿用标签的底色反馈。 */
-[data-category-layout="left"] .category-tabs button[data-category-id] {
+:is([data-category-layout="left"], [data-category-layout="right"]) .category-tabs button[data-category-id] {
   text-align: start; padding: 0 5px; clip-path: inset(2px 0 round var(--theme-radius));
 }
-[data-category-layout="left"] .category-tabs button[data-category-id]:is(.active, [data-drop]) {
+:is([data-category-layout="left"], [data-category-layout="right"]) .category-tabs button[data-category-id]:is(.active, [data-drop]) {
   clip-path: inset(0 round var(--theme-radius));
 }
-[data-category-layout="left"] .category-tabs button[data-category-id]:focus-visible:not([data-drop]) { box-shadow: none; }
+:is([data-category-layout="left"], [data-category-layout="right"]) .category-tabs button[data-category-id]:focus-visible:not([data-drop]) { box-shadow: none; }
 /* 两栏共用主窗底色，默认分组通过标题文字区分层级。 */
-.main-window [data-category-layout="left"] .category-tabs button[data-default-color]:not(.active) {
+.main-window :is([data-category-layout="left"], [data-category-layout="right"]) .category-tabs button[data-default-color]:not(.active) {
   background: transparent; color: var(--theme-text);
 }
-.main-window [data-category-layout="left"] .category-tabs button[data-default-color]:is(:hover, :focus-visible):not(.active, [data-drop]) {
+.main-window :is([data-category-layout="left"], [data-category-layout="right"]) .category-tabs button[data-default-color]:is(:hover, :focus-visible):not(.active, [data-drop]) {
   background: var(--category-hover-surface);
 }
-.main-window .main-search-content[data-category-layout="left"] .scope-bar .scope-name.active,
-.main-window [data-category-layout="left"] .category-tabs button[data-category-id][data-default-color].active {
+.main-window .main-search-content:is([data-category-layout="left"], [data-category-layout="right"]) .scope-bar .scope-name.active,
+.main-window :is([data-category-layout="left"], [data-category-layout="right"]) .category-tabs button[data-category-id][data-default-color].active {
   background: var(--category-selected-surface); color: var(--theme-text);
 }
-.main-window [data-category-layout="left"] .content-list .group-heading[data-default-color] {
+.main-window :is([data-category-layout="left"], [data-category-layout="right"]) .content-list .group-heading[data-default-color] {
   background: var(--theme-surface);
   color: color-mix(in srgb, var(--theme-accent) 58%, var(--theme-text));
 }
-.main-window [data-category-layout="left"] .content-list .group-heading[data-default-color]:hover { color: var(--theme-accent); }
-[data-category-layout="left"] .content-row:not(.selected) .row-copy > .row-shortcut { background: transparent; }
-[data-category-layout="left"] .main-floating-tools { --shadow-popover: 0 0 transparent; }
-[data-category-layout="left"] .category-tabs .add-category { width: 100%; }
-[data-category-layout="left"] .category-rename-tab .category-name-input { width: 100%; }
-[data-category-layout="left"] .category-tabs [data-drop="before"] { box-shadow: inset 0 2px var(--theme-accent); }
-[data-category-layout="left"] .category-tabs [data-drop="after"] { box-shadow: inset 0 -2px var(--theme-accent); }
-[data-category-layout="left"] .skeleton-categories { flex-direction: column; }
+.main-window :is([data-category-layout="left"], [data-category-layout="right"]) .content-list .group-heading[data-default-color]:hover { color: var(--theme-accent); }
+:is([data-category-layout="left"], [data-category-layout="right"]) .content-row:not(.selected) .row-copy > .row-shortcut { background: transparent; }
+:is([data-category-layout="left"], [data-category-layout="right"]) .main-floating-tools { --shadow-popover: 0 0 transparent; }
+:is([data-category-layout="left"], [data-category-layout="right"]) .category-tabs .add-category { width: 100%; }
+:is([data-category-layout="left"], [data-category-layout="right"]) .category-rename-tab .category-name-input { width: 100%; }
+:is([data-category-layout="left"], [data-category-layout="right"]) .category-tabs [data-drop="before"] { box-shadow: inset 0 2px var(--theme-accent); }
+:is([data-category-layout="left"], [data-category-layout="right"]) .category-tabs [data-drop="after"] { box-shadow: inset 0 -2px var(--theme-accent); }
+:is([data-category-layout="left"], [data-category-layout="right"]) .skeleton-categories { flex-direction: column; }
 .category-splitter {
   position: absolute; inset: 0 -3px 0 auto; width: 9px; display: grid; justify-items: center;
   touch-action: none; cursor: col-resize;

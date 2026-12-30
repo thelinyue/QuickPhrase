@@ -178,7 +178,7 @@
 }
 :root[data-theme="windows"] .main-search-content .list-area > .search-backdrop { background: transparent; }
 :root[data-theme="windows"] .list-area:has(> .search-panel) > .content-list,
-:root[data-theme="windows"] [data-category-layout="left"]:has(.search-panel) > .category-wrap {
+:root[data-theme="windows"] :is([data-category-layout="left"], [data-category-layout="right"]):has(.search-panel) > .category-wrap {
   clip-path: inset(0 0 calc(var(--search-panel-height, 0px) + 8px));
 }
 :root[data-theme="windows"]:is([data-appearance="dark"], [data-appearance="system"][data-system-dark])
@@ -324,7 +324,7 @@
 :root[data-theme="windows"]:not([data-native-acrylic]) .category-tabs button[data-category-id].active[data-default-color] {
   background-color: var(--theme-selection); color: var(--theme-text);
 }
-/* 横排和左栏采用相同的文字反馈。自定义分类色、拖放位置标记仍由分类控件绘制。 */
+/* 横排和侧栏采用相同的文字反馈。自定义分类色、拖放位置标记仍由分类控件绘制。 */
 :root[data-theme="windows"][data-native-acrylic] .main-window .main-search-content :is(.category-tabs button[data-category-id][data-default-color], .scope-bar .scope-name) {
   background: transparent; color: var(--theme-text);
 }

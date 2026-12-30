@@ -35,7 +35,7 @@ const entries: [Tab, string, string, string?][] = [
   ['界面设置', '新增二级分类自动配色', 'autoGroupColor', '分类配色偏好'], ['界面设置', '二级分类下的话术', 'expand', '默认展开 默认收起'],
   ['界面设置', '新增话术自动设置标题背景色', 'autoPhraseBackground'], ['界面设置', '话术显示模式', 'showTitle', '正文 摘要 显示标题和内容 只显示标题 只显示内容 只显示正文'],
   ['界面设置', '标题与内容排列', 'doubleLinePhrases', '单行显示 双行显示 两行 分行'],
-  ['界面设置', '一级分类布局', 'categoryLayout', '左侧 纵向 顶部 换行 分类行数'],
+  ['界面设置', '一级分类布局', 'categoryLayout', '左侧 右侧 纵向 顶部 换行 分类行数'],
   ['界面设置', '分类高度', 'categoryHeight'], ['界面设置', '文件分类高度', 'fileCategoryHeight'],
   ['界面设置', '主窗口短语行数', 'commonHeight'], ['界面设置', '底部短语行数', 'dockCommonRows'],
   ['界面设置', '显示顺序', 'mainTabOrder'], ['界面设置', '显示话术序号', 'showNumbers'],

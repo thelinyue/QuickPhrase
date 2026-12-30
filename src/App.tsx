@@ -12,6 +12,7 @@ import { Button, IconButton, CategoryColorGrid, CategoryPicker, FormDialog, Icon
 import { categoryStyle, nextGroupColor, type ColorPreview } from './categoryColors';
 import { CategoryNameInput } from './CategoryNameInput';
 import { CategorySplitter } from './CategorySplitter';
+import { MemberCategoryButton } from './MemberCategoryButton';
 import { PhraseRow } from './PhraseRow';
 import { SearchHistoryBar, useSearchHistory, type SearchUsage } from './SearchHistory';
 import { dismissPhrasePreview } from './PhrasePreview';
@@ -204,16 +205,16 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const mainRef = useRef<HTMLElement>(null);
   const cancelPhraseClicks = useRef<() => void>(() => {});
   const categoryLayout = settings.categoryLayout ?? 'auto';
-  const leftCategories = categoryLayout === 'left';
+  const categorySide = categoryLayout === 'left' || categoryLayout === 'right' ? categoryLayout : undefined;
   const fixedFiles = kind === 'file' && categoryLayout === 'auto';
-  const wrapCategories = !leftCategories && (!fixedFiles || settings.fileCategoryHeight > 31);
+  const wrapCategories = !categorySide && (!fixedFiles || settings.fileCategoryHeight > 31);
   const categorySize = fixedFiles ? { height: settings.fileCategoryHeight }
     : categoryLayout === 'auto' ? { minHeight: `min(${settings.categoryHeight ?? 31}px, var(--category-limit, 200px))` } : undefined;
   const categoryBar = useRef<HTMLElement>(null);
   const dragEnabled = kind === 'phrase' && !teamId && !(historyActive && query.trim()) && !busy && !dialog;
   const drag = usePhraseDrag({
     library: privateLibrary, root, scope: JSON.stringify([noticeScope, teamId, root, kind]), enabled: dragEnabled,
-    collapsed, container: mainRef, list: listRef, categoryBar, leftCategories, refresh, success: notices.success, error: setMessage,
+    collapsed, container: mainRef, list: listRef, categoryBar, verticalCategories: !!categorySide, refresh, success: notices.success, error: setMessage,
     onStart: () => cancelPhraseClicks.current(),
   });
   const sorting = drag.dragging || drag.saving;
@@ -238,7 +239,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     // 短语换行、窗口缩放和字号变化都会改变遮挡高度，滚动留白与浮层位置使用同一测量值。
     const measure = () => {
       // 顶部分类可滚动，先给两行话术、短语和搜索框留位。用配置计算，避免被裁切后的工具高度反过来挤占布局。
-      if (!leftCategories) {
+      if (!categorySide) {
         const commonSpace = settings.showCommon ? (settings.commonHeight < 70 ? 40 : 70) : 0;
         const toolSpace = commonSpace + (searchVisible ? 36 : 0) + (commonSpace && searchVisible ? 6 : 0);
         const rowSpace = doubleLine ? 2 * (2 * (settings.fontSize || 14) + 20) + 14 : 90;
@@ -809,7 +810,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       { label: '使用指引', action: () => openWindow('usage-guide') },
     ], anchor.left, anchor.top, { bottom: innerHeight - anchor.top + 4, focusPanel: e.detail > 0 });
   }
-  const categoryNames = useMemo(() => new Map(library.categories.map(category => [category.id, category.name])), [library.categories]);
+  const categoriesById = useMemo(() => new Map(library.categories.map(category => [category.id, category])), [library.categories]);
   const row = (p: Phrase | null, f: LinkedFile | null, index: number, isSearch = false, hit?: SearchHit) => {
     const id = (p?.id || f?.id)!;
     const deliveryKey = p ? hit ? searchDeliveryKey(hit) : contentKey(p) : id;
@@ -818,9 +819,10 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     const canReorder = !isSearch && !!p && !teamId && p.contentRef?.source !== 'member' && writableCategory(p.groupId || p.rootId);
     const reorder = canReorder && p && dragEnabled
       ? { drop: drag.mark('phrase', id), picked: drag.selected.includes(id), press: (e: React.PointerEvent<HTMLDivElement>) => { if (e.button === 0) setSelected(''); drag.press('phrase', id, e); }, key: (e: React.KeyboardEvent<HTMLButtonElement>) => drag.key('phrase', id, e), clear: drag.clearSelection } : undefined;
-    const specialSource = hit?.sourceLabel ?? (p?.contentRef?.source === 'team' ? teamView?.team.name : undefined);
+    const primary = p && categoriesById.get(p.rootId);
+    const specialSource = hit?.sourceLabel ?? (p?.contentRef?.source === 'team' ? teamView?.team.name : primary?.sourceLabel);
     const path = p && (specialSource || p.contentRef?.source === 'member')
-      ? [specialSource, categoryNames.get(p.rootId), categoryNames.get(p.groupId || '')].filter(Boolean).join(' / ') : undefined;
+      ? [specialSource, primary?.name, p.groupId && categoriesById.get(p.groupId)?.name].filter(Boolean).join(' / ') : undefined;
     return <PhraseRow onInspect={() => setOpenRequest(value => value + 1)} canReorder={canReorder} previewSource={hit?.previewSource || path} material={materials.get(f?.cloud?.assetId || deliveryKey)} source={hit?.sourceLabel} snippet={hit?.snippet} action={operationRow?.scope === noticeScope && operationRow.key === deliveryKey ? operationRow.state : undefined} key={hit ? searchHitKey(hit) : id} deliveryKey={sorting ? undefined : deliveryKey} onCopy={needsTarget && p ? () => run(() => copyPhrase(deliveryKey)) : undefined} sendDirection={panelSide === 'left' ? 'right' : 'left'} phrase={p || undefined} file={f || undefined} index={index} settings={settings} selected={isSearch ? index === searchIndex : f ? selectedFiles.includes(id) : selected === id || phraseClicks.highlighted.includes(deliveryKey)} query={isSearch ? [query, hit?.matched].filter(Boolean).join(' ') : undefined} busy={busy || sorting || (isSearch && searchPending)} reorder={reorder}
       onPhraseClick={ordinaryPhrase ? detail => { setSelected(''); phraseClicks.press(deliveryKey, detail, p?.ready === false); } : undefined}
       onSelect={e => { if (f && !isSearch) selectFile(f, e); else setSelected(id); if (isSearch) setSearchIndex(index); }} onDeliver={(mode, triggerKey) => { if (isSearch && searchGuard.current.pending) return; if (ordinaryPhrase) phraseClicks.cancel(); void deliver(deliveryKey, f ? 'file' : 'phrase', mode, triggerKey, isSearch ? searchUsage() : undefined); }} onContext={e => { if (isSearch && searchPending) { e.preventDefault(); return; } p ? phraseMenu(p, e, isSearch) : fileMenu(f!, e, isSearch); }} />;
@@ -952,15 +954,23 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
         if (editing) return <span key={c.id} className={`category-rename-tab${active ? ' active' : ''}`} data-category-editing="">
           <Button variant="ghost" tabIndex={-1} aria-hidden="true">{c.name}</Button>{renameInput(c, editing)}
         </span>;
-        return <Button variant="ghost" key={c.id} title={c.readOnly ? `${c.name} · 来自${c.sourceLabel} · 只读` : categoryLabel(c, library.categories)}
-          className={active ? 'active' : ''} aria-current={active || undefined} data-default-color={!background ? '' : undefined} style={categoryStyle(background)}
-          data-category-id={c.id} data-drag-root={reorder ? c.id : undefined} data-drop={reorder ? drag.mark('root', c.id) : undefined}
-          onPointerDown={reorder ? e => drag.press('root', c.id, e) : undefined} onKeyDown={e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) categoryMenu(c, e); else if (reorder) drag.key('root', c.id, e); }}
-          onClick={() => chooseCategory(c)} onContextMenu={e => categoryMenu(c, e)}>{c.name}{c.readOnly && <small className="member-source">{c.sourceLabel} · 只读</small>}</Button>;
+        const tab = {
+          variant: 'ghost' as const, className: active ? 'active' : '', style: categoryStyle(background),
+          'aria-current': active || undefined, 'data-category-id': c.id, 'data-default-color': !background ? '' : undefined,
+          onClick: () => chooseCategory(c), onContextMenu: (e: MouseEvent) => categoryMenu(c, e),
+          onKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+            if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) categoryMenu(c, e);
+            else if (reorder) drag.key('root', c.id, e);
+          },
+        };
+        if (c.readOnly) return <MemberCategoryButton key={c.id} {...tab} category={c} side={categorySide} />;
+        return <Button key={c.id} {...tab} title={categoryLabel(c, library.categories)}
+          data-drag-root={reorder ? c.id : undefined} data-drop={reorder ? drag.mark('root', c.id) : undefined}
+          onPointerDown={reorder ? e => drag.press('root', c.id, e) : undefined}>{c.name}</Button>;
       })}
       {awaitingTeam ? <CategorySkeleton phase={teamPhase} /> : <IconButton className="add-category" aria-label="新增一级分类" disabled={kind === 'phrase' && !scopeCanEdit} onClick={() => categoryDialog()}><Icon name="plus" /></IconButton>}
     </nav>
-    {leftCategories && <CategorySplitter value={settings.categorySidebarWidth}
+    {categorySide && <CategorySplitter key={categorySide} side={categorySide} value={settings.categorySidebarWidth}
       save={width => void settingsSave.change({ categorySidebarWidth: width })} />}
     </div>
     <div className={`list-area${searchVisible || settings.showCommon ? ' floating-tools-enabled' : ''}`}>
