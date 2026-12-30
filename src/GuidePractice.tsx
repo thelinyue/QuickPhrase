@@ -30,7 +30,7 @@ export function FirstSteps({ step, settings }: { step: number; settings?: Settin
   if (step === 1) return <>
     <div className="guide-example"><strong>记事本</strong><p>您好，请问有什么可以帮您？</p></div>
     <ol className="guide-steps"><li>打开记事本，点击空白输入区。</li><li>回到闪语，单击刚保存的「问候语」。</li><li>在记事本里检查文字，也可选中话术按 Enter 插入。</li></ol>
-    <p className="guide-note">话术列表单击添加到输入区，双击或点击折翼图标直接发送。企业微信和钉钉会把已有草稿一起发出。中断后请先核对实际结果。</p>
+    <p className="guide-note">话术列表单击添加到输入区，双击或点击折翼图标直接发送。直接发送图文会把已有草稿一起发出。中断后请先核对实际结果。</p>
   </>;
   return <>
     <div className="guide-example"><div><Icon name="phrase-text" />个人话术<span>售前咨询</span></div>

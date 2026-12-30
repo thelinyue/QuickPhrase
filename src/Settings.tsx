@@ -399,8 +399,8 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
   </div>;
   else if (tab === '搜索与发送') content = <div className="general-settings">
     <section className="settings-section"><h2 className="settings-section-title">发送</h2>
-      <Row label={<>发送按键<HelpPopover name="发送按键说明"><p>需与目标软件的发送按键一致。</p><p>企业微信和钉钉会一并发送输入框中的已有内容。</p></HelpPopover></>}>{radio('enter', 'enter', 'Enter 键')}{radio('enter', 'ctrl-enter', 'Ctrl+Enter 键')}</Row>
-      <Row label="搜索结果双击" hint={settings.phraseDoubleClick === 'send' ? '将发送输入框内的全部内容（含草稿）。' : undefined}>{radio('phraseDoubleClick', 'insert', '插入输入框')}{radio('phraseDoubleClick', 'send', '直接发送')}</Row>
+      <Row label={<>发送按键<HelpPopover name="发送按键说明"><p>需与目标软件的发送按键一致。</p><p>发送图文时，企业微信和钉钉会一并发送已有草稿。钉钉 9 只发附件时会保留草稿。</p></HelpPopover></>}>{radio('enter', 'enter', 'Enter 键')}{radio('enter', 'ctrl-enter', 'Ctrl+Enter 键')}</Row>
+      <Row label="搜索结果双击" hint={settings.phraseDoubleClick === 'send' ? '发送图文时会一并提交已有草稿。' : undefined}>{radio('phraseDoubleClick', 'insert', '插入输入框')}{radio('phraseDoubleClick', 'send', '直接发送')}</Row>
       <Row label="分段间隔" hint={settings.interval != null && ![100, 500, 1000].includes(settings.interval) ? `当前间隔 ${settings.interval} 毫秒` : undefined}><div className="interval-presets">{radio('interval', 100, '100 毫秒')}{radio('interval', 500, '500 毫秒')}{radio('interval', 1000, '1000 毫秒')}</div></Row>
     </section>
     <section className="settings-section"><h2 className="settings-section-title">搜索</h2>
@@ -483,7 +483,7 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     <div className="settings-section-heading"><HelpPopover name="键盘操作说明" text><p>搜索结果用上下键选择，Enter 添加到输入框，Esc 退出。</p><p>侧栏用左右键选择分类，上下键选择内容，Enter 添加到输入框。</p><p>常用短语用方向键选择，Enter 直接发送。</p></HelpPopover></div>
     {([['主窗口搜索', 'searchHotkey'], ['快捷搜索', 'quickSearchHotkey']] as const).map(([label, key]) => <Row key={key} label={<>{label}<HelpPopover name={`${label}说明`}><p>{key === 'searchHotkey' ? '显示主窗口并聚焦搜索，支持 F 键及组合键。' : '在当前输入位置上方打开，选择话术后按 Enter 提交发送。支持 F 键、标点单键及组合键。'}</p><p>点击录入框直接按键，Esc 退出录入；清除表示停用。</p></HelpPopover></>}><SearchShortcutInput label={label} setting={key} contextual={key === 'quickSearchHotkey'} value={settings[key] ?? (key === 'quickSearchHotkey' ? 'Slash' : 'Q')} disabled={busy(key)} save={value => change({ [key]: value })} /></Row>)}
     {([['显示／隐藏侧栏', 'windowHotkey'], ['定位到常用短语', 'commonHotkey']] as const).map(([label, key]) => <Row key={key} label={label}><div className="alt-shortcut-control"><strong>Alt</strong><span>＋</span><SettingInput data-setting={key} type="text" maxLength={1} value={settings[key]} label={`${label}快捷键`} onFocus={e => e.target.select()} validate={value => /^[a-z0-9]$/i.test(value) ? '' : '请输入一个字母或数字。'} save={value => change({ [key]: value.toUpperCase() })} /></div></Row>)}
-    <div className="sequence-settings"><div className="hotkey-section-title sequence-heading"><strong>序号话术快捷键</strong><div>{checkbox('sequenceHotkeys', '开启', '开启序号快捷键')}{checkbox('sequenceDirectSend', '直接发送')}<HelpPopover name="序号发送说明"><p>未勾选“直接发送”时，仅添加到输入框；勾选后按发送按键提交，企业微信和钉钉会一并发送已有内容。</p></HelpPopover></div></div>
+    <div className="sequence-settings"><div className="hotkey-section-title sequence-heading"><strong>序号话术快捷键</strong><div>{checkbox('sequenceHotkeys', '开启', '开启序号快捷键')}{checkbox('sequenceDirectSend', '直接发送')}<HelpPopover name="序号发送说明"><p>默认只插入话术。勾选「直接发送」后，发送图文会一并提交已有草稿。</p></HelpPopover></div></div>
       {!settings.sequenceHotkeys && <Row label="序号绑定">
         <Button data-setting="sequenceBindingTarget" size="compact" variant="secondary" aria-expanded={bindingsOpen} aria-controls="sequence-bindings"
           aria-label={bindingsOpen ? '收起序号绑定' : '展开序号绑定'} onClick={() => setBindingsOpen(open => !open)}>

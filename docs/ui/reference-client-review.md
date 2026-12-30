@@ -1,5 +1,7 @@
 # 闪语 首版界面评审
 
+> 本文和交互稿记录首版方案。正文双击行为、聊天软件识别与图文投递已调整，现行规则见[发送链路](../delivery.md)。
+
 入口：同目录的 reference-client-review.html，可直接用 Edge 打开，无需安装依赖。
 
 [打开交互稿](reference-client-review.html)

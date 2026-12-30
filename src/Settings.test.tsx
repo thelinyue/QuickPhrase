@@ -148,13 +148,13 @@ describe('常用设置贴边隐藏与发送间隔', () => {
     render(<SettingsWindow library={{ ...library, settings: { ...settings, phraseDoubleClick: 'insert' } }} initialTab="搜索与发送" />);
     expect(screen.getByRole('button', { name: '发送按键说明' }).closest('.settings-label')?.textContent).toBe('发送按键');
     expect(screen.queryByText('需与目标软件的发送按键一致。')).toBeNull();
-    expect(screen.queryByText('将发送输入框内的全部内容（含草稿）。')).toBeNull();
+    expect(screen.queryByText('发送图文时会一并提交已有草稿。')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '发送按键说明' }));
     expect(screen.getByRole('region').textContent).toContain('需与目标软件的发送按键一致');
-    expect(screen.getByRole('region').textContent).toContain('企业微信和钉钉会一并发送');
+    expect(screen.getByRole('region').textContent).toContain('企业微信和钉钉会一并发送已有草稿。钉钉 9 只发附件时会保留草稿。');
     expect(screen.queryByText('输入框有内容')).toBeNull();
     fireEvent.click(screen.getByRole('radio', { name: '直接发送' }));
-    expect(await screen.findByText('将发送输入框内的全部内容（含草稿）。')).toBeTruthy();
+    expect(await screen.findByText('发送图文时会一并提交已有草稿。')).toBeTruthy();
   });
   it('保存失败保留原开关与选项，后续仍能保存发送间隔', async () => {
     render(<SettingsWindow library={{ ...library, settings }} initialTab="常用设置" />);

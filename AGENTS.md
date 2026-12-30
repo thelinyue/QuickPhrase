@@ -15,6 +15,7 @@
 - 各窗口是独立 WebView，共用 `src/main.tsx`；多数 hash 路由在 `src/App.tsx` 分派，`minimized-float` 和 `common-menu` 直接从入口挂载。IPC 和窗口复用走 `src/api.ts`，Rust 启动和命令注册在 `src-tauri/src/lib.rs`。旧 WPF、独立 Web 原型和历史截图不是现行实现；模块定位可查 `docs/architecture.md`。
 - `crates/team-model` 是桌面端的本地路径依赖，也是独立私有仓库 QuickPhrase-Hub（闪云）固定 Git 提交引用的协议。协议改动需核对两端兼容；服务端实现不在本仓库。`groupId` 是二级分类，`teamId` 是共享库权限域；个人库和只读成员话术不能当成共享库写入。
 - SQLite 建表及旧库兼容在 `src-tauri/src/store.rs` 的 `Store::open`，没有独立迁移目录。修改使用事务；导入失败整批回滚，只清理本批新生成的素材。文件库只管理关联，不删除外部源文件；保留回收、还原、永久删除的既有边界，以及安装／升级／卸载的数据保留和稳定 AppId。
+- 改动复制、插入或直接发送前，先读 [发送链路与核心业务规则](docs/delivery.md)。行为改变时同步更新该文档、使用说明和相关测试。首次写入前确定全部内容和顺序，复制写入即结束，插入多一次粘贴，直发按原顺序执行。
 - 所有投递入口复用 Rust `delivery.rs` 和 `native/clipboard.rs`；界面提交内容引用、目标和 Insert／Send 模式。只接受用户明确触发；目标、会话或剪贴板变化时停止，不重发已执行段，不恢复旧剪贴板覆盖用户新复制。`submitted` 只表示系统操作已提交，不表示目标应用已发送。
 - 关键实现用中文注释说明约束和原因；用户可见错误及日志用易懂中文，禁止记录话术正文、聊天内容、密码或剪贴板载荷。
 

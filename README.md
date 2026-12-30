@@ -10,7 +10,7 @@
 
 1. 安装并打开闪语，新建一级分类，添加第一条话术。
 2. 点击聊天输入框，再回到闪语选择话术。
-3. 双击话术默认插入，点击发送箭头直接发送。直接发送会一并提交输入框里的已有草稿。
+3. 在主列表单击话术插入，快速双击或点击发送图标直接发送。发送图文会连同输入框里的草稿一起提交。右键选择「复制话术」可自行粘贴。
 
 ## 核心功能
 
@@ -38,6 +38,6 @@ npm.cmd ci
 npm.cmd run tauri -- dev
 ```
 
-[构建与验证](docs/development.md) · [架构](docs/architecture.md) · [界面规范](docs/theme.md) · [验收记录](docs/acceptance.md)
+[构建与验证](docs/development.md) · [架构](docs/architecture.md) · [发送链路与核心业务规则](docs/delivery.md) · [界面规范](docs/theme.md) · [验收记录](docs/acceptance.md)
 
 [MIT 许可](LICENSE) · [隐私政策](PRIVACY.md) · [安全报告](SECURITY.md) · [签名和发布政策](CODE_SIGNING.md)
