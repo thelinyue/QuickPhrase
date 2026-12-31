@@ -94,6 +94,12 @@ pub trait DeliveryDriver {
     fn ensure_target(&mut self) -> Result<()>;
     /// 整条话术已按复制格式准备好，插入只提交一次粘贴。
     fn insert(&mut self, submitted: &mut bool) -> Result<()>;
+    /// 企微插入同时含非图片附件与其他内容时分组粘贴，不提交发送键。
+    fn grouped_insert(&self) -> bool {
+        false
+    }
+    /// 分组插入全部完成后短暂持有投递锁，避免下一次写入覆盖仍在异步读取的载荷。
+    fn finish_insert(&mut self) {}
     /// 附件由独立确认框提交时，前后的图文必须分别在原编辑器提交。
     fn files_in_dialog(&self) -> bool;
     /// 仅支持本地图文格式的编辑器能在一次粘贴中保留文字与图片的顺序。
@@ -129,6 +135,18 @@ pub async fn await_preparation<T>(
             }
         }
     }
+}
+
+/// 插入模式下将多段内容展平为一个块列表，段间插入换行符以保持原有分段语义。
+pub(crate) fn merged_insert_blocks(segments: &[Segment]) -> Vec<Block> {
+    let mut merged = Vec::new();
+    for (si, segment) in segments.iter().enumerate() {
+        if si > 0 {
+            merged.push(Block::Text { text: "\n".into() });
+        }
+        merged.extend(segment.blocks.iter().cloned());
+    }
+    merged
 }
 
 /// 同段图文只在附件处断开。通用宿主仍分别接收纯文字、位图和文件列表。
@@ -211,19 +229,50 @@ pub fn execute(
             if cancel.load(Ordering::Acquire) {
                 return Err("操作已停止。".into());
             }
-            driver.ensure_target()?;
-            stage = "粘贴";
-            let result = driver.insert(&mut paste_submitted);
-            // 所选段共用一个 Ctrl+V。按键入队前可保留全部待插入段，入队后即使输入法
-            // 恢复失败，也不能再把其中任何一段列为未执行。
-            if paste_submitted {
-                report.touched_segments = segments.len();
-                report.completed_segments = segments.len();
-                report.completed_blocks = segments.iter().map(|s| block_count(&s.blocks)).sum();
-                report.inserted_breaks = segments.len() - 1;
-                report.last_step = "paste";
+            if !driver.grouped_insert() {
+                driver.ensure_target()?;
+                stage = "粘贴";
+                let result = driver.insert(&mut paste_submitted);
+                // 所选段共用一个 Ctrl+V。按键入队前可保留全部待插入段，入队后即使输入法
+                // 恢复失败，也不能再把其中任何一段列为未执行。
+                if paste_submitted {
+                    report.touched_segments = segments.len();
+                    report.completed_segments = segments.len();
+                    report.completed_blocks = segments.iter().map(|s| block_count(&s.blocks)).sum();
+                    report.inserted_breaks = segments.len() - 1;
+                    report.last_step = "paste";
+                }
+                return result;
             }
-            return result;
+            let merged = merged_insert_blocks(segments);
+            let total_blocks: usize = segments.iter().map(|s| block_count(&s.blocks)).sum();
+            let mut groups = paste_groups(&merged, driver.rich_paste()).peekable();
+            while let Some(group) = groups.next() {
+                if cancel.load(Ordering::Acquire) {
+                    return Err("操作已停止。".into());
+                }
+                stage = "核对目标";
+                driver.ensure_target()?;
+                stage = "粘贴";
+                paste_submitted = false;
+                let result = driver.paste(group, &mut paste_submitted);
+                if paste_submitted {
+                    report.touched_segments = segments.len();
+                    report.completed_blocks =
+                        (report.completed_blocks + block_count(group)).min(total_blocks);
+                    report.last_step = "paste";
+                }
+                result?;
+                if groups.peek().is_some() {
+                    stage = "核对目标";
+                    driver.pause(300, cancel)?;
+                }
+            }
+            report.completed_segments = segments.len();
+            report.completed_blocks = total_blocks;
+            report.inserted_breaks = segments.len() - 1;
+            driver.finish_insert();
+            return Ok(());
         }
         let separate_files = driver.files_in_dialog();
         let is_file = |group: &[Block]| separate_files && matches!(group[0], Block::File { .. });
@@ -998,5 +1047,112 @@ mod tests {
         assert!(s.acquire().is_err());
         drop(guard);
         assert!(s.acquire().is_ok());
+    }
+
+    #[test]
+    fn grouped_insert_pastes_in_order_without_send_or_clear_and_stops_on_cancel() {
+        struct GroupedFake {
+            calls: Vec<String>,
+            pauses: Vec<u64>,
+            finished: bool,
+            cancel_after_first: Option<Arc<AtomicBool>>,
+        }
+        impl DeliveryDriver for GroupedFake {
+            fn prepare(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn ensure_target(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn insert(&mut self, _: &mut bool) -> Result<()> {
+                panic!("分组插入不应调用单次 insert");
+            }
+            fn grouped_insert(&self) -> bool {
+                true
+            }
+            fn finish_insert(&mut self) {
+                self.finished = true;
+            }
+            fn files_in_dialog(&self) -> bool {
+                false
+            }
+            fn rich_paste(&self) -> bool {
+                true
+            }
+            fn paste(&mut self, blocks: &[Block], submitted: &mut bool) -> Result<()> {
+                *submitted = true;
+                let mut label = String::new();
+                for block in blocks {
+                    label.push_str(match block {
+                        Block::Text { text } => text,
+                        Block::Image { .. } => "+图片",
+                        Block::File { .. } => "文件",
+                    });
+                }
+                self.calls.push(label);
+                if let Some(cancel) = self.cancel_after_first.take() {
+                    cancel.store(true, Ordering::Release);
+                }
+                Ok(())
+            }
+            fn confirm_files(&mut self, _: &mut bool) -> Result<()> {
+                panic!("插入不应确认附件");
+            }
+            fn send_key(&mut self, _: bool, _: &mut bool) -> Result<()> {
+                panic!("插入不应提交发送键");
+            }
+            fn pause(&mut self, millis: u64, cancel: &AtomicBool) -> Result<()> {
+                self.pauses.push(millis);
+                if cancel.load(Ordering::Acquire) {
+                    Err("操作已取消".into())
+                } else {
+                    Ok(())
+                }
+            }
+            fn clear_sent_clipboard(&mut self) {
+                panic!("插入不应清空剪贴板");
+            }
+        }
+
+        let mut driver = GroupedFake {
+            calls: vec![],
+            pauses: vec![],
+            finished: false,
+            cancel_after_first: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let report = execute(
+            &segments(),
+            Mode::Insert,
+            &Settings::default(),
+            &mut driver,
+            &cancel,
+        );
+        assert_eq!(report.status, "submitted");
+        assert_eq!(report.completed_segments, 2);
+        assert_eq!(report.inserted_breaks, 1);
+        assert_eq!(driver.calls, ["文字+图片", "文件", "\n第二段"]);
+        assert_eq!(driver.pauses, [300, 300]);
+        assert!(driver.finished);
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut interrupted = GroupedFake {
+            calls: vec![],
+            pauses: vec![],
+            finished: false,
+            cancel_after_first: Some(cancel.clone()),
+        };
+        let report = execute(
+            &segments(),
+            Mode::Insert,
+            &Settings::default(),
+            &mut interrupted,
+            &cancel,
+        );
+        assert_eq!(report.status, "interrupted");
+        assert_eq!(report.touched_segments, 2);
+        assert_eq!(report.completed_blocks, 2);
+        assert_eq!(interrupted.calls, ["文字+图片"]);
+        assert!(!interrupted.finished);
     }
 }

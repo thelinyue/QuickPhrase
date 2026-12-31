@@ -72,6 +72,16 @@ fn inside(rect: RECT, (x, y): (i32, i32)) -> bool {
     (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
 }
 
+fn area_center(area: RECT) -> (i32, i32) {
+    ((area.left + area.right) / 2, (area.top + area.bottom) / 2)
+}
+
+fn below_client_in_composer(client: RECT, area: RECT, point: (i32, i32)) -> bool {
+    // 企微 5.0.16 粘贴或发送高图后可能把系统光标滞留在客户区底沿之外；
+    // 仅当水平坐标仍在已确认的聊天输入列内时才视为滞留光标，避免放行搜索框或左侧栏。
+    point.1 >= client.bottom && (area.left..area.right).contains(&point.0)
+}
+
 fn max_chat_left(w: i32, dpi: u32) -> i32 {
     // 侧栏吸附窄窗或拉宽会话列表时，聊天列起点可略过中线，但仍须位于客户详情左侧且保留最小宽度。
     (w * 2 / 3).min(w - px(200, dpi))
@@ -217,13 +227,14 @@ fn around_caret(
         let bottom = h - 1;
         let side = |start: i32, end: i32| {
             (start.max(1)..=end.min(w - 2)).find(|&a| {
+                let v_line = pixel(a, (top + bottom) / 2);
                 [
                     top + p(16),
                     (top + bottom) / 2,
                     (bottom - 2).max(top + p(16)),
                 ]
                 .into_iter()
-                .all(|v| vertical_edge(a, v, line))
+                .all(|v| vertical_edge(a, v, v_line))
             })
         };
         let l = side(left - p(12), left + p(2));
@@ -355,9 +366,10 @@ fn bounds(
         let line = pixel(left, y);
         let center = (left + right) / 2;
         let top_edge = |v: i32| {
+            let h_line = pixel(center, v);
             let sample = |x: i32| {
                 let c = pixel(x, v);
-                near(c, line) && c != pixel(x, v - d) && c != pixel(x, v + d)
+                near(c, h_line) && c != pixel(x, v - d) && c != pixel(x, v + d)
             };
             let same_row = |x: i32| {
                 sample(x)
@@ -587,14 +599,15 @@ impl Editor {
                     return Err(CHANGED.into());
                 }
                 info.attempts = attempt;
-                let point = caret(window, focus);
-                may_activate &= point.is_none();
-                info.point = point;
+                let raw_point = caret(window, focus);
+                let point = raw_point.filter(|&p| inside(client, p));
+                may_activate &= raw_point.is_none();
+                info.point = raw_point;
                 check_edit(focus)?;
                 if point.is_some_and(|p| covered(window, p)) {
                     return Err(COVERED.into());
                 }
-                // 已有光标时先核对落点，绝不把搜索框等位置的光标重定向到聊天框。
+                // 已有客户区内光标时先核对落点；光标滞留客户区底沿外时改按完整边框扫描再核验列归属。
                 let area = scan(window, client, dpi, point, info);
                 if let (Some(point), Some(area)) = (point, area) {
                     if !inside(area, point) {
@@ -606,18 +619,35 @@ impl Editor {
                         automation: None,
                     });
                 }
+                if point.is_none() {
+                    if let (Some(stale), Some(area)) = (raw_point, area) {
+                        if below_client_in_composer(client, area, stale) {
+                            if covered(window, area_center(area)) {
+                                return Err(COVERED.into());
+                            }
+                            return Ok(Self {
+                                client,
+                                area,
+                                automation: None,
+                            });
+                        }
+                        return Err(FOCUS.into());
+                    }
+                }
                 // 刷新时 UIA 可能先于系统光标恢复。已确认的控件必须保持原身份和位置。
                 if attempt == 1 {
                     match focused_edit(window, focus, client, dpi, pid, &mut info.automation) {
                         Ok(Some(edit)) => {
                             let area = edit.area;
-                            if point.is_some_and(|p| !inside(area, p)) {
+                            if point.is_some_and(|p| !inside(area, p))
+                                || (point.is_none()
+                                    && raw_point.is_some_and(|p| {
+                                        !below_client_in_composer(client, area, p)
+                                    }))
+                            {
                                 return Err(FOCUS.into());
                             }
-                            if covered(
-                                window,
-                                ((area.left + area.right) / 2, (area.top + area.bottom) / 2),
-                            ) {
+                            if covered(window, area_center(area)) {
                                 return Err(COVERED.into());
                             }
                             return Ok(Self {
@@ -647,7 +677,7 @@ impl Editor {
                     }
                     return Ok(editor);
                 }
-                previous = if point.is_none() { area } else { None };
+                previous = if raw_point.is_none() { area } else { None };
                 if attempt == 3 || start.elapsed() >= Duration::from_millis(260) {
                     break;
                 }
@@ -658,8 +688,12 @@ impl Editor {
         info.elapsed = start.elapsed().as_millis();
         result
     }
+    #[cfg(test)]
     pub(super) fn contains(&self, point: Option<(i32, i32)>) -> bool {
         point.is_some_and(|p| inside(self.area, p))
+    }
+    pub(super) fn accepts_caret(&self, point: (i32, i32)) -> bool {
+        inside(self.area, point) || below_client_in_composer(self.client, self.area, point)
     }
     pub(super) unsafe fn check_before_paste(
         &self,
@@ -676,13 +710,19 @@ impl Editor {
         // 把光标移出旧矩形；后续组沿用原焦点、会话监听和可写控件身份。
         if first {
             let point = caret(window, focus);
-            if point.is_some() && !self.contains(point) {
-                return Err(CHANGED.into());
-            }
-            if point.is_some_and(|p| covered(window, p)) {
-                return Err(COVERED.into());
-            }
-            if point.is_none() && self.automation.is_none() {
+            if let Some(p) = point {
+                if !self.accepts_caret(p) {
+                    return Err(CHANGED.into());
+                }
+                let check_at = if inside(self.client, p) {
+                    p
+                } else {
+                    area_center(self.area)
+                };
+                if covered(window, check_at) {
+                    return Err(COVERED.into());
+                }
+            } else if self.automation.is_none() {
                 return Err(FOCUS.into());
             }
         }
@@ -846,6 +886,40 @@ mod tests {
                     "width={width} other={other:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn stale_caret_below_client_bottom_in_composer_column_and_distinct_flat_divider_colors() {
+        // 实机日志 1808×813 @ DPI=192，横竖分割线存在明显色差（RGB 差 14 > 6），光标滞留底沿外 (858, 840)。
+        let client = RECT {
+            right: 1808,
+            bottom: 813,
+            ..Default::default()
+        };
+        let sample = |x: i32, y: i32| match (x, y) {
+            (834, 0..=812) => 0xe0e0e0,
+            (835..=1807, 520) => 0xeeeeee,
+            (835..=1807, 521..=812) => 0xffffff,
+            _ => 0xf5f5f5,
+        };
+        let area = bounds(client, 192, sample)
+            .0
+            .expect("横竖分割线色差较大时仍应识别平铺输入区");
+        let local = around_caret(client, 192, (858, 610), &sample)
+            .expect("光标位于输入区内且横竖线色差较大时应识别");
+        assert!(inside(local, (858, 610)));
+        let editor = Editor {
+            client,
+            area,
+            automation: None,
+        };
+        assert!(editor.accepts_caret((858, 840)));
+        assert!(!editor.accepts_caret((300, 840)));
+        assert!(!editor.accepts_caret((858, -10)));
+        for other in [(200, 60), (400, 610), (858, 560), (1748, 780)] {
+            assert!(!editor.contains(Some(other)));
+            assert!(!editor.accepts_caret(other));
         }
     }
 

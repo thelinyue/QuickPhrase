@@ -279,8 +279,56 @@ pub(super) fn keep_files(staging: Option<TempDir>) {
     }
 }
 
-/// 企微与钉钉 9 的「添加到输入区」在不包含附件时沿用各自原生图文/位图格式，
-/// 排除 CF_HDROP，避免企微丢弃文字只贴图片或钉钉弹出文件确认框。
+fn is_image_extension(name: &str, path: &str) -> bool {
+    let ext = Path::new(name)
+        .extension()
+        .or_else(|| Path::new(path).extension())
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("");
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"
+    )
+}
+
+/// 附件块指向常见静态图片扩展名且文件头可识别为图片时，企微与钉钉 9 插入模式按图文/位图处理。
+pub(super) fn is_insertable_image_file(path: &str, name: &str) -> bool {
+    if !is_image_extension(name, path) {
+        return false;
+    }
+    let Ok(file) = WindowsDriver::readable_file(path) else {
+        return false;
+    };
+    let mut head = Vec::with_capacity(64);
+    if file.take(64).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    image::guess_format(&head).is_ok()
+}
+
+/// 企微插入含非图片附件且同时包含其他内容（文字、图片或图片附件）时，需分组粘贴以避免丢失正文。
+pub(super) fn needs_grouped_wecom_insert(segments: &[Segment]) -> bool {
+    let mut has_non_image_file = false;
+    let mut has_other_content = false;
+    for block in segments.iter().flat_map(|segment| &segment.blocks) {
+        match block {
+            Block::Text { text } if !text.is_empty() => has_other_content = true,
+            Block::Image { .. } => has_other_content = true,
+            Block::File { path, name } => {
+                if is_insertable_image_file(path, name) {
+                    has_other_content = true;
+                } else {
+                    has_non_image_file = true;
+                }
+            }
+            Block::Text { .. } => {}
+        }
+    }
+    has_non_image_file && has_other_content
+}
+
+/// 企微与钉钉 9 的「添加到输入区」在不包含非图片附件时沿用各自原生图文/位图格式，
+/// 并把可解码的图片附件一并提升为图文/位图，排除 CF_HDROP，避免只贴图片丢文字或弹出文件确认框。
 pub(super) fn prepare_insert_formats(
     segments: &[Segment],
     rich: Option<RichFormat>,
@@ -292,18 +340,24 @@ pub(super) fn prepare_insert_formats(
     let Some(kind) = rich else {
         return prepare_formats(segments, temp_root, cancelled, progress, check);
     };
-    let blocks = segments.iter().flat_map(|segment| &segment.blocks);
-    let images = blocks
-        .clone()
-        .filter(|block| matches!(block, Block::Image { .. }))
-        .count();
-    let has_files = blocks
-        .clone()
-        .any(|block| matches!(block, Block::File { .. }));
-    let has_text = blocks
-        .clone()
-        .any(|block| matches!(block, Block::Text { text } if !text.is_empty()));
-    if has_files || images == 0 {
+    let mut images = 0usize;
+    let mut has_non_image_files = false;
+    let mut has_text = false;
+    for block in segments.iter().flat_map(|segment| &segment.blocks) {
+        match block {
+            Block::Text { text } if !text.is_empty() => has_text = true,
+            Block::Image { .. } => images += 1,
+            Block::File { path, name } => {
+                if is_insertable_image_file(path, name) {
+                    images += 1;
+                } else {
+                    has_non_image_files = true;
+                }
+            }
+            Block::Text { .. } => {}
+        }
+    }
+    if has_non_image_files || images == 0 {
         return prepare_formats(segments, temp_root, cancelled, progress, check);
     }
     let mut remaining = IMAGE_BUDGET;
@@ -312,10 +366,14 @@ pub(super) fn prepare_insert_formats(
         if let Some(progress) = progress {
             progress.stage(Phase::Image, 1, 1);
         }
-        let path = blocks
-            .clone()
+        let path = segments
+            .iter()
+            .flat_map(|segment| &segment.blocks)
             .find_map(|block| match block {
                 Block::Image { path, .. } => Some(path.as_str()),
+                Block::File { path, name } if is_insertable_image_file(path, name) => {
+                    Some(path.as_str())
+                }
                 _ => None,
             })
             .ok_or("图片尚未准备好。")?;
@@ -345,7 +403,7 @@ pub(super) fn prepare_insert_formats(
                         merged.push(Block::Text { text: text.clone() });
                     }
                 }
-                Block::Image { path, name } => {
+                Block::Image { path, name } | Block::File { path, name } => {
                     image_index += 1;
                     if let Some(progress) = progress {
                         progress.stage(Phase::Image, image_index, images);
@@ -365,7 +423,6 @@ pub(super) fn prepare_insert_formats(
                         name: name.clone(),
                     });
                 }
-                Block::File { .. } => unreachable!("含附件已交由通用格式准备"),
             }
         }
     }
@@ -817,5 +874,115 @@ mod tests {
         )
         .unwrap();
         assert!(attached.formats.iter().any(|(f, _)| *f == 15));
+    }
+
+    #[test]
+    fn chat_insert_promotes_image_attachments_to_rich_and_bitmap_without_hdrop() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("photo.png");
+        let file = dir.path().join("doc.txt");
+        image::RgbaImage::new(3, 2).save(&img).unwrap();
+        fs::write(&file, "普通文档").unwrap();
+        let img_path = crate::model::external_path(&img);
+        let file_path = crate::model::external_path(&file);
+        let cancelled = AtomicBool::new(false);
+
+        // 1段/文+图片附件：企微和钉钉 9 均转为图文格式，排除 CF_HDROP（15）。
+        let text_and_img_file = [Segment {
+            blocks: vec![
+                Block::Text {
+                    text: "日志说明".into(),
+                },
+                Block::File {
+                    path: img_path.clone(),
+                    name: "截图.png".into(),
+                },
+            ],
+        }];
+        assert!(!needs_grouped_wecom_insert(&text_and_img_file));
+        let wecom = prepare_insert_formats(
+            &text_and_img_file,
+            Some(RichFormat::WeCom),
+            dir.path(),
+            &cancelled,
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+        assert!(!wecom.formats.iter().any(|(f, _)| *f == 15));
+        let html = std::str::from_utf8(&wecom.formats[0].1).unwrap();
+        assert!(html.contains("日志说明<img"));
+        assert_eq!(html.matches("file:///").count(), 1);
+
+        let ding = prepare_insert_formats(
+            &text_and_img_file,
+            Some(RichFormat::DingTalk),
+            dir.path(),
+            &cancelled,
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+        assert!(!ding.formats.iter().any(|(f, _)| *f == 15));
+        let data = &ding.formats[0].1;
+        let draft: serde_json::Value = serde_json::from_slice(&data[..data.len() - 1]).unwrap();
+        let items = draft["contents"][0]["text"]["items"].as_array().unwrap();
+        assert!(items.iter().any(|i| i["data"]["text"] == "日志说明"));
+        assert_eq!(items.iter().filter(|i| i["type"] == "image").count(), 1);
+
+        // 纯单张图片附件：转为位图格式 [17, 8]，不含 CF_HDROP。
+        let single_img_file = [Segment {
+            blocks: vec![Block::File {
+                path: img_path.clone(),
+                name: "单图.png".into(),
+            }],
+        }];
+        for kind in [RichFormat::WeCom, RichFormat::DingTalk] {
+            let prepared = prepare_insert_formats(
+                &single_img_file,
+                Some(kind),
+                dir.path(),
+                &cancelled,
+                None,
+                || Ok(()),
+            )
+            .unwrap();
+            assert_eq!(
+                prepared.formats.iter().map(|(f, _)| *f).collect::<Vec<_>>(),
+                [17, 8]
+            );
+            assert!(prepared.staging.is_none());
+        }
+
+        // 文+非图片附件：保留 CF_HDROP 供通用/分组路径使用，且触发企微分组插入判定。
+        let text_and_doc = [Segment {
+            blocks: vec![
+                Block::Text {
+                    text: "请查收".into(),
+                },
+                Block::File {
+                    path: file_path.clone(),
+                    name: "doc.txt".into(),
+                },
+            ],
+        }];
+        assert!(needs_grouped_wecom_insert(&text_and_doc));
+        let doc_only = [Segment {
+            blocks: vec![Block::File {
+                path: file_path,
+                name: "doc.txt".into(),
+            }],
+        }];
+        assert!(!needs_grouped_wecom_insert(&doc_only));
+        let prepared_doc = prepare_insert_formats(
+            &text_and_doc,
+            Some(RichFormat::WeCom),
+            dir.path(),
+            &cancelled,
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+        assert!(prepared_doc.formats.iter().any(|(f, _)| *f == 15));
     }
 }

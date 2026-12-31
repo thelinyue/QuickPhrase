@@ -479,6 +479,8 @@ pub struct WindowsDriver {
     activation: Option<Instant>,
     watch: Option<(Arc<super::NativeState>, u64)>,
     insert: Option<phrase_copy::PreparedPhrase>,
+    insert_mode: bool,
+    grouped_insert: bool,
     send_files: Option<tempfile::TempDir>,
     images: HashMap<String, Arc<Formats>>,
     rich_format: Option<phrase_copy::RichFormat>,
@@ -513,6 +515,8 @@ impl WindowsDriver {
             activation: None,
             watch: None,
             insert: None,
+            insert_mode: false,
+            grouped_insert: false,
             send_files: None,
             images: HashMap::new(),
             rich_format: None,
@@ -895,24 +899,32 @@ impl WindowsDriver {
         mode: Mode,
         app: &tauri::AppHandle,
     ) -> Result<()> {
+        self.insert_mode = mode == Mode::Insert;
+        self.grouped_insert = false;
         if mode == Mode::Insert {
-            let mut phrase = phrase_copy::prepare_insert_formats(
-                segments,
-                self.rich_format,
-                &crate::clipboard_dir(app)?,
-                &self.cancelled,
-                self.progress.as_ref(),
-                || self.check_preparation(),
-            )?;
-            // 标记只供变量填写排除上次插入的正文，交给接收端的标准格式与目标适配一致。
-            let marker = delivery_format();
-            if phrase.formats.iter().any(|(format, _)| *format == 13)
-                && !phrase.formats.iter().any(|(format, _)| *format == marker)
+            if self.rich_format == Some(phrase_copy::RichFormat::WeCom)
+                && phrase_copy::needs_grouped_wecom_insert(segments)
             {
-                phrase.formats.push((marker, vec![1]));
+                self.grouped_insert = true;
+            } else {
+                let mut phrase = phrase_copy::prepare_insert_formats(
+                    segments,
+                    self.rich_format,
+                    &crate::clipboard_dir(app)?,
+                    &self.cancelled,
+                    self.progress.as_ref(),
+                    || self.check_preparation(),
+                )?;
+                // 标记只供变量填写排除上次插入的正文，交给接收端的标准格式与目标适配一致。
+                let marker = delivery_format();
+                if phrase.formats.iter().any(|(format, _)| *format == 13)
+                    && !phrase.formats.iter().any(|(format, _)| *format == marker)
+                {
+                    phrase.formats.push((marker, vec![1]));
+                }
+                self.insert = Some(phrase);
+                return Ok(());
             }
-            self.insert = Some(phrase);
-            return Ok(());
         }
         let total = segments
             .iter()
@@ -948,9 +960,18 @@ impl WindowsDriver {
             self.check_preparation()?;
         }
         let rich = self.rich_paste();
-        let groups = segments
-            .iter()
-            .flat_map(|s| crate::delivery::paste_groups(&s.blocks, rich));
+        let merged = if self.grouped_insert {
+            Some(crate::delivery::merged_insert_blocks(segments))
+        } else {
+            None
+        };
+        let groups: Vec<&[Block]> = match &merged {
+            Some(blocks) => crate::delivery::paste_groups(blocks, rich).collect(),
+            None => segments
+                .iter()
+                .flat_map(|s| crate::delivery::paste_groups(&s.blocks, rich))
+                .collect(),
+        };
         for group in groups {
             let mixed = crate::delivery::mixed_images(group);
             for block in group {
@@ -1222,7 +1243,7 @@ impl DeliveryDriver for WindowsDriver {
     fn prepare(&mut self) -> Result<()> {
         self.prepare_focus()?;
         // 插入只还给原输入位置，不能为粘贴另点一个输入框或改选编辑器。
-        let activate_editor = self.insert.is_none() && self.trigger_input.is_none();
+        let activate_editor = !self.insert_mode && self.trigger_input.is_none();
         if self.wecom && self.editor.is_none() && self.trigger_input.is_none() {
             wait_modifiers(|| self.ensure_target())?;
             let window = hwnd(self.target.hwnd);
@@ -1266,6 +1287,12 @@ impl DeliveryDriver for WindowsDriver {
             std::thread::sleep(Duration::from_millis(120));
         }
         result
+    }
+    fn grouped_insert(&self) -> bool {
+        self.grouped_insert
+    }
+    fn finish_insert(&mut self) {
+        std::thread::sleep(Duration::from_millis(120));
     }
     fn files_in_dialog(&self) -> bool {
         self.qt_chat.is_some()
