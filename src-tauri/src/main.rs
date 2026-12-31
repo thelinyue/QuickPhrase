@@ -16,5 +16,5 @@ fn main() {
             std::env::set_var(KEY, arguments);
         }
     }
-    shanyu_lib::run();
+    quickphrase_lib::run();
 }

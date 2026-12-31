@@ -491,7 +491,7 @@ pub fn start_background(app: tauri::AppHandle) {
         restore_cache(&app).await;
         // 隔离验收恢复本地状态，但不访问外网。
         #[cfg(debug_assertions)]
-        if std::env::var_os("SHANYU_TEST_DATA_DIR").is_some() {
+        if crate::test_data_dir().is_some() {
             return;
         }
         // 一个进程只有一个调度任务。按墙钟计算到期时间，唤醒、还原和任务完成只触发复核。
@@ -979,7 +979,7 @@ fn verified_installer(path: &std::path::Path, expected: &str) -> Result<fs::File
 #[cfg(debug_assertions)]
 #[tauri::command]
 pub fn qa_load_update(app: tauri::AppHandle, state: State<AppState>) -> Result<Status> {
-    let root = std::env::var_os("SHANYU_TEST_DATA_DIR").ok_or("仅允许隔离验收。")?;
+    let root = crate::test_data_dir().ok_or("仅允许隔离验收。")?;
     let root = fs::canonicalize(root).map_err(db_error)?;
     if root != fs::canonicalize(&state.device_store.lock().unwrap().dir).map_err(db_error)? {
         return Err("隔离数据目录不匹配。".into());

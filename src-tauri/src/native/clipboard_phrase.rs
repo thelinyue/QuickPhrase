@@ -93,7 +93,7 @@ fn staging_root<'a>(staging: &'a mut Option<TempDir>, temp_root: &Path) -> Resul
     Ok(staging.path())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RichFormat {
     WeCom,
     DingTalk,
@@ -277,6 +277,101 @@ pub(super) fn keep_files(staging: Option<TempDir>) {
             clean_old_copies(root, Some(&path));
         }
     }
+}
+
+/// 企微与钉钉 9 的「添加到输入区」在不包含附件时沿用各自原生图文/位图格式，
+/// 排除 CF_HDROP，避免企微丢弃文字只贴图片或钉钉弹出文件确认框。
+pub(super) fn prepare_insert_formats(
+    segments: &[Segment],
+    rich: Option<RichFormat>,
+    temp_root: &Path,
+    cancelled: &AtomicBool,
+    progress: Option<&crate::delivery_feedback::Progress>,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<PreparedPhrase> {
+    let Some(kind) = rich else {
+        return prepare_formats(segments, temp_root, cancelled, progress, check);
+    };
+    let blocks = segments.iter().flat_map(|segment| &segment.blocks);
+    let images = blocks
+        .clone()
+        .filter(|block| matches!(block, Block::Image { .. }))
+        .count();
+    let has_files = blocks
+        .clone()
+        .any(|block| matches!(block, Block::File { .. }));
+    let has_text = blocks
+        .clone()
+        .any(|block| matches!(block, Block::Text { text } if !text.is_empty()));
+    if has_files || images == 0 {
+        return prepare_formats(segments, temp_root, cancelled, progress, check);
+    }
+    let mut remaining = IMAGE_BUDGET;
+    if images == 1 && !has_text {
+        check()?;
+        if let Some(progress) = progress {
+            progress.stage(Phase::Image, 1, 1);
+        }
+        let path = blocks
+            .clone()
+            .find_map(|block| match block {
+                Block::Image { path, .. } => Some(path.as_str()),
+                _ => None,
+            })
+            .ok_or("图片尚未准备好。")?;
+        let formats = WindowsDriver::image_formats(path, &mut remaining, cancelled)?;
+        check()?;
+        return Ok(PreparedPhrase {
+            formats,
+            staging: None,
+        });
+    }
+    let mut merged = Vec::new();
+    let mut staging = None;
+    let mut local_images = HashMap::new();
+    let mut image_index = 0;
+    for (segment_index, segment) in segments.iter().enumerate() {
+        if segment_index > 0 {
+            merged.push(Block::Text { text: "\n".into() });
+        }
+        for block in &segment.blocks {
+            check()?;
+            match block {
+                Block::Text { text } => {
+                    if text.contains('\0') {
+                        return Err("话术含无法粘贴的空字符。".into());
+                    }
+                    if !text.is_empty() {
+                        merged.push(Block::Text { text: text.clone() });
+                    }
+                }
+                Block::Image { path, name } => {
+                    image_index += 1;
+                    if let Some(progress) = progress {
+                        progress.stage(Phase::Image, image_index, images);
+                    }
+                    if !local_images.contains_key(path) {
+                        let prepared = local_image(
+                            path,
+                            &mut staging,
+                            temp_root,
+                            image_index,
+                            &mut remaining,
+                        )?;
+                        local_images.insert(path.clone(), prepared);
+                    }
+                    merged.push(Block::Image {
+                        path: path.clone(),
+                        name: name.clone(),
+                    });
+                }
+                Block::File { .. } => unreachable!("含附件已交由通用格式准备"),
+            }
+        }
+    }
+    check()?;
+    let formats = rich_formats(kind, &merged, &local_images)?;
+    Ok(PreparedPhrase { formats, staging })
 }
 
 pub(super) fn prepare_formats(
@@ -601,5 +696,126 @@ mod tests {
             name: "失效.txt".into(),
         });
         assert!(prepare_formats(&segments, dir.path(), &cancelled, None, || Ok(())).is_err());
+    }
+
+    #[test]
+    fn chat_insert_excludes_hdrop_for_rich_and_single_image_but_keeps_it_for_attachments() {
+        let dir = tempfile::tempdir().unwrap();
+        let img1 = dir.path().join("img1.png");
+        let img2 = dir.path().join("img2.png");
+        let file = dir.path().join("doc.txt");
+        image::RgbaImage::new(3, 2).save(&img1).unwrap();
+        image::RgbaImage::new(4, 3).save(&img2).unwrap();
+        fs::write(&file, "附件内容").unwrap();
+        let cancelled = AtomicBool::new(false);
+
+        // 多段图文（无附件）：企微与钉钉均不含 CF_HDROP，保留段间换行与本地图片。
+        let mixed = [
+            Segment {
+                blocks: vec![
+                    Block::Text {
+                        text: "第一段文字".into(),
+                    },
+                    Block::Image {
+                        path: crate::model::external_path(&img1),
+                        name: "一.png".into(),
+                    },
+                ],
+            },
+            Segment {
+                blocks: vec![
+                    Block::Text {
+                        text: "第二段文字".into(),
+                    },
+                    Block::Image {
+                        path: crate::model::external_path(&img2),
+                        name: "二.png".into(),
+                    },
+                ],
+            },
+        ];
+        let wecom = prepare_insert_formats(
+            &mixed,
+            Some(RichFormat::WeCom),
+            dir.path(),
+            &cancelled,
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+        assert!(!wecom.formats.iter().any(|(f, _)| *f == 15));
+        assert!(wecom.formats.iter().any(|(f, _)| *f == 13));
+        let html = std::str::from_utf8(&wecom.formats[0].1).unwrap();
+        assert!(html.contains("第一段文字<img"));
+        assert!(html.contains("<br>第二段文字<img"));
+        assert_eq!(html.matches("file:///").count(), 2);
+
+        let ding = prepare_insert_formats(
+            &mixed,
+            Some(RichFormat::DingTalk),
+            dir.path(),
+            &cancelled,
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+        assert!(!ding.formats.iter().any(|(f, _)| *f == 15));
+        let data = &ding.formats[0].1;
+        let draft: serde_json::Value = serde_json::from_slice(&data[..data.len() - 1]).unwrap();
+        let items = draft["contents"][0]["text"]["items"].as_array().unwrap();
+        assert!(items.iter().any(|i| i["data"]["text"] == "第一段文字"));
+        assert!(items.iter().any(|i| i["data"]["text"] == "第二段文字"));
+        assert_eq!(items.iter().filter(|i| i["type"] == "image").count(), 2);
+
+        // 单张纯图片：企微与钉钉均只写位图，不含 CF_HDROP。
+        let single = [Segment {
+            blocks: vec![Block::Image {
+                path: crate::model::external_path(&img1),
+                name: "一.png".into(),
+            }],
+        }];
+        for kind in [RichFormat::WeCom, RichFormat::DingTalk] {
+            let prepared = prepare_insert_formats(
+                &single,
+                Some(kind),
+                dir.path(),
+                &cancelled,
+                None,
+                || Ok(()),
+            )
+            .unwrap();
+            assert_eq!(
+                prepared.formats.iter().map(|(f, _)| *f).collect::<Vec<_>>(),
+                [17, 8]
+            );
+            assert!(prepared.staging.is_none());
+        }
+
+        // 含附件：沿用通用格式，保留 CF_HDROP。
+        let with_file = [Segment {
+            blocks: vec![
+                Block::Text {
+                    text: "带附件".into(),
+                },
+                Block::Image {
+                    path: crate::model::external_path(&img1),
+                    name: "一.png".into(),
+                },
+                Block::File {
+                    path: crate::model::external_path(&file),
+                    name: "doc.txt".into(),
+                },
+            ],
+        }];
+        let attached = prepare_insert_formats(
+            &with_file,
+            Some(RichFormat::WeCom),
+            dir.path(),
+            &cancelled,
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+        assert!(attached.formats.iter().any(|(f, _)| *f == 15));
     }
 }

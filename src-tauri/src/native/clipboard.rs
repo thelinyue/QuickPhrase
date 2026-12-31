@@ -462,6 +462,7 @@ pub struct WindowsDriver {
     initial_seq: u32,
     owned_seq: Option<u32>,
     last_text: Option<String>,
+    last_media: bool,
     trigger_input: Option<TriggerInput>,
     trigger_progress: Option<&'static str>,
     preparation_window: Option<i64>,
@@ -484,6 +485,8 @@ pub struct WindowsDriver {
     rich_images: HashMap<String, phrase_copy::LocalImage>,
     returning_from_dialog: Option<i64>,
     progress: Option<crate::delivery_feedback::Progress>,
+    origin_label: &'static str,
+    last_formats: String,
 }
 impl WindowsDriver {
     pub fn new(owner: i64, target: TargetContext, cancelled: Arc<AtomicBool>) -> Self {
@@ -494,6 +497,7 @@ impl WindowsDriver {
             initial_seq: unsafe { GetClipboardSequenceNumber() },
             owned_seq: None,
             last_text: None,
+            last_media: false,
             trigger_input: None,
             trigger_progress: None,
             preparation_window: None,
@@ -515,7 +519,39 @@ impl WindowsDriver {
             rich_images: HashMap::new(),
             returning_from_dialog: None,
             progress: None,
+            origin_label: "未知",
+            last_formats: String::new(),
         }
+    }
+    pub(crate) fn set_origin(&mut self, origin: &'static str) {
+        self.origin_label = origin;
+    }
+    pub(crate) fn diagnostic_context(&self) -> String {
+        let target_kind = if self.wecom {
+            "企微"
+        } else if self.ding_talk {
+            if self.qt_chat.is_some() {
+                "钉钉9"
+            } else {
+                "钉钉"
+            }
+        } else {
+            "通用"
+        };
+        let rich = match self.rich_format {
+            Some(phrase_copy::RichFormat::WeCom) => "WeCom",
+            Some(phrase_copy::RichFormat::DingTalk) => "DingTalk",
+            None => "None",
+        };
+        let formats = if self.last_formats.is_empty() {
+            "未写入"
+        } else {
+            self.last_formats.as_str()
+        };
+        format!(
+            "入口={}，目标={target_kind}，图文适配={rich}，剪贴板格式={formats}",
+            self.origin_label
+        )
     }
     /// 先锁定原窗口和会话。Qt 的聊天框与搜索框可能共用窗口句柄，仍需核对控件身份。
     pub(crate) fn configure_chat(
@@ -532,7 +568,8 @@ impl WindowsDriver {
             !t.ding_talk
                 && (!t.fixture
                     || (cfg!(debug_assertions)
-                        && std::env::var_os("SHANYU_TEST_WECOM_COMPOSER").is_some()))
+                        && (std::env::var_os("QUICKPHRASE_TEST_WECOM_COMPOSER").is_some()
+                            || std::env::var_os("SHANYU_TEST_WECOM_COMPOSER").is_some())))
         });
         self.chat = docked || target.is_some();
         if unsafe { super::dock_target::window_class(window) }
@@ -859,16 +896,20 @@ impl WindowsDriver {
         app: &tauri::AppHandle,
     ) -> Result<()> {
         if mode == Mode::Insert {
-            let mut phrase = phrase_copy::prepare_formats(
+            let mut phrase = phrase_copy::prepare_insert_formats(
                 segments,
+                self.rich_format,
                 &crate::clipboard_dir(app)?,
                 &self.cancelled,
                 self.progress.as_ref(),
                 || self.check_preparation(),
             )?;
-            // 标记只供变量填写排除上次插入的正文，交给接收端的标准格式与主动复制相同。
-            if phrase.formats.iter().any(|(format, _)| *format == 13) {
-                phrase.formats.push((delivery_format(), vec![1]));
+            // 标记只供变量填写排除上次插入的正文，交给接收端的标准格式与目标适配一致。
+            let marker = delivery_format();
+            if phrase.formats.iter().any(|(format, _)| *format == 13)
+                && !phrase.formats.iter().any(|(format, _)| *format == marker)
+            {
+                phrase.formats.push((marker, vec![1]));
             }
             self.insert = Some(phrase);
             return Ok(());
@@ -1045,10 +1086,22 @@ impl WindowsDriver {
     }
     fn paste_formats(&mut self, blocks: &[Block]) -> Result<Arc<Formats>> {
         self.last_text = None;
+        self.last_media = false;
         if let Some(kind) = self
             .rich_format
             .filter(|_| crate::delivery::mixed_images(blocks))
         {
+            self.last_media = true;
+            let plain: String = blocks
+                .iter()
+                .filter_map(|block| match block {
+                    Block::Text { text } if !text.is_empty() => Some(text.replace("\r\n", "\n")),
+                    _ => None,
+                })
+                .collect();
+            if !plain.is_empty() {
+                self.last_text = Some(plain);
+            }
             return phrase_copy::rich_formats(kind, blocks, &self.rich_images).map(Arc::new);
         }
         match &blocks[0] {
@@ -1065,6 +1118,7 @@ impl WindowsDriver {
                 Ok(Arc::new(vec![(13, bytes), (delivery_format(), vec![1])]))
             }
             Block::File { .. } => {
+                self.last_media = true;
                 let mut paths = Vec::with_capacity(blocks.len());
                 for block in blocks {
                     if matches!(block, Block::Text { text } if text.is_empty()) {
@@ -1078,14 +1132,17 @@ impl WindowsDriver {
                 }
                 Ok(Arc::new(vec![(15, file_bytes(&paths)?)]))
             }
-            Block::Image { path, .. } => self
-                .images
-                .get(path)
-                .cloned()
-                .ok_or_else(|| "图片尚未准备好。".into()),
+            Block::Image { path, .. } => {
+                self.last_media = true;
+                self.images
+                    .get(path)
+                    .cloned()
+                    .ok_or_else(|| "图片尚未准备好。".into())
+            }
         }
     }
     fn write_formats(&mut self, formats: &Formats) -> Result<()> {
+        self.last_formats = describe_formats(formats);
         let payload = ClipboardPayload::new(formats)?;
         // 反馈对象先于剪贴板锁创建，提前返回时也先释放锁，再通知界面等待结束。
         let mut waiting = WaitFeedback::new(self.progress.clone());
@@ -1266,7 +1323,7 @@ impl DeliveryDriver for WindowsDriver {
         };
         // Ctrl+V 和发送键都已入队。此时保留一小段读取时间，只约束清理和下一次改写，
         // 不在两个按键之间等待，也不使用目标光标、正文或界面渲染来判断接收结果。
-        let millis = if self.last_text.is_none() {
+        let millis = if self.last_media || self.last_text.is_none() {
             350
         } else if self.chat {
             120
@@ -1295,6 +1352,7 @@ impl DeliveryDriver for WindowsDriver {
         }
     }
     fn log_failure(&self) {
+        log::warn!("投递上下文：{}", self.diagnostic_context());
         if self.wecom {
             self.wecom_diagnostic.log(
                 hwnd(self.target.hwnd),
@@ -1540,6 +1598,26 @@ impl WindowsDriver {
         }
     }
 }
+fn describe_formats(formats: &Formats) -> String {
+    let html = unsafe { RegisterClipboardFormatW(windows::core::w!("HTML Format")) };
+    let json = unsafe { RegisterClipboardFormatW(windows::core::w!("json")) };
+    let marker = delivery_format();
+    let labels: Vec<&'static str> = formats
+        .iter()
+        .map(|(format, _)| match *format {
+            13 => "text",
+            15 => "hdrop",
+            17 => "dibv5",
+            8 => "dib",
+            f if f != 0 && f == html => "html",
+            f if f != 0 && f == json => "json",
+            f if f != 0 && f == marker => "marker",
+            _ => "other",
+        })
+        .collect();
+    labels.join("+")
+}
+
 pub(super) fn slash_selection_matches(actual: &[u16], expected: &[u16]) -> bool {
     !expected.is_empty()
         && expected.iter().all(|c| *c == b'/' as u16)

@@ -8,6 +8,7 @@ mod delivery_feedback;
 mod delivery_notice;
 mod file_library;
 mod linked_files;
+mod logging;
 mod material_cache;
 mod mcp;
 mod mcp_credentials;
@@ -44,7 +45,6 @@ use model::*;
 use native::{NativeState, TargetContext};
 use std::{
     fs,
-    io::Write,
     path::Path,
     sync::{atomic::Ordering, Arc, Mutex},
 };
@@ -1395,6 +1395,15 @@ async fn deliver_content_checked(
         | DeliveryOrigin::Window(label)
         | DeliveryOrigin::Button(label, _) => *label,
     };
+    let origin_label = match &origin {
+        DeliveryOrigin::Shortcut(_) => "快捷键候选",
+        DeliveryOrigin::MainDock(Some(_)) => "主窗吸附按钮",
+        DeliveryOrigin::MainDock(None) => "主窗吸附",
+        DeliveryOrigin::Button(..) => "主窗按钮",
+        DeliveryOrigin::QuickSearch { .. } => "快捷搜索",
+        DeliveryOrigin::Recovery { .. } => "中断恢复",
+        DeliveryOrigin::Window(_) => "窗口触发",
+    };
     let session = Session(Progress::new(&app, operation, mode));
     let progress = &session.0;
     progress.stage(Phase::Target, 0, 0);
@@ -1424,6 +1433,7 @@ async fn deliver_content_checked(
     // 在网络等待前固定剪贴板序号与候选输入，不能把等待期间的新复制当成投递前的初始状态。
     let mut driver = native::WindowsDriver::new(owner, target.clone(), cancelled.clone());
     driver.set_progress(progress.clone());
+    driver.set_origin(origin_label);
     driver.set_trigger_input(replacement);
     // 仅允许当前前台的闪云中心交回焦点，不能借用其他管理窗口或旧的窗口句柄。
     let source = if label == "company-files" && mode == Mode::Insert {
@@ -1438,7 +1448,21 @@ async fn deliver_content_checked(
     } else {
         state.native.delivery_source()
     };
-    driver.configure_chat(docked, source, state.native.clone(), guard.operation())?;
+    if let Err(error) =
+        driver.configure_chat(docked, source, state.native.clone(), guard.operation())
+    {
+        log::warn!(
+            "投递目标配置失败（{}，模式={}）：{}",
+            driver.diagnostic_context(),
+            if mode == Mode::Send {
+                "直发"
+            } else {
+                "插入"
+            },
+            error
+        );
+        return Err(error);
+    }
     let accepted = (|| -> Result<String> {
         Ok(match origin {
             DeliveryOrigin::Window(_)
@@ -1683,6 +1707,17 @@ async fn deliver_content_checked(
     let (settings, segments) = match prepared {
         Ok(content) => content,
         Err(error) => {
+            log::warn!(
+                "投递准备未完成（{}，模式={}，类型={}）：{}",
+                driver.diagnostic_context(),
+                if mode == Mode::Send {
+                    "直发"
+                } else {
+                    "插入"
+                },
+                kind,
+                error
+            );
             state.teams.end_delivery();
             if let Some(form) = confirmation {
                 form.retain(&app);
@@ -1708,7 +1743,7 @@ async fn deliver_content_checked(
     let mut result = tauri::async_runtime::spawn_blocking(move || {
         // 隔离宿主的投递耗时测试只需要素材就绪时间，不采集内容或键盘事件。
         #[cfg(debug_assertions)]
-        if std::env::var_os("SHANYU_TEST_DATA_DIR").is_some() {
+        if test_data_dir().is_some() {
             if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
                 log::info!("隔离投递就绪 {}", now.as_millis());
             }
@@ -2374,29 +2409,17 @@ fn report_error(message: String) {
         message.chars().take(2000).collect::<String>()
     );
 }
+#[tauri::command(async)]
+fn export_logs(app: tauri::AppHandle, state: State<AppState>, path: String) -> Result<u64> {
+    let dir = state.data_directory.lock().unwrap().root();
+    let version = app.package_info().version.to_string();
+    logging::export(&dir, Path::new(&path), &version)
+}
 
-/// 日志写在用户数据目录，提供中文错误上下文，升级和卸载不移除用户日志。
-struct FileLogger(Mutex<fs::File>);
-impl log::Log for FileLogger {
-    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
-        m.level() <= log::Level::Info
-    }
-    fn log(&self, r: &log::Record<'_>) {
-        if self.enabled(r.metadata()) {
-            let seconds = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            if let Ok(mut file) = self.0.lock() {
-                let _ = writeln!(file, "{seconds} [{}] {}", r.level(), r.args());
-            }
-        }
-    }
-    fn flush(&self) {
-        if let Ok(mut f) = self.0.lock() {
-            let _ = f.flush();
-        }
-    }
+/// 隔离验收目录优先读取 QUICKPHRASE_TEST_DATA_DIR，并兼容旧环境变量 SHANYU_TEST_DATA_DIR。
+pub(crate) fn test_data_dir() -> Option<std::ffi::OsString> {
+    std::env::var_os("QUICKPHRASE_TEST_DATA_DIR")
+        .or_else(|| std::env::var_os("SHANYU_TEST_DATA_DIR"))
 }
 
 pub fn run() {
@@ -2404,7 +2427,7 @@ pub fn run() {
     let mut context = tauri::generate_context!();
     // Debug 验收使用独立单实例标识与用户数据，避免接管正在运行的正式客户端。
     #[cfg(debug_assertions)]
-    if std::env::var_os("SHANYU_TEST_DATA_DIR").is_some() {
+    if test_data_dir().is_some() {
         context.config_mut().identifier.push_str(".qa");
     }
     // 显式使用稳定的 Windows 应用身份，让快捷方式、任务栏和通知识别同一产品。
@@ -2468,14 +2491,13 @@ pub fn run() {
             )));
             let dir = app.path().app_local_data_dir()?;
             #[cfg(debug_assertions)]
-            let dir = std::env::var_os("SHANYU_TEST_DATA_DIR")
-                .map(std::path::PathBuf::from)
-                .unwrap_or(dir);
+            let dir = test_data_dir().map(std::path::PathBuf::from).unwrap_or(dir);
             let window_size_dir = dir.clone();
             let mut data_directory =
                 data_directory::DataDirectory::startup(&dir).map_err(std::io::Error::other)?;
             let dir = data_directory.root();
-            let fresh = !dir.join("shanyu.sqlite3").exists();
+            logging::init(&dir);
+            let fresh = !store::database_exists(&dir);
             let device_store = Store::open(&dir).map_err(std::io::Error::other)?;
             startup::initialize_guide(&device_store, fresh).map_err(std::io::Error::other)?;
             let private_sync = private_sync::PrivateSync::new(&dir);
@@ -2490,14 +2512,6 @@ pub fn run() {
                 .allow_directory(dir.join("thumbnails"), true)?;
             app.asset_protocol_scope()
                 .allow_directory(dir.join("private"), true)?;
-            if let Ok(file) = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join("shanyu.log"))
-            {
-                let _ = log::set_boxed_logger(Box::new(FileLogger(Mutex::new(file))));
-                log::set_max_level(log::LevelFilter::Info);
-            }
             let delivery = Arc::new(delivery::DeliveryState::default());
             let native = Arc::new(NativeState::new(
                 settings.clone(),
@@ -2653,10 +2667,14 @@ pub fn run() {
                     .store(true, std::sync::atomic::Ordering::Release);
                 startup::dispatch(&handle, &launch);
             });
-            log::info!("闪语已启动，用户数据目录：{}", dir.display());
+            log::info!(
+                "闪语 v{} 已启动，用户数据目录：{}",
+                app.package_info().version,
+                dir.display()
+            );
             if show_directory_result {
                 let mut url = String::from("index.html#settings?tab=数据管理");
-                if !cfg!(debug_assertions) || std::env::var_os("SHANYU_TEST_DATA_DIR").is_none() {
+                if !cfg!(debug_assertions) || test_data_dir().is_none() {
                     url.push_str("&present=1");
                 }
                 window_sessions::settings_builder(app.handle(), url).build()?;
@@ -2949,6 +2967,7 @@ pub fn run() {
                 windows_theme::apply_windows_theme,
                 windows_theme::finish_window_frame,
                 windows_theme::open_transparency_settings,
+                export_logs,
                 report_error
             ];
             handler(invoke)

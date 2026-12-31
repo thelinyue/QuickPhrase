@@ -6,7 +6,7 @@ import { categoryColors, nextGroupColor, colorModes } from './categoryColors';
 import { SettingsWindow } from './Settings';
 import { call } from './api';
 import { getVersion } from '@tauri-apps/api/app';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open, save } from '@tauri-apps/plugin-dialog';
 import type { Category, Library, Settings } from './types';
 
 vi.mock('./api', () => ({ call: vi.fn(async () => 0), closeWindow: vi.fn(async () => {}) }));
@@ -14,7 +14,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: vi.fn(async () => '0.1.1') }));
 const closingWindow = vi.hoisted(() => ({ close: vi.fn(async () => {}), handler: undefined as undefined | ((event: { preventDefault: () => void }) => Promise<void>) }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ close: closingWindow.close, onCloseRequested: vi.fn(async callback => { closingWindow.handler = callback; return () => { closingWindow.handler = undefined; }; }) }) }));
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(async () => null) }));
+vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(async () => null), save: vi.fn(async () => null) }));
 let savedSettings: Library['settings'];
 const render = (element: ReactElement<{ library: Library }>) => { savedSettings = element.props.library.settings; return testingRender(element, { wrapper: WindowCloseScope }); };
 beforeEach(() => { vi.mocked(call).mockImplementation(async (command, args) => { if (command === 'patch_settings') { savedSettings = { ...savedSettings, ...args?.patch as object }; return { settings: savedSettings, libraryId: '', revision: 1 }; } return 0; }); vi.mocked(getVersion).mockResolvedValue('0.1.1'); HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) { this.open = true; }); });
@@ -238,6 +238,7 @@ describe('雾蓝灰默认主题', () => {
 describe('更换本地数据目录', () => {
   beforeEach(() => {
     vi.mocked(open).mockResolvedValue(null);
+    vi.mocked(save).mockResolvedValue(null);
     vi.mocked(call).mockImplementation(async command => command === 'get_data_directory' ? { path: 'D:\\闪语数据', message: '' } : 0);
   });
   async function dataManagement() {
@@ -305,6 +306,26 @@ describe('更换本地数据目录', () => {
     render(<SettingsWindow library={library} initialTab="数据管理" />);
     await screen.findByText('Error: 定位配置无法读取');
     expect((screen.getByRole('button', { name: '更换目录' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it('支持一键导出诊断日志，取消不调用后端，失败给出提示', async () => {
+    await dataManagement();
+    fireEvent.click(screen.getByRole('button', { name: '导出日志' }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
+      title: '导出诊断日志',
+      defaultPath: expect.stringMatching(/^quickphrase-log-\d{8}-\d{6}\.log$/),
+      filters: [{ name: '日志文件', extensions: ['log'] }],
+    })));
+    expect(call).not.toHaveBeenCalledWith('export_logs', expect.anything());
+
+    vi.mocked(save).mockResolvedValueOnce('D:\\logs\\diag.log');
+    fireEvent.click(screen.getByRole('button', { name: '导出日志' }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('export_logs', { path: 'D:\\logs\\diag.log' }));
+    expect(await screen.findByText('诊断日志已导出')).toBeTruthy();
+
+    vi.mocked(save).mockResolvedValueOnce('D:\\logs\\bad.log');
+    vi.mocked(call).mockImplementationOnce(async () => { throw new Error('无法创建导出日志文件'); });
+    fireEvent.click(screen.getByRole('button', { name: '导出日志' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('无法创建导出日志文件');
   });
 });
 
@@ -627,7 +648,7 @@ it.each([false, true])('序号绑定搜索定位到展开按钮或首项，启�
 it('设置搜索匹配完整标签，方向键切换同名命中后回车', async () => {
   render(<SettingsWindow library={library} initialTab="常用设置" />);
   const input = screen.getByLabelText('搜索设置');
-  for (const value of ['显示话术序号', '只显示标题', '只显示内容', '显示标题和内容', '精确匹配', '导入选项', '更换目录', '打开数据文件夹', '检查更新', '自动检查更新', '下载线路']) {
+  for (const value of ['显示话术序号', '只显示标题', '只显示内容', '显示标题和内容', '精确匹配', '导入选项', '更换目录', '打开数据文件夹', '导出日志', '诊断日志', '检查更新', '自动检查更新', '下载线路']) {
     fireEvent.change(input, { target: { value } });
     expect(document.querySelector('.settings-match.active'), value).toBeTruthy();
   }

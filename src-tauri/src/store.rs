@@ -43,6 +43,47 @@ fn writable_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const DB_FILE: &str = "quickphrase.sqlite3";
+pub(crate) const LEGACY_DB_FILE: &str = "shanyu.sqlite3";
+
+pub(crate) fn database_exists(dir: &Path) -> bool {
+    dir.join(DB_FILE).is_file() || dir.join(LEGACY_DB_FILE).is_file()
+}
+
+/// 老版本数据库文件名为 shanyu.sqlite3；升级首次打开前先将 WAL 刷回主库并切回 DELETE 模式，
+/// 确认无占用后再原地重命名，避免残留 -wal/-shm 导致最近写入丢失。
+pub(crate) fn migrate_legacy_db(dir: &Path) -> Result<()> {
+    let current = dir.join(DB_FILE);
+    let legacy = dir.join(LEGACY_DB_FILE);
+    if current.exists() || !legacy.is_file() {
+        return Ok(());
+    }
+    {
+        let conn = Connection::open(&legacy).map_err(db_error)?;
+        conn.busy_timeout(Duration::from_secs(5))
+            .map_err(db_error)?;
+        let (busy, _, _): (i64, i64, i64) = conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(db_error)?;
+        if busy != 0 {
+            return Err("旧版数据库正在被占用，无法安全迁移，请关闭其他闪语进程后重试。".into());
+        }
+        let _: String = conn
+            .query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))
+            .map_err(db_error)?;
+    }
+    std::fs::rename(&legacy, &current).map_err(db_error)?;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let sidecar = dir.join(format!("{LEGACY_DB_FILE}{suffix}"));
+        if sidecar.exists() {
+            let _ = std::fs::remove_file(sidecar);
+        }
+    }
+    Ok(())
+}
+
 /// 本地库只通过本模块写入。分类、话术、分段和块使用外键与事务保持一致；
 /// 外部文件仅保存路径关联，任何删除操作都不会删除源文件。
 pub struct Store {
@@ -57,7 +98,8 @@ impl Store {
         for sub in ["images", "thumbnails", "temp"] {
             std::fs::create_dir_all(dir.join(sub)).map_err(db_error)?;
         }
-        let mut conn = Connection::open(dir.join("shanyu.sqlite3")).map_err(db_error)?;
+        migrate_legacy_db(dir)?;
+        let mut conn = Connection::open(dir.join(DB_FILE)).map_err(db_error)?;
         conn.busy_timeout(Duration::from_secs(5))
             .map_err(db_error)?;
         conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")
@@ -3808,5 +3850,27 @@ mod tests {
             serde_json::to_value(reopened.phrase(&id).unwrap()).unwrap(),
             before
         );
+    }
+
+    #[test]
+    fn legacy_database_and_wal_migrate_to_quickphrase_sqlite3_without_data_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join(LEGACY_DB_FILE);
+        {
+            let conn = Connection::open(&legacy).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+                 CREATE TABLE common_phrases(id TEXT PRIMARY KEY,text TEXT NOT NULL,position INTEGER NOT NULL);
+                 INSERT INTO common_phrases VALUES('c1','来自旧库WAL的短语',0);",
+            )
+            .unwrap();
+        }
+        assert!(database_exists(dir.path()));
+        let store = Store::open(dir.path()).unwrap();
+        assert!(dir.path().join(DB_FILE).is_file());
+        assert!(!legacy.exists());
+        let phrases = store.common_phrases().unwrap();
+        assert_eq!(phrases.len(), 1);
+        assert_eq!(phrases[0].text, "来自旧库WAL的短语");
     }
 }

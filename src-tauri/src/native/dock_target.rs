@@ -211,7 +211,7 @@ pub(super) unsafe fn candidate(window: HWND) -> Option<Target> {
     let path = process_path(pid)?;
     let name = Path::new(&path).file_name()?.to_string_lossy();
     // 验收身份仅允许隔离 Debug 客户端使用，不能推广到正式企业微信。
-    let isolated = std::env::var_os("SHANYU_TEST_DATA_DIR").is_some();
+    let isolated = crate::test_data_dir().is_some();
     let target = identify(&name, &class, isolated, window.0 as i64, pid)?;
     // 9.x 登录、会议、设置也有相同的 Qt 类，只有匹配聊天窗口结构才能建立吸附关系。
     if super::ding_talk::qt_class(&class) && !super::ding_talk::chat_window(window) {
@@ -340,8 +340,13 @@ pub(crate) unsafe fn diagnose(settings: &crate::model::Settings) -> crate::model
     Err("未检测到企业微信或钉钉，请重新检测并切换到聊天窗口。".into())
 }
 
+fn is_fixture_host(name: &str) -> bool {
+    name.eq_ignore_ascii_case("QuickPhraseDockHost.exe")
+        || name.eq_ignore_ascii_case("ShanyuDockHost.exe")
+}
+
 fn identify(name: &str, class: &str, isolated: bool, window: i64, pid: u32) -> Option<Target> {
-    let fixture = name.eq_ignore_ascii_case("ShanyuDockHost.exe");
+    let fixture = is_fixture_host(name);
     let ding_talk = ding_class(class, fixture);
     (accepted_process(name, isolated)
         && (fixture || ding_talk == name.eq_ignore_ascii_case("DingTalk.exe"))
@@ -400,7 +405,7 @@ unsafe fn detect_loop(
 fn accepted_process(name: &str, isolated: bool) -> bool {
     name.eq_ignore_ascii_case("WXWork.exe")
         || name.eq_ignore_ascii_case("DingTalk.exe")
-        || (cfg!(debug_assertions) && isolated && name.eq_ignore_ascii_case("ShanyuDockHost.exe"))
+        || (cfg!(debug_assertions) && isolated && is_fixture_host(name))
 }
 
 /// 主窗口与客户独立聊天类已实机核实，普通独立聊天类来自客服宝的识别表。
@@ -580,6 +585,11 @@ mod tests {
         for name in ["WXWork.exe", "wxwork.EXE"] {
             assert!(accepted_process(name, false));
         }
+        assert!(!accepted_process("QuickPhraseDockHost.exe", false));
+        assert_eq!(
+            accepted_process("QuickPhraseDockHost.exe", true),
+            cfg!(debug_assertions)
+        );
         assert!(!accepted_process("ShanyuDockHost.exe", false));
         assert_eq!(
             accepted_process("ShanyuDockHost.exe", true),

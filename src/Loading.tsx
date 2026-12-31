@@ -99,7 +99,7 @@ export function MainSkeleton({ phase, layout }: { phase: Phase; layout: WindowLa
   const [error, setError] = useState('');
   const auto = !layout.categoryLayout || layout.categoryLayout === 'auto';
   return <section className="client-window main-window">
-    <header className="main-titlebar"><img className="app-symbol" src="/shanyu.png" alt="" draggable={false} data-tauri-drag-region />
+    <header className="main-titlebar"><img className="app-symbol" src="/quickphrase.png" alt="" draggable={false} data-tauri-drag-region />
       <strong data-tauri-drag-region>闪语</strong>
       <span className="titlebar-spacer" data-tauri-drag-region />
       <div className="titlebar-actions"><IconButton aria-label="最小化" onClick={() => void call('window_action', { action: 'minimize' }).catch(e => setError(String(e)))}><Icon name="minus" /></IconButton></div>

@@ -112,8 +112,8 @@ fn save_config(state: &AppState, current: &Account, cfg: &Config) -> Result<()> 
 }
 fn token_partition() -> String {
     #[cfg(debug_assertions)]
-    if let Ok(dir) = std::env::var("SHANYU_TEST_DATA_DIR") {
-        return format!("test:{dir}");
+    if let Some(dir) = crate::test_data_dir() {
+        return format!("test:{}", dir.to_string_lossy());
     }
     "local".into()
 }

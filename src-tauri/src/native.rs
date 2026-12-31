@@ -1299,7 +1299,7 @@ mod platform {
                             return Ok(());
                         }
                         let test_key = cfg!(debug_assertions)
-                            && std::env::var_os("SHANYU_TEST_DATA_DIR").is_some()
+                            && crate::test_data_dir().is_some()
                             && extra == 0x53595141;
                         if source.originId == IMO_INJECTED && !test_key {
                             return Ok(());
@@ -1446,7 +1446,7 @@ mod platform {
                 }
                 // 正式输入与自身回放仍忽略合成事件；隔离 Debug 验收仅接受带专用标记的宿主按键。
                 let test_key = cfg!(debug_assertions)
-                    && std::env::var_os("SHANYU_TEST_DATA_DIR").is_some()
+                    && crate::test_data_dir().is_some()
                     && key.dwExtraInfo == 0x53595141;
                 if (!key.flags.contains(LLKHF_INJECTED) || test_key)
                     && [WM_KEYDOWN, WM_SYSKEYDOWN, WM_KEYUP, WM_SYSKEYUP].contains(&message)
@@ -3114,7 +3114,7 @@ mod platform {
     fn set_startup(enabled: bool) -> Result<()> {
         // 自动验收使用隔离数据目录，同时避免修改用户真实的开机启动项。
         #[cfg(debug_assertions)]
-        if std::env::var_os("SHANYU_TEST_DATA_DIR").is_some() {
+        if crate::test_data_dir().is_some() {
             return if enabled {
                 Err("隔离验收环境不修改系统开机启动。".into())
             } else {

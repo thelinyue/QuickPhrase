@@ -1,6 +1,6 @@
 [package]
 name = "quickphrase"
-version = "0.5.6"
+version = "0.5.7"
 edition = "2021"
 description = "闪语 QuickPhrase Windows 本地话术工具"
 
@@ -9,7 +9,7 @@ name = "QuickPhrase"
 path = "src/main.rs"
 
 [lib]
-name = "shanyu_lib"
+name = "quickphrase_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]

@@ -87,7 +87,7 @@ impl DataDirectory {
                 this.location.message = format!("迁移失败，继续使用原目录。{message}");
                 this.save()?;
                 if let Some(pending) = pending {
-                    if pending.ready && pending.target.join("shanyu.sqlite3").is_file() {
+                    if pending.ready && crate::store::database_exists(&pending.target) {
                         this.location.message.push_str(&format!(
                             " 新目录已生成副本但尚未启用，请保留或检查后清理：{}。",
                             external_path(&pending.target)
@@ -125,7 +125,7 @@ impl DataDirectory {
     fn check_current(&self) -> Result<()> {
         if let Some(dir) = &self.location.current {
             check_ancestors(dir)?;
-            if !dir.is_dir() || !dir.join("shanyu.sqlite3").is_file() {
+            if !dir.is_dir() || !crate::store::database_exists(dir) {
                 return Err(format!(
                     "已设置的数据目录不可访问或数据库缺失：{}。请恢复该目录，未创建空库。",
                     external_path(dir)
@@ -436,10 +436,16 @@ fn collect(root: &Path, path: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 }
 fn collect_library(root: &Path, dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     for name in [
+        "quickphrase.sqlite3",
+        "quickphrase.sqlite3-wal",
+        "quickphrase.sqlite3-shm",
+        "quickphrase.sqlite3-journal",
         "shanyu.sqlite3",
         "shanyu.sqlite3-wal",
         "shanyu.sqlite3-shm",
         "shanyu.sqlite3-journal",
+        "quickphrase.log",
+        "quickphrase.log.1",
         "shanyu.log",
         "images",
         "assets",
@@ -465,7 +471,7 @@ fn inventory(root: &Path) -> Result<Vec<PathBuf>> {
             if linked(&fs::symlink_metadata(entry.path()).map_err(error)?) {
                 return Err("账号库包含符号链接或目录联接，未执行迁移。".into());
             }
-            if entry.path().join("shanyu.sqlite3").is_file() {
+            if crate::store::database_exists(&entry.path()) {
                 collect_library(root, &entry.path(), &mut files)?;
             }
         }
@@ -474,12 +480,18 @@ fn inventory(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 fn is_database(path: &Path) -> bool {
-    database_location(path) && path.file_name().is_some_and(|n| n == "shanyu.sqlite3")
+    database_location(path)
+        && path
+            .file_name()
+            .is_some_and(|n| n == "quickphrase.sqlite3" || n == "shanyu.sqlite3")
 }
 fn is_sidecar(path: &Path) -> bool {
     database_location(path)
         && path.file_name().is_some_and(|n| {
             [
+                "quickphrase.sqlite3-wal",
+                "quickphrase.sqlite3-shm",
+                "quickphrase.sqlite3-journal",
                 "shanyu.sqlite3-wal",
                 "shanyu.sqlite3-shm",
                 "shanyu.sqlite3-journal",
@@ -1373,5 +1385,45 @@ mod tests {
         )
         .is_err());
         fs::remove_dir(junction).unwrap();
+    }
+
+    #[test]
+    fn quickphrase_named_database_and_rotated_logs_migrate_cleanly() {
+        let (_temp, source, target) = directories();
+        fs::create_dir_all(source.join("images")).unwrap();
+        let conn = Connection::open(source.join(crate::store::DB_FILE)).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE blocks(content TEXT NOT NULL);
+             CREATE TABLE recycle_bin(content TEXT NOT NULL);
+             CREATE TABLE files(path TEXT NOT NULL);
+             INSERT INTO blocks VALUES('{\"kind\":\"text\",\"text\":\"ok\"}');",
+        )
+        .unwrap();
+        drop(conn);
+        fs::write(source.join(crate::logging::LOG_FILE), b"current-log\n").unwrap();
+        fs::write(
+            source.join(crate::logging::ROTATED_LOG_FILE),
+            b"rotated-log\n",
+        )
+        .unwrap();
+        let mut state = DataDirectory::startup(&source).unwrap();
+        state.prepare(&target).unwrap();
+        drop(state);
+        let mut state = DataDirectory::startup(&source).unwrap();
+        assert_eq!(state.root(), canonical(&target).unwrap());
+        state.finish_cleanup().unwrap();
+        assert!(target.join(crate::store::DB_FILE).is_file());
+        assert_eq!(
+            fs::read_to_string(target.join(crate::logging::LOG_FILE)).unwrap(),
+            "current-log\n"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join(crate::logging::ROTATED_LOG_FILE)).unwrap(),
+            "rotated-log\n"
+        );
+        assert!(!source.join(crate::store::DB_FILE).exists());
+        assert!(!source.join(crate::logging::LOG_FILE).exists());
+        assert!(!source.join(crate::logging::ROTATED_LOG_FILE).exists());
     }
 }

@@ -1,7 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { emit, listen } from '@tauri-apps/api/event';
 import { getVersion } from '@tauri-apps/api/app';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open, save } from '@tauri-apps/plugin-dialog';
 import { call } from './api';
 import { accountTab, hasTab, initialSettingsTab, SettingsSidebar } from './SettingsSidebar';
 import { Button, ColorPicker, Feedback, FormDialog, HelpPopover, Icon, IconButton, phraseTitleColor, Titlebar, type DialogSpec } from './ui';
@@ -153,7 +153,7 @@ function AboutBrand({ version, onError }: { version: string; onError: (message: 
 
   const copyLabel = copied ? '项目地址已复制' : '复制项目地址';
   return <div className="about-brand">
-    <img src="/shanyu.png" width="40" height="40" alt="" draggable={false} />
+    <img src="/quickphrase.png" width="40" height="40" alt="" draggable={false} />
     <div className="about-details">
       <div className="about-name"><h2 className="settings-heading">闪语 QuickPhrase</h2>{version && <span>v{version}</span>}</div>
       <div className="about-project">
@@ -200,7 +200,7 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
     if (await flush()) return true;
     setMessage('部分设置未保存，请检查提示后重试。'); return false;
   }, true);
-  useCloseGuard({ busy: () => savingRef.current || choosingDirectoryRef.current || navigating.current });
+  useCloseGuard({ busy: () => savingRef.current || choosingDirectoryRef.current || exportingLogsRef.current || navigating.current });
   const panel = useRef<HTMLDivElement>(null);
   const scrollPositions = useRef(new Map<string, number>());
   const sequenceBindings = settings.sequenceBindings ?? Array.from({ length: 10 }, (_, i) => `Ctrl+${(i + 1) % 10}`);
@@ -250,6 +250,8 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
   const [dataDirectory, setDataDirectory] = useState<{ path: string; message: string } | null>(null);
   const [choosingDirectory, setChoosingDirectory] = useState(false);
   const choosingDirectoryRef = useRef(false);
+  const [exportingLogs, setExportingLogs] = useState(false);
+  const exportingLogsRef = useRef(false);
   useEffect(() => {
     if (tab !== '数据管理') return;
     let disposed = false;
@@ -271,6 +273,24 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
       } });
     } catch (error) { setMessage(String(error)); }
     finally { choosingDirectoryRef.current = false; setChoosingDirectory(false); }
+  }
+  async function exportLogs() {
+    if (exportingLogsRef.current) return;
+    exportingLogsRef.current = true; setExportingLogs(true);
+    try {
+      const now = new Date();
+      const pad = (value: number) => String(value).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const path = await save({
+        title: '导出诊断日志',
+        defaultPath: `quickphrase-log-${stamp}.log`,
+        filters: [{ name: '日志文件', extensions: ['log'] }],
+      });
+      if (typeof path !== 'string') return;
+      await call<number>('export_logs', { path });
+      notices.success('诊断日志已导出');
+    } catch (error) { setMessage(String(error)); }
+    finally { exportingLogsRef.current = false; setExportingLogs(false); }
   }
   // 使用 Tauri 实际版本，候选构建不会被两个设置入口误标为稳定版。
   useEffect(() => {
@@ -498,7 +518,7 @@ function SettingsContent({ library, onCacheActive, initialTab, initialCategoryId
 
   </div>;
   else if (tab === '数据管理') content = <div className="cache-settings">
-    <section className="setting-block" data-setting="directory"><div className="settings-section-heading"><h2 className="settings-heading" tabIndex={-1}>本地数据目录</h2><div className="setting-buttons"><Button variant="text" onClick={() => folder('data')}>打开数据文件夹</Button><Button disabled={!dataDirectory?.path || choosingDirectory || saving || pending} onClick={() => void chooseDataDirectory()}>{choosingDirectory ? '选择中…' : '更换目录'}</Button></div></div><p className="data-path" title={dataDirectory?.path}>{dataDirectory?.path || '正在读取…'}</p>{dataDirectory?.message && <p role="status">{dataDirectory.message}</p>}</section>
+    <section className="setting-block" data-setting="directory"><div className="settings-section-heading"><h2 className="settings-heading" tabIndex={-1}>本地数据目录</h2><div className="setting-buttons"><Button variant="text" onClick={() => folder('data')}>打开数据文件夹</Button><Button busy={exportingLogs} disabled={choosingDirectory || saving || pending} onClick={() => void exportLogs()}>{exportingLogs ? '导出中…' : '导出日志'}</Button><Button disabled={!dataDirectory?.path || choosingDirectory || saving || pending} onClick={() => void chooseDataDirectory()}>{choosingDirectory ? '选择中…' : '更换目录'}</Button></div></div><p className="data-path" title={dataDirectory?.path}>{dataDirectory?.path || '正在读取…'}</p>{dataDirectory?.message && <p role="status">{dataDirectory.message}</p>}</section>
     <section className="setting-block" data-setting="cache"><div className="settings-section-heading"><h2 className="settings-heading" tabIndex={-1}>本地缓存</h2><span className="settings-hint">{(cache / 1024 / 1024).toFixed(2)} MB</span></div><div className="setting-buttons"><Button onClick={() => void clear('thumbnails')}>清理缩略图</Button><Button onClick={() => void clear('temp')}>清理临时文件</Button><Button variant="text" onClick={() => folder('cache')}>打开缓存文件夹</Button></div></section>
     <section className="setting-block" data-setting="remove"><h2 className="settings-heading" tabIndex={-1}>删除内容</h2><div className="setting-buttons"><Button danger disabled={(!!onCacheActive && !library.deletionIds) || (!(library.deletionIds ?? library.phrases).length && !phraseCategories.length)} onClick={() => deleteLocal('phrase')}>删除个人话术</Button><Button danger disabled={!library.commonPhrases.length} onClick={() => deleteLocal('common')}>删除常用短语</Button></div></section>
   </div>;

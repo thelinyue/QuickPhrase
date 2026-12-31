@@ -64,5 +64,5 @@ export function MinimizedFloat() {
       if (press.current?.dragged) return;
       press.current = null; setPressed(false);
       void open();
-    }}><img src="/shanyu.png" width="24" height="24" alt="" draggable={false} /><span>闪语</span></Button>;
+    }}><img src="/quickphrase.png" width="24" height="24" alt="" draggable={false} /><span>闪语</span></Button>;
 }

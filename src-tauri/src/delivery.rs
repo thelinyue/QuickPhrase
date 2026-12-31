@@ -304,10 +304,35 @@ pub fn execute(
         } else {
             "操作停止"
         };
+        let mode_label = match mode {
+            Mode::Insert => "插入",
+            Mode::Send => "直发",
+        };
+        let has_text = segments
+            .iter()
+            .flat_map(|s| &s.blocks)
+            .any(|b| matches!(b, Block::Text { text } if !text.is_empty()));
+        let has_image = segments
+            .iter()
+            .flat_map(|s| &s.blocks)
+            .any(|b| matches!(b, Block::Image { .. }));
+        let has_file = segments
+            .iter()
+            .flat_map(|s| &s.blocks)
+            .any(|b| matches!(b, Block::File { .. }));
+        let shape = match (has_text, has_image, has_file) {
+            (true, true, true) => "文+图+附",
+            (true, true, false) => "图文",
+            (true, false, true) => "文+附",
+            (false, true, true) => "图+附",
+            (true, false, false) => "纯文",
+            (false, true, false) => "纯图",
+            (false, false, true) => "纯附",
+            (false, false, false) => "空",
+        };
         log::warn!(
-            "投递阶段={}，原因={}，耗时={}ms，已完成={}/{}",
-            stage,
-            reason,
+            "投递模式={mode_label}，内容={}段/{shape}，阶段={stage}，原因={reason}，耗时={}ms，已完成={}/{}",
+            segments.len(),
             started.elapsed().as_millis(),
             report.completed_segments,
             report.total_segments

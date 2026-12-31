@@ -556,9 +556,10 @@ mod windows_input {
                 return Ok(());
             };
             // 恢复输入法只依赖本次触发的上下文和输入法状态。编辑器滚动、重排都不影响恢复。
-            check()
-                .and_then(|_| self.input.ensure_valid())
-                .map_err(|_| "输入已中断，未恢复输入法，请检查目标输入区及中英文状态。")?;
+            if let Err(reason) = check().and_then(|_| self.input.ensure_valid()) {
+                log::warn!("输入法恢复前检查失败：{reason}");
+                return Err("输入已中断，未恢复输入法，请检查目标输入区及中英文状态。".into());
+            }
             unsafe {
                 if GetKeyboardLayout(GetWindowThreadProcessId(hwnd(self.input.context.1), None)).0
                     as isize
