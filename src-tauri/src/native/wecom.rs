@@ -573,7 +573,7 @@ unsafe fn check_edit(focus: HWND) -> Result<()> {
 }
 
 impl Editor {
-    // 快捷搜索交还焦点和实际执行都会准备一次。只认第一次定位的编辑器，
+    // 交还焦点和实际执行都可能准备编辑器。只认第一次定位的编辑器，
     // 透传字符已经落在原输入位置，不能另点一个聊天框再去清理它们。
     pub(super) fn prepare(
         previous: Option<Self>,

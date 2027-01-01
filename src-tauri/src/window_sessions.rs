@@ -195,7 +195,12 @@ pub fn finish_window_session(
         state.native.preview_blur(&app, None);
     }
     sessions.release_except(&app, label);
-    let delay = Duration::from_secs(if label == "editor" { 90 } else { 60 });
+    // 关闭后前端已卸载业务组件。闪云页面可能加载知识渲染等较大模块，仅保留短时重开机会。
+    let delay = Duration::from_secs(match label {
+        "company-files" => 15,
+        "settings" => 30,
+        _ => 60,
+    });
     power(&window, true, false);
     schedule_release(app, &sessions, label, delay);
     let management = &state.native.management_windows;
@@ -227,12 +232,10 @@ fn schedule_release(app: tauri::AppHandle, sessions: &Sessions, label: &str, del
                 .is_some_and(|(_, time)| *time == deadline)
             {
                 sessions.release_except(&queued, "");
-                // 集中编辑结束后收紧隐藏面板的内存目标，避免挂起实时搜索和预览。
-                for label in ["phrase-preview", "quick-search"] {
-                    if let Some(window) = queued.get_webview_window(label) {
-                        if matches!(window.is_visible(), Ok(false)) {
-                            power(&window, true, false);
-                        }
+                // 集中编辑结束后收紧隐藏面板的内存目标，避免挂起预览。
+                if let Some(window) = queued.get_webview_window("phrase-preview") {
+                    if matches!(window.is_visible(), Ok(false)) {
+                        power(&window, true, false);
                     }
                 }
             }
@@ -250,7 +253,7 @@ pub fn release_idle_window(window: WebviewWindow, sessions: State<Sessions>) -> 
     Ok(())
 }
 
-/// WebView2 版本较旧时仍可使用常规显示和隐藏。快捷搜索和预览始终可接收事件。
+/// WebView2 版本较旧时仍可使用常规显示和隐藏。预览始终可接收事件。
 fn power(window: &WebviewWindow, low: bool, suspend: bool) {
     use webview2_com::{Microsoft::Web::WebView2::Win32::*, TrySuspendCompletedHandler};
     use windows::core::Interface;
@@ -289,11 +292,9 @@ pub fn main_visibility(app: &tauri::AppHandle, visible: bool, suspend: bool) {
                 queued.state::<Sessions>().release_except(&queued, "");
             }
             power(&main, !visible, suspend && !visible);
-            for label in ["phrase-preview", "quick-search"] {
-                if let Some(window) = queued.get_webview_window(label) {
-                    // 两个无激活面板必须一直能接收原生事件，只调内存目标。
-                    power(&window, !visible, false);
-                }
+            if let Some(window) = queued.get_webview_window("phrase-preview") {
+                // 无激活预览窗必须一直能接收原生事件，只调内存目标。
+                power(&window, !visible, false);
             }
         }
     });

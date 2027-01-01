@@ -14,17 +14,40 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({ WebviewWindow: class {
 } }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
-it.each(['deliver_content', 'deliver_quick_search', 'submit_shortcut_candidate', 'copy_phrase', 'copy_linked_files', 'insert_remaining'])('%s 失败保留界面原因，日志只写命令名称', async command => {
+it.each(['deliver_content', 'search_cloud_catalog', 'submit_shortcut_candidate', 'copy_phrase', 'copy_linked_files', 'insert_remaining'])('%s 失败保留界面原因，日志只写命令名称', async command => {
   const reason = '无法读取 C:\\示例\\客户报价.pdf';
   windows.invoke.mockRejectedValueOnce(reason).mockResolvedValueOnce(undefined);
   await expect(call(command)).rejects.toThrow(reason);
   expect(windows.invoke).toHaveBeenLastCalledWith('report_error', { message: `投递命令失败：${command}` });
 });
 
+it('入口掠过、提前点击或卸载不预热管理窗口', async () => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.useFakeTimers();
+  const button = document.body.appendChild(document.createElement('button'));
+  try {
+    for (const event of ['pointerleave', 'pointerdown', 'pointercancel']) {
+      warmWindow('editor', button);
+      button.dispatchEvent(new Event(event));
+    }
+    warmWindow('settings', button);
+    button.remove();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(windows.invoke).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); button.remove(); }
+});
+
 it('设置预热和直接打开共用原生创建入口，待用和新窗口均由页面就绪后显示', async () => {
   vi.stubGlobal('__TAURI_INTERNALS__', {});
   windows.invoke.mockResolvedValueOnce('opened').mockResolvedValueOnce('reused').mockResolvedValueOnce('opened');
-  warmWindow('settings');
+  const trigger = document.body.appendChild(document.createElement('button'));
+  vi.useFakeTimers();
+  try {
+    warmWindow('settings', trigger);
+    await vi.advanceTimersByTimeAsync(119);
+    expect(windows.invoke).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+  } finally { vi.useRealTimers(); trigger.remove(); }
   await openWindow('settings');
   await openWindow('settings', '', '', '界面设置', 'A&B');
   expect(windows.invoke).toHaveBeenNthCalledWith(1, 'open_settings_window', { query: '', standby: true });

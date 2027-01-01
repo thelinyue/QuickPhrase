@@ -45,7 +45,7 @@ mod platform {
         },
     };
 
-    /// 预览常驻但不激活。鼠标可从原话术行跨入浮层滚动；离开两者、源窗口移动或隐藏时收起。
+    /// 预览按需创建且不激活。鼠标可从原话术行跨入浮层滚动；离开两者、源窗口移动或隐藏时收起。
     /// 后台只读取缓存句柄和 Win32 状态，不等待 Tauri 主线程，避免与设置保存互相阻塞。
     #[derive(Default)]
     pub struct PreviewState {
@@ -53,6 +53,9 @@ mod platform {
         pub request: u64,
         pub pending: Option<String>,
         pub source: i64,
+        pub handle: i64,
+        idle_since: Option<Instant>,
+        release_queued: bool,
         source_bounds: RECT,
         anchor: RECT,
         pointer: POINT,
@@ -133,7 +136,23 @@ mod platform {
         ((work.bottom - y).max(y - work.top) - gap - vertical_inset).max(0) as f64 / scale
     }
     impl PreviewState {
-        pub unsafe fn should_hide(&mut self, preview: HWND, foreground: HWND) -> bool {
+        pub fn destroyed(&mut self) {
+            // 使仍在读取正文的请求失效，重建后旧结果不能再次显示。
+            *self = Self {
+                request: self.request.wrapping_add(1),
+                ..Self::default()
+            };
+        }
+        fn release_due(&self, allowed: bool) -> bool {
+            self.handle != 0
+                && (!allowed
+                    || (self.payload.is_none()
+                        && self
+                            .idle_since
+                            .is_some_and(|at| at.elapsed() >= Duration::from_secs(60))))
+        }
+        unsafe fn should_hide(&mut self, foreground: HWND) -> bool {
+            let preview = hwnd(self.handle);
             if self.payload.is_none() {
                 return false;
             }
@@ -165,6 +184,105 @@ mod platform {
         }
     }
     impl NativeState {
+        pub fn preview_allowed(&self) -> bool {
+            // show_preview 控制列表摘要，标题模式仍支持悬停查看正文。
+            self.windows.get().is_some_and(|w| {
+                [w.0, w.1.load(std::sync::atomic::Ordering::Acquire)]
+                    .into_iter()
+                    .any(|id| unsafe {
+                        id != 0
+                            && IsWindowVisible(hwnd(id)).as_bool()
+                            && !IsIconic(hwnd(id)).as_bool()
+                    })
+            })
+        }
+        // 仅在窗口线程创建。创建 WebView 会派发窗口消息，不得跨创建或销毁持有预览锁。
+        pub fn ensure_preview(&self) -> Result<i64> {
+            let app = self.app.get().ok_or("Windows 服务尚未启动。")?;
+            {
+                let mut state = self.preview.lock().unwrap();
+                if state.handle != 0 {
+                    state.idle_since = Some(Instant::now());
+                    return Ok(state.handle);
+                }
+            }
+            let settings = self.settings.read().unwrap().clone();
+            let preview = tauri::WebviewWindowBuilder::new(
+                app,
+                "phrase-preview",
+                tauri::WebviewUrl::App("index.html#phrase-preview".into()),
+            )
+            .title("话术预览 · 闪语")
+            .transparent(true)
+            .no_redirection_bitmap(true)
+            .background_color(tauri::window::Color(0, 0, 0, 0))
+            .inner_size(300.0, 160.0)
+            .decorations(false)
+            .shadow(false)
+            .resizable(false)
+            .skip_taskbar(true)
+            .focused(false)
+            .focusable(false)
+            .always_on_top(true)
+            .visible(false)
+            .general_autofill_enabled(false)
+            .browser_accelerator_keys(false)
+            .build()
+            .map_err(|e| format!("无法创建话术预览：{e}"))?;
+            crate::windows_theme::prepare(&preview, &settings);
+            let handle = (|| -> Result<i64> {
+                let id = preview.hwnd().map_err(|_| "无法获取预览窗口句柄。")?.0 as i64;
+                unsafe {
+                    crate::native::platform::background_window(hwnd(id))?;
+                }
+                Ok(id)
+            })();
+            let id = match handle {
+                Ok(id) => id,
+                Err(e) => {
+                    let _ = preview.destroy();
+                    return Err(e);
+                }
+            };
+            let mut state = self.preview.lock().unwrap();
+            state.handle = id;
+            state.idle_since = Some(Instant::now());
+            Ok(id)
+        }
+        pub(crate) unsafe fn poll_preview(&self, foreground: HWND) {
+            let mut state = self.preview.lock().unwrap();
+            if state.handle == 0 || state.release_queued {
+                return;
+            }
+            if state.should_hide(foreground) {
+                state.payload = None;
+                state.idle_since = Some(Instant::now());
+                drop(state);
+                self.queue_preview_hide();
+                return;
+            }
+            if !state.release_due(self.preview_allowed()) {
+                return;
+            }
+            let Some(app) = self.app.get() else { return };
+            state.release_queued = true;
+            drop(state);
+            let queued = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let native = &queued.state::<crate::AppState>().native;
+                let mut state = native.preview.lock().unwrap();
+                state.release_queued = false;
+                if !state.release_due(native.preview_allowed()) {
+                    return;
+                }
+                drop(state);
+                if let Some(window) = queued.get_webview_window("phrase-preview") {
+                    if let Err(e) = window.destroy() {
+                        log::warn!("回收话术预览窗口失败：{e}");
+                    }
+                }
+            });
+        }
         pub fn preview_sizes(phrase: &Phrase) -> std::collections::HashMap<String, u64> {
             // 只检查已授权话术的本地文件，避免悬停预览阻塞在网络共享路径上。
             phrase
@@ -240,8 +358,11 @@ mod platform {
                 GetWindowRect(hwnd(source_handle), &mut source_bounds)
                     .map_err(|e| format!("无法读取话术窗口范围：{e}"))?;
             }
+            if !self.preview_allowed() {
+                return Ok(());
+            }
+            let preview_handle = hwnd(self.ensure_preview()?);
             let settings = self.settings.read().unwrap().clone();
-            let preview_handle = hwnd(self.windows.get().ok_or("Windows服务尚未启动。")?.2);
             unsafe {
                 // Tauri 的无边框布局仍可能保留 Win32 标题栏标志，磨砂扩展时系统会绘制关闭按钮。
                 let style = GetWindowLongPtrW(preview_handle, GWL_STYLE);
@@ -292,6 +413,9 @@ mod platform {
             }
             *state = PreviewState {
                 request,
+                handle: preview_handle.0 as i64,
+                idle_since: None,
+                release_queued: false,
                 pending: None,
                 payload: Some(payload.clone()),
                 source: source_handle,
@@ -330,7 +454,10 @@ mod platform {
                         && GetWindowRect(focus, &mut rect).is_ok())
                     .then_some(rect)
                 });
-            let preview = hwnd(self.windows.get().ok_or("Windows服务尚未启动。")?.2);
+            let preview = hwnd(self.preview.lock().unwrap().handle);
+            if preview.0.is_null() {
+                return Ok(());
+            }
             let (horizontal_inset, vertical_inset) = unsafe { client_insets(preview)? };
             let mut state = self.preview.lock().unwrap();
             let Some(payload) = &state.payload else {
@@ -375,6 +502,7 @@ mod platform {
                 return;
             }
             state.payload = None;
+            state.idle_since = Some(Instant::now());
             state.outside = None;
             drop(state);
             self.queue_preview_hide();
@@ -386,13 +514,15 @@ mod platform {
             let queued = app.clone();
             let _ = app.run_on_main_thread(move || {
                 let native = &queued.state::<crate::AppState>().native;
-                if native.preview.lock().unwrap().payload.is_some() {
-                    return;
-                }
-                if let Some(windows) = native.windows.get() {
-                    unsafe {
-                        let _ = ShowWindow(hwnd(windows.2), SW_HIDE);
+                let handle = {
+                    let state = native.preview.lock().unwrap();
+                    if state.payload.is_some() || state.handle == 0 {
+                        return;
                     }
+                    state.handle
+                };
+                unsafe {
+                    let _ = ShowWindow(hwnd(handle), SW_HIDE);
                 }
                 let _ = queued.emit_to(
                     "phrase-preview",
@@ -406,6 +536,27 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn preview_release_respects_visibility_reuse_and_pending_requests() {
+            let mut state = PreviewState {
+                handle: 1,
+                request: 4,
+                idle_since: Some(Instant::now()),
+                ..Default::default()
+            };
+            assert!(!state.release_due(true));
+            assert!(state.release_due(false));
+            state.idle_since = Some(Instant::now() - Duration::from_secs(61));
+            assert!(state.release_due(true));
+            state.idle_since = None;
+            assert!(!state.release_due(true));
+            state.pending = Some("one".into());
+            state.destroyed();
+            assert_eq!(state.request, 5);
+            assert_eq!(state.handle, 0);
+            assert!(state.pending.is_none());
+            assert!(!state.release_due(false));
+        }
         #[test]
         fn preview_stays_near_pointer_and_avoids_input() {
             let state = PreviewState {

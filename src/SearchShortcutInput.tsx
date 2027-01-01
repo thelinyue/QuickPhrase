@@ -14,12 +14,12 @@ export function recordedSearchShortcut(event: Pick<KeyboardEvent, 'key' | 'code'
   if (!event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && /^[A-Z0-9]$/.test(key)) return null;
   return [[event.ctrlKey, 'Ctrl'], [event.altKey, 'Alt'], [event.shiftKey, 'Shift'], [event.metaKey, 'Win']].filter(([held]) => held).map(([, name]) => name).concat(key).join('+');
 }
-export function SearchShortcutInput({ value, disabled, save, label, setting, contextual }: { value: string; disabled: boolean; save: (value: string) => Promise<unknown>; label: string; setting: string; contextual: boolean }) {
+export function SearchShortcutInput({ value, disabled, save, label, setting }: { value: string; disabled: boolean; save: (value: string) => Promise<unknown>; label: string; setting: string }) {
   const [error, setError] = useState('');
   const [draft, setDraft] = useState(value); const failed = useRef(false);
   const input = useRef<HTMLInputElement>(null), latestSave = useRef(save); latestSave.current = save;
   function record(key: string) {
-    if (key && !contextual && !/Ctrl|Alt|Win/.test(key) && Object.keys(symbols).some(symbol => key.split('+').includes(symbol))) { setError('主窗口搜索请使用 F 键或 Ctrl／Alt／Win 组合键。'); return; }
+    if (key && !/Ctrl|Alt|Win/.test(key) && Object.keys(symbols).some(symbol => key.split('+').includes(symbol))) { setError('主窗口搜索请使用 F 键或 Ctrl／Alt／Win 组合键。'); return; }
     setError(''); setDraft(key); failed.current = false;
     void latestSave.current(key).then(ok => { failed.current = ok === false; }).catch(e => { failed.current = true; setError(String(e)); });
   }

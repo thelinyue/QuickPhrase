@@ -1,10 +1,10 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MainWindow } from './App';
-import { call, useTeams } from './api';
+import { call, openCloudResult, useTeams } from './api';
 import type { Library, Phrase, SearchHit } from './types';
 
-vi.mock('./api', () => ({ call: vi.fn(), closeWindow: vi.fn(), openWindow: vi.fn(), useLibrary: vi.fn(), useTeams: vi.fn(), useTeamView: vi.fn(() => ({ view: null, error: '' })) }));
+vi.mock('./api', () => ({ call: vi.fn(), openCloudResult: vi.fn(), closeWindow: vi.fn(), openWindow: vi.fn(), useLibrary: vi.fn(), useTeams: vi.fn(), useTeamView: vi.fn(() => ({ view: null, error: '' })) }));
 vi.mock('./useMembers', () => ({ useMembers: vi.fn(() => null) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 const phrase = (id: string): Phrase => ({ id, rootId: 'root', groupId: null, title: id, color: '', background: '', shortcut: 'Q+W', position: 0, segments: [{ blocks: [{ kind: 'text', text: `P ${id}` }] }] });
@@ -52,12 +52,33 @@ describe('主搜索后台刷新', () => {
   function setup() {
     const element = (value: Library) => <MainWindow library={value} refresh={vi.fn(async () => {})} />;
     const view = render(element(library));
-    const input = view.getByRole('textbox', { name: '搜索话术、文件' });
+    const input = view.getByRole('textbox', { name: /^搜索话术、文件/ });
     const panel = () => view.container.querySelector<HTMLElement>('#search-results')!;
     const row = (id: string) => panel().querySelector<HTMLElement>(`[data-row="${id}"]`)!;
     fireEvent.change(input, { target: { value: 'P' } });
     return { ...view, input, panel, row, update: (value: Library) => view.rerender(element(value)) };
   }
+  it('资料迟到时话术可先操作，追加后保留选择且资源回车只查看', async () => {
+    vi.mocked(useTeams).mockReturnValue({ version: 1, loaded: true, status: {
+      server: 'local', username: 'worker', teams: [], offline: true, sessionEpoch: 5, cloudCommands: true,
+      user: { id: 'worker', username: 'worker', admin: false, disabled: false, mustChangePassword: false, displayName: '', contact: '', canCreateTeams: false },
+    } });
+    let resolve!: (rows: unknown[]) => void;
+    const previous = vi.mocked(call).getMockImplementation()!;
+    vi.mocked(call).mockImplementation(async (name, args) => name === 'search_cloud_catalog'
+      ? new Promise<unknown[]>(done => { resolve = done; }) : previous(name, args));
+    const view = setup(); await settle(0);
+    fireEvent.keyDown(view.input, {key: 'ArrowDown'});
+    expect(view.row('B').getAttribute('aria-selected')).toBe('true');
+    await act(async () => resolve([{kind:'knowledge', id:'article', title:'操作手册', teamId:'public', source:'全员知识'}]));
+    expect(view.row('B').getAttribute('aria-selected')).toBe('true');
+    expect(view.panel().querySelector('.search-resource .row-send')).toBeNull();
+    fireEvent.keyDown(view.input, {key:'ArrowDown'});
+    expect(view.getByText('Enter 查看')).toBeTruthy();
+    fireEvent.keyDown(view.input, {key:'Enter'});
+    expect(openCloudResult).toHaveBeenCalledWith('knowledge','article','public',5);
+    expect(call).not.toHaveBeenCalledWith('deliver_content', expect.anything());
+  });
   it('相同内容新快照、主题及同步通知不重新搜索，保留选中与滚动位置', async () => {
     const view = setup(); await settle(0); fireEvent.click(view.row('B'));
     const row = view.row('B'); view.panel().scrollTop = 44;

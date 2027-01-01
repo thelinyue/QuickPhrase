@@ -528,7 +528,6 @@ impl Settings {
             &self.search_hotkey,
             &self.window_hotkey,
             &self.common_hotkey,
-            &self.quick_search_hotkey,
         ]
         .into_iter()
         .filter(|key| !key.is_empty())
@@ -752,7 +751,7 @@ mod edge_settings_tests {
             ..Settings::default()
         }
         .validate()
-        .is_err());
+        .is_ok());
         assert!(Settings {
             search_hotkey: "Slash".into(),
             ..Settings::default()

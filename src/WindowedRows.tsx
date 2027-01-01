@@ -45,7 +45,7 @@ export function WindowedRows({ offset, count, total, renderRow, onRange }: {
   useLayoutEffect(() => { if (windowed) onRange?.(range); }, [windowed, range, onRange]);
   useLayoutEffect(() => {
     const element = group.current;
-    const list = element?.closest<HTMLElement>('.content-list, #search-results, .quick-search-results');
+    const list = element?.closest<HTMLElement>('.content-list, #search-results');
     if (!element || !list) return;
     let previousStart = -1, previousEnd = -1;
     return observeGroup(list, element, (viewportTop, viewportHeight) => {

@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { call } from './api';
 import type { MemberView, TeamStatus } from './types';
 
-/** 主窗口与快捷搜索复用成员缓存；账号与请求序号共同拦截切换前的旧视图。 */
+/** 主窗口复用成员缓存；账号与请求序号共同拦截切换前的旧视图。 */
 export function useMembers(status: TeamStatus, mode: 'full' | 'summary' | 'status' = 'full') {
   const account = `${status.server}:${status.user?.id || ''}:${status.sessionEpoch ?? ''}`;
   const [loaded, setLoaded] = useState<{ account: string; view: MemberView } | null>(null);

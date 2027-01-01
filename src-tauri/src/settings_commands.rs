@@ -174,7 +174,6 @@ pub fn patch_settings(
         });
     }
     let shortcut_changed = next.search_hotkey != old.search_hotkey
-        || next.quick_search_hotkey != old.quick_search_hotkey
         || next.window_hotkey != old.window_hotkey
         || next.common_hotkey != old.common_hotkey
         || next.sequence_bindings != old.sequence_bindings

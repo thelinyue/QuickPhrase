@@ -596,7 +596,7 @@ describe('共享话术入口、独立状态和撤权', () => {
     const status = teamFixture(); const rendered = view();
     fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
     await waitFor(() => expect(mapping()?.ids).toEqual(['team:A-team:shared:1:1']));
-    const input = screen.getByRole('textbox', { name: '搜索话术、文件' }); fireEvent.change(input, { target: { value: '欢迎' } });
+    const input = screen.getByRole('textbox', { name: '搜索话术、文件、知识' }); fireEvent.change(input, { target: { value: '欢迎' } });
     await waitFor(() => expect(call).toHaveBeenCalledWith('search_scoped_content', { query: '欢迎', scope: 'all' }));
     fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); fireEvent.click(screen.getByRole('menuitem', { name: /^售后小组/ }));
     expect((input as HTMLInputElement).value).toBe(''); await waitFor(() => expect(mapping()?.ids).toEqual(['team:B-team:shared:1:1']));
@@ -981,16 +981,16 @@ it('共享A界面全局搜索同ID的个人与共享B结果，编辑按结果来
   vi.mocked(call).mockImplementation(async name => name === 'search_scoped_content' ? hits : name === 'get_team_view' ? { team: status.teams[1], categories: [], phrases: [shared], offline: false } : null);
   view(); fireEvent.click(screen.getByRole('button', { name: /^共享话术(?:：.+)?$/ })); fireEvent.click(screen.getByRole('menuitem', { name: /^售前小组/ }));
   await screen.findByText('售前小组话术');
-  fireEvent.change(screen.getByRole('textbox', { name: '搜索话术、文件' }), { target: { value: '结果' } });
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索话术、文件、知识' }), { target: { value: '结果' } });
   await screen.findByRole('button', { name: '直接发送 共享B结果' }); await screen.findByRole('button', { name: '直接发送 个人同ID结果' });
   expect(mapping()?.ids).toEqual(['private:personal:phrase:shared:2', 'team:B-team:shared:1:1']);
   const rows = document.querySelectorAll('#search-results [data-row]'); expect(rows).toHaveLength(2); expect(rows[0].getAttribute('data-row')).not.toBe(rows[1].getAttribute('data-row'));
   fireEvent.contextMenu(rows[1]); const sharedEdit = await screen.findByRole('menuitem', { name: '编辑话术' }); await act(async () => { fireEvent.click(sharedEdit); });
   expect(openWindow).toHaveBeenLastCalledWith('editor', shared.id, '', '', '', '', 'B-team');
-  fireEvent.focus(screen.getByRole('textbox', { name: '搜索话术、文件' }));
+  fireEvent.focus(screen.getByRole('textbox', { name: '搜索话术、文件、知识' }));
   fireEvent.contextMenu(document.querySelectorAll('#search-results [data-row]')[0]); const privateEdit = await screen.findByRole('menuitem', { name: '编辑话术' }); await act(async () => { fireEvent.click(privateEdit); });
   expect(openWindow).toHaveBeenLastCalledWith('editor', personal.id);
-  fireEvent.keyDown(screen.getByRole('textbox', { name: '搜索话术、文件' }), { key: 'Escape' });
+  fireEvent.keyDown(screen.getByRole('textbox', { name: '搜索话术、文件、知识' }), { key: 'Escape' });
   await screen.findByText('售前小组话术'); expect(screen.queryByText('共享B结果')).toBeNull();
 });
 

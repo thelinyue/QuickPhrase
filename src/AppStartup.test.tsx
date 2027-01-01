@@ -4,11 +4,13 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { Library } from './types';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from './WindowHost';
+import { CommonDock } from './CommonDock';
 import { call, openWindow, useLibrary } from './api';
 
 const callbacks = vi.hoisted(() => new Map<string, (event: { payload: string }) => void>());
 vi.mock('./api', () => ({ call: vi.fn(), openWindow: vi.fn(), useLibrary: vi.fn(), closeWindow: vi.fn() }));
 vi.mock('./UsageGuide', () => ({ UsageGuideWindow: () => <div>本机使用指引</div> }));
+vi.mock('./CommonPhrases', () => ({ CommonDockWindow: () => <div>常用短语底栏</div> }));
 vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(), listen: vi.fn(async (name, callback) => { callbacks.set(name, callback); return () => callbacks.delete(name); }) }));
 vi.mock('@tauri-apps/api/window', () => {
   const current = { show: vi.fn(), setFocus: vi.fn(), onCloseRequested: vi.fn(async () => () => {}) };
@@ -16,7 +18,6 @@ vi.mock('@tauri-apps/api/window', () => {
 });
 vi.mock(import('./windowsTheme'), async original => ({ ...await original(), prepareFirstFrame: vi.fn(async () => {}) }));
 vi.mock('./App', () => ({ MainWindow: () => <div>本地内容</div> }));
-vi.mock('./QuickSearch', () => ({ QuickSearchHost: () => <input aria-label="搜索话术" /> }));
 vi.mock('./Settings', () => ({ SettingsWindow: ({ initialTab }: { initialTab: string }) => <div>已打开{initialTab}</div> }));
 const layout = { theme: 'green', appearance: 'dark', fontSize: 16, categoryHeight: 31, showSearch: true };
 const loaded = { library: { settings: layout } as Library, error: '', refresh: vi.fn(async () => {}) };
@@ -26,6 +27,19 @@ beforeEach(() => {
   vi.mocked(call).mockImplementation(async name => name === 'get_usage_guide_state' ? { pending: true, autoOpen: false } : null);
 });
 afterEach(() => { cleanup(); callbacks.clear(); vi.clearAllMocks(); vi.useRealTimers(); location.hash = ''; });
+
+it('独立底栏只请求底栏数据，就绪后只通知一次原生首帧', async () => {
+  const page = render(<CommonDock />);
+  expect(useLibrary).toHaveBeenCalledWith('common-dock');
+  expect(emit).not.toHaveBeenCalled();
+  vi.mocked(useLibrary).mockReturnValue(loaded);
+  page.rerender(<CommonDock />);
+  expect(page.getByText('常用短语底栏')).toBeTruthy();
+  await waitFor(() => expect(emit).toHaveBeenCalledWith('frame-ready-common-dock'));
+  page.rerender(<CommonDock />);
+  expect(emit).toHaveBeenCalledTimes(1);
+  expect(call).not.toHaveBeenCalledWith('get_usage_guide_state');
+});
 
 it('主窗慢加载先使用已保存的外观显示一次，数据到达立即撤下骨架', async () => {
   vi.useFakeTimers();
@@ -53,19 +67,6 @@ it('快速主窗直接显示业务内容，跳过外观预读和骨架', async (
   await page.findByText('本地内容');
   expect(call).not.toHaveBeenCalledWith('get_window_layout');
   expect(document.querySelector('.skeleton')).toBeNull();
-});
-
-it('快捷搜索预热后首次刷新话术库不重挂当前搜索窗口', async () => {
-  location.hash = '#search-preload';
-  vi.mocked(useLibrary).mockReturnValue(loaded);
-  const page = render(<App />);
-  const input = await page.findByRole('textbox');
-  history.replaceState(null, '', '#quick-search?sessionId=first');
-  fireEvent.change(input, { target: { value: '正文' } });
-  vi.mocked(useLibrary).mockReturnValue({ ...loaded, library: { ...loaded.library, phrases: [] } });
-  await act(async () => page.rerender(<App />));
-  expect(page.getByRole('textbox')).toBe(input);
-  expect((input as HTMLInputElement).value).toBe('正文');
 });
 
 it('等待设置时可切换栏目，读库完成后沿用选择且只展示一次窗口', async () => {

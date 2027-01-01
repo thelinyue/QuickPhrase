@@ -18,6 +18,7 @@ enum Job {
     Team(String),
     Member(String),
     Company(String, u64),
+    Knowledge(String, String, u64, u64),
 }
 
 #[derive(Default)]
@@ -56,6 +57,12 @@ impl Job {
                 .map(|_| ()),
             Self::Team(key) => state.teams.prepare(app, &key).await,
             Self::Member(key) => state.teams.prepare_member(app, vec![key], true).await,
+            Self::Knowledge(id, team, size, epoch) => {
+                state
+                    .teams
+                    .prepare_knowledge_file(epoch, &team, &id, size)
+                    .await
+            }
             Self::Company(id, epoch) => state
                 .teams
                 .company_download(app, epoch, &id)
@@ -65,7 +72,11 @@ impl Job {
     }
     fn key(&self) -> &str {
         match self {
-            Self::Private(key) | Self::Team(key) | Self::Member(key) | Self::Company(key, _) => key,
+            Self::Private(key)
+            | Self::Team(key)
+            | Self::Member(key)
+            | Self::Company(key, _)
+            | Self::Knowledge(key, ..) => key,
         }
     }
 }
@@ -139,6 +150,13 @@ pub fn start(app: tauri::AppHandle) {
                     }
                 }
             }
+            jobs.extend(
+                state
+                    .teams
+                    .pending_knowledge_files(epoch)
+                    .into_iter()
+                    .map(|(team, id, size)| Job::Knowledge(id, team, size, epoch)),
+            );
             // 同步期间的新通知合并到下一轮；每个任务开始前再核对账号，旧队列不能跨会话下载。
             // 只重排本批尚未启动的任务。每项最多取出一次，频繁切换预览不会饿死其他任务。
             let mut pending = std::collections::VecDeque::from(jobs);

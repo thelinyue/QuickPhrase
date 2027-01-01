@@ -7,7 +7,7 @@ use super::{
 use crate::model::Result;
 use std::time::{Duration, Instant};
 use windows::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::HWND,
     System::SystemInformation::GetTickCount,
     UI::{
         Accessibility::*,
@@ -43,24 +43,6 @@ unsafe fn owned_dialog(target: &TargetContext, window: HWND) -> bool {
 pub(super) struct FilePaste {
     start: u32,
     dialog: Option<i64>,
-}
-
-impl NativeState {
-    /// 巡检可能早于前台事件。三处观察共用同一次文件粘贴的窗口凭据，
-    /// 这里只允许等待该弹窗，收件人、按钮及最终提交仍由 confirm_files 核验。
-    pub(crate) fn observe_file_dialog(
-        &self,
-        operation: u64,
-        target: &TargetContext,
-        foreground: i64,
-    ) -> bool {
-        let mut watch = self.delivery_focus.lock().unwrap();
-        watch
-            .as_mut()
-            .filter(|w| w.operation == operation && &w.target == target)
-            .and_then(|w| w.file_paste.as_mut())
-            .is_some_and(|paste| unsafe { paste.observe(target, hwnd(foreground), GetTickCount()) })
-    }
 }
 
 impl FilePaste {
@@ -288,140 +270,6 @@ impl Chat {
     }
 }
 
-const RANGE_CHANGED: &str = "无法核对钉钉中本次输入的标点，草稿已保留。请重新定位输入框后再试。";
-
-/// Qt 在焦点交还后可能不重建 Win32 光标。只保存编辑器身份和插入点两侧的字符数，
-/// UIA 对象留在调用线程，后台巡检不读取草稿正文。
-#[derive(Clone, PartialEq)]
-pub(crate) struct SearchCaret {
-    edit: Vec<i32>,
-    left: i32,
-    right: i32,
-}
-
-impl SearchCaret {
-    unsafe fn read(edit: &IUIAutomationElement) -> Result<(Self, IUIAutomationTextRange)> {
-        let pattern = edit
-            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-            .map_err(|_| UNAVAILABLE)?;
-        let ranges = pattern.GetSelection().map_err(|_| UNAVAILABLE)?;
-        if ranges.Length().ok() != Some(1) {
-            return Err(RANGE_CHANGED.into());
-        }
-        let range = ranges.GetElement(0).map_err(|_| UNAVAILABLE)?;
-        let start = TextPatternRangeEndpoint_Start;
-        let end = TextPatternRangeEndpoint_End;
-        if range.CompareEndpoints(start, &range, end).ok() != Some(0) {
-            return Err(RANGE_CHANGED.into());
-        }
-        // CompareEndpoints 只保证符号，偏移量使用实际移动量，达到上限时拒绝截断。
-        let edges = range.Clone().map_err(|_| UNAVAILABLE)?;
-        let left = -edges
-            .MoveEndpointByUnit(start, TextUnit_Character, -65536)
-            .map_err(|_| UNAVAILABLE)?;
-        let right = edges
-            .MoveEndpointByUnit(end, TextUnit_Character, 65536)
-            .map_err(|_| UNAVAILABLE)?;
-        if !(0..65536).contains(&left) || !(0..65536).contains(&right) {
-            return Err(RANGE_CHANGED.into());
-        }
-        Ok((
-            Self {
-                edit: runtime_id(edit, UNAVAILABLE)?,
-                left,
-                right,
-            },
-            range,
-        ))
-    }
-
-    pub(crate) unsafe fn locate(target: &TargetContext) -> Option<(Self, RECT)> {
-        if !super::clipboard::process_name(target.pid)
-            .is_some_and(|s| s.eq_ignore_ascii_case("DingTalk.exe"))
-        {
-            return None;
-        }
-        with_automation(|client| {
-            let edit = client.GetFocusedElement().map_err(|_| UNAVAILABLE)?;
-            if edit.CurrentProcessId().ok() != Some(target.pid as i32)
-                || !edit
-                    .CurrentClassName()
-                    .is_ok_and(|s| s == "im_chat::InputRichTextEdit")
-                || GetForegroundWindow() != hwnd(target.hwnd)
-            {
-                return Err(UNAVAILABLE.into());
-            }
-            let bounds = edit.CurrentBoundingRectangle().map_err(|_| UNAVAILABLE)?;
-            Ok((Self::read(&edit)?.0, bounds))
-        })
-        .ok()
-    }
-
-    fn inserted(&self, current: &Self, count: i32) -> bool {
-        self.edit == current.edit
-            && self.left + count == current.left
-            && self.right == current.right
-    }
-
-    unsafe fn inspect(&self, target: &TargetContext, count: i32) -> Result<(Chat, Vec<u16>)> {
-        with_automation(|client| {
-            let (chat, _) = Chat::locate(client, target, false)?;
-            let (current, range) = Self::read(&chat.focused(client)?)?;
-            if GetForegroundWindow() != hwnd(target.hwnd) || !self.inserted(&current, count) {
-                return Err(RANGE_CHANGED.into());
-            }
-            let mut actual = vec![];
-            if count > 0 {
-                if range
-                    .MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -count)
-                    .ok()
-                    != Some(-count)
-                {
-                    return Err(RANGE_CHANGED.into());
-                }
-                actual = range.GetText(count).map_err(|_| RANGE_CHANGED)?.to_vec();
-            }
-            Ok((chat, actual))
-        })
-    }
-
-    pub(super) unsafe fn bind(
-        self,
-        target: TargetContext,
-        expected: &[u16],
-    ) -> Result<SearchTrigger> {
-        let (chat, actual) = self.inspect(&target, expected.len() as i32)?;
-        if actual != expected && !super::clipboard::slash_selection_matches(&actual, expected) {
-            return Err(RANGE_CHANGED.into());
-        }
-        Ok(SearchTrigger {
-            target,
-            chat,
-            before: self,
-            actual,
-        })
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct SearchTrigger {
-    target: TargetContext,
-    chat: Chat,
-    before: SearchCaret,
-    actual: Vec<u16>,
-}
-
-impl SearchTrigger {
-    pub(super) fn check(&self, cleared: bool) -> Result<()> {
-        let expected: &[u16] = if cleared { &[] } else { &self.actual };
-        let (chat, actual) = unsafe { self.before.inspect(&self.target, expected.len() as i32)? };
-        if self.chat != chat || actual != expected {
-            return Err(CHANGED.into());
-        }
-        Ok(())
-    }
-}
-
 fn matches_recipient(label: &[u16], title: &[u16]) -> bool {
     !title.is_empty()
         && label
@@ -433,58 +281,6 @@ fn matches_recipient(label: &[u16], title: &[u16]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn search_poll_only_shares_the_current_file_paste() {
-        let target = TargetContext {
-            hwnd: 15,
-            focus: 15,
-            pid: 24,
-        };
-        let native = NativeState::new(Default::default(), Default::default(), Default::default());
-        let mut paste = FilePaste::new();
-        paste.dialog = Some(16);
-        *native.delivery_focus.lock().unwrap() = Some(super::super::DeliveryFocus {
-            operation: 4,
-            start: paste.start,
-            target: target.clone(),
-            file_paste: Some(paste),
-        });
-        assert!(native.observe_file_dialog(4, &target, 16));
-        assert!(!native.observe_file_dialog(4, &target, 17));
-        assert!(!native.observe_file_dialog(3, &target, 16));
-        let changed = TargetContext {
-            pid: 25,
-            ..target.clone()
-        };
-        assert!(!native.observe_file_dialog(4, &changed, 16));
-        native
-            .delivery_focus
-            .lock()
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .file_paste = None;
-        assert!(!native.observe_file_dialog(4, &target, 16));
-    }
-
-    #[test]
-    fn punctuation_must_extend_only_the_original_insertion_point() {
-        let before = SearchCaret {
-            edit: vec![1, 2],
-            left: 7,
-            right: 3,
-        };
-        let mut current = before.clone();
-        assert!(!before.inserted(&current, 1));
-        current.left += 2;
-        assert!(before.inserted(&current, 2));
-        assert!(!before.inserted(&current, 1));
-        current.right -= 1;
-        assert!(!before.inserted(&current, 2));
-        current.right += 1;
-        current.edit[0] += 1;
-        assert!(!before.inserted(&current, 2));
-    }
     #[test]
     fn file_confirmation_requires_the_exact_recipient_and_dialog_class() {
         let wide = |s: &str| s.encode_utf16().collect::<Vec<_>>();

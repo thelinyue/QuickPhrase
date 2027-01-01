@@ -65,7 +65,7 @@ async function startApp(args) {
   const context = browser.contexts()[0]; context.setDefaultTimeout(5000);
   page = await poll(() => context.pages().find(p => p.url() !== 'about:blank' && !new URL(p.url()).hash), '主窗口页面');
   await page.locator('.main-window').waitFor({ timeout: 15000 });
-  for (const [name, title] of [['main', '闪语'], ['preview', '话术预览 · 闪语']]) handles[name] = (await native(['-ProcessId', String(app.pid), '-Title', title])).handle;
+  handles.main = (await native(['-ProcessId', String(app.pid), '-Title', '闪语'])).handle;
   const library = await invoke('get_library'); assert.equal(library.dataDir, dataDir);
   if (fresh && !args.includes('--autostart')) {
     await check('新建本机库首次手动启动自动打开独立指引，展示后才保存状态', async () => {
@@ -109,7 +109,10 @@ try {
     const bar = await poll(() => browser.contexts()[0].pages().find(p => p.url().includes('#common-dock')), '底栏 WebView');
     await bar.locator('.common-dock-content').waitFor({ timeout: 15000 });
     handles.bar = (await native(['-ProcessId', String(app.pid), '-Title', '常用短语 · 闪语'])).handle;
-    await check(name + '随目标完整显示，不抢焦点且三个常驻窗口均不进入任务栏', async () => {
+    await check(name + '随目标完整显示，不抢焦点且主窗、底栏与预览均不进入任务栏', async () => {
+      await poll(async () => windowOf(await inspect(), 'main').visible, '主窗口跟随显示');
+      await invoke('warm_phrase_preview');
+      handles.preview = (await native(['-ProcessId', String(app.pid), '-Title', '话术预览 · 闪语'])).handle;
       const state = await poll(async () => { const state = await inspect(); return windowOf(state, 'main').visible && windowOf(state, 'bar').visible && state; }, '窗口类型确认后自动跟随');
       assert.match(state.windows[0].className, /^WindowsForms10\.WeWorkWindow\.app\./);
       assert.equal(windowOf(state, 'main').visible, true); assert.equal(windowOf(state, 'bar').visible, true);
@@ -120,6 +123,7 @@ try {
       assert.ok(windowOf(state, 'main').frame.right - windowOf(state, 'main').frame.left >= 286);
       for (const key of ['main', 'bar', 'preview']) { assert.equal(windowOf(state, key).toolWindow, true); assert.equal(windowOf(state, key).appWindow, false); }
       snapshots.push({ name: name + '-active', state });
+      delete handles.preview;
     });
     await check(name + '拖动目标标题栏时侧栏可见，松手后两处面板贴齐且不抢焦点', async () => {
       const dockSide = args.length ? 'left' : 'right';

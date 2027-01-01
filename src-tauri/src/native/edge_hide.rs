@@ -502,11 +502,12 @@ impl EdgeHide {
         let rendered = self.last_frame.unwrap_or(anchor.expanded);
         let inside = contains(anchor.hover_region(rendered, self.motion.hidden), pointer)
             || (!self.motion.hidden && pointer_on_main);
-        let preview_open = state.preview.lock().unwrap().source == main.0 as i64
-            && state
-                .windows
-                .get()
-                .is_some_and(|windows| IsWindowVisible(hwnd(windows.2)).as_bool());
+        let preview_open = {
+            let preview = state.preview.lock().unwrap();
+            preview.source == main.0 as i64
+                && preview.handle != 0
+                && IsWindowVisible(hwnd(preview.handle)).as_bool()
+        };
         // 同一 UI 线程也承载设置等辅助窗口；用根窗口核对 WebView 子窗口的实际归属。
         // 命中检查同时排除遮挡主窗口的其他软件，不能仅靠鼠标坐标或前台状态判断点击归属。
         let blocked = interaction_blocks_hide(

@@ -33,6 +33,8 @@ mod company;
 pub mod knowledge;
 #[path = "mcp_team.rs"]
 mod mcp;
+#[path = "workspace_cache.rs"]
+pub mod workspace;
 pub use mcp::McpWrite;
 #[path = "member_client.rs"]
 pub mod member;
@@ -92,6 +94,8 @@ struct Slot {
 }
 #[derive(Default)]
 struct Inner {
+    workspace: workspace::Cache,
+    legacy_workspace: bool,
     epoch: u64,
     active: Option<Active>,
     slots: HashMap<String, Slot>,
@@ -179,6 +183,7 @@ pub struct TeamClient {
     /// 自动预取最多占用两个下载名额中的一个，主动发送不必排在整批后台素材之后。
     background_download: Semaphore,
     member_wake: tokio::sync::Notify,
+    pub workspace_wake: tokio::sync::Notify,
 }
 pub fn normalize_server(value: &str) -> Result<String> {
     let url = Url::parse(value.trim())
@@ -520,6 +525,7 @@ impl TeamClient {
             member: Mutex::new(member::MemberState::default()),
             member_refresh: AsyncMutex::new(None),
             background_download: Semaphore::new(1),
+            workspace_wake: tokio::sync::Notify::new(),
             member_wake: tokio::sync::Notify::new(),
         });
         if let Err(error) = this.clean_uncommitted_uploads() {
@@ -583,6 +589,7 @@ impl TeamClient {
                 }
             }
         }
+        this.restore_workspace();
         this.restore_company_catalog();
         this.initialize_member();
         Ok(this)
@@ -917,6 +924,8 @@ impl TeamClient {
             for slot in inner.slots.values() {
                 slot.cancel.cancel();
             }
+            inner.workspace.clear();
+            inner.legacy_workspace = false;
             inner.slots.clear();
             self.company_history.lock().unwrap().clear();
             active
@@ -1127,6 +1136,18 @@ impl TeamClient {
             current.authorization = authorization;
             current.offline = false;
             let current = current.clone();
+            let changed = workspace::reconcile(self, &mut inner, &current);
+            if changed
+                || active.offline
+                || active.authorization.teams != current.authorization.teams
+                || active.authorization.user.cloud_command_permissions
+                    != current.authorization.user.cloud_command_permissions
+                || active.authorization.user.admin != current.authorization.user.admin
+                || active.authorization.user.must_change_password
+                    != current.authorization.user.must_change_password
+            {
+                self.workspace_wake.notify_one();
+            }
             let cache_result = self.persist_authorization(&current).and_then(|_| {
                 for id in &removed {
                     let dir = self.team_dir(&active, id);
@@ -1347,6 +1368,7 @@ impl TeamClient {
     }
     pub fn start(self: &Arc<Self>, app: tauri::AppHandle) {
         let Ok(active) = self.active() else { return };
+        self.start_workspace(app.clone(), active.clone());
         self.start_member(app.clone());
         let this = self.clone();
         for team in &active.authorization.teams {
@@ -1389,6 +1411,8 @@ impl TeamClient {
                 };
                 if let Ok(Ok(response)) = response {
                     if response.status().is_success() {
+                        // 核权完成到 SSE 订阅成功之间可能已有写入，订阅后再查一次版本补齐空档。
+                        this.workspace_wake.notify_one();
                         let mut stream = response.bytes_stream();
                         let mut buffer = String::new();
                         loop {
@@ -1411,6 +1435,7 @@ impl TeamClient {
                                             .lines()
                                             .any(|l| l == "event: knowledge-changed")
                                         {
+                                            this.workspace_wake.notify_one();
                                             let _ = app.emit("knowledge-changed", active.epoch);
                                         } else if event
                                             .lines()
@@ -1428,6 +1453,7 @@ impl TeamClient {
                                             .lines()
                                             .any(|l| l == "event: cloud-commands-changed")
                                         {
+                                            this.workspace_wake.notify_one();
                                             let _ = app.emit(
                                                 "cloud-commands-changed",
                                                 this.status().session_epoch,
@@ -3507,6 +3533,8 @@ mod tests {
             let mut inner = client.inner.lock().unwrap();
             inner.epoch += 1;
             inner.active = None;
+            inner.workspace.clear();
+            inner.legacy_workspace = false;
             inner.slots.clear();
         }
         let temp = tempfile::NamedTempFile::new().unwrap();

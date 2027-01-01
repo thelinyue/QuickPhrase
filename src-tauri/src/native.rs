@@ -19,7 +19,6 @@ pub(crate) use trigger_input::TriggerInput;
 #[path = "native/ding_talk.rs"]
 mod ding_talk;
 #[cfg(windows)]
-pub(crate) use ding_talk::{qt_class, SearchCaret};
 #[cfg(windows)]
 #[path = "native/dock_target.rs"]
 pub(crate) mod dock_target;
@@ -64,7 +63,7 @@ pub(crate) fn prepare_common_menu(handle: i64) -> Result<()> {
 /// 自身回放与发送带独立标记，WebView2 的原生回调也能识别，避免把回放重新当作快捷键。
 pub(crate) const INTERNAL_INPUT_MARKER: usize = 0x53594E41;
 
-/// 快捷搜索与正文预览由 DWM 裁剪圆角，主窗口及编辑器沿用直角。
+/// 正文预览由 DWM 裁剪圆角，主窗口及编辑器沿用直角。
 /// Windows 10 本身为直角且不支持该 DWM 属性，忽略其 E_INVALIDARG；其他失败记录中文日志。
 #[cfg(windows)]
 pub fn apply_window_corners(window: &tauri::Window) {
@@ -82,7 +81,7 @@ pub fn apply_window_corners(window: &tauri::Window) {
         }
     };
     let preference = match window.label() {
-        "phrase-preview" | "quick-search" => DWMWCP_ROUND,
+        "phrase-preview" => DWMWCP_ROUND,
         _ => DWMWCP_DONOTROUND,
     };
     let result = unsafe {
@@ -180,7 +179,6 @@ pub struct ManagementWindows {
     /// 自定义短语菜单需要与系统菜单一样暂停快捷键和贴边收起。
     pub common_menu: std::sync::atomic::AtomicI64,
     pub search_history_confirm: std::sync::atomic::AtomicI64,
-    pub quick_search: std::sync::atomic::AtomicI64,
     pub settings: std::sync::atomic::AtomicI64,
     pub teams: std::sync::atomic::AtomicI64,
     pub users: std::sync::atomic::AtomicI64,
@@ -192,7 +190,6 @@ impl ManagementWindows {
         !self.file_windows.lock().unwrap().is_empty()
             || self.common_menu.load(Ordering::Acquire) != 0
             || self.search_history_confirm.load(Ordering::Acquire) != 0
-            || self.quick_search.load(Ordering::Acquire) != 0
             || self.teams.load(Ordering::Acquire) != 0
             || self.users.load(Ordering::Acquire) != 0
             || self.company.load(Ordering::Acquire) != 0
@@ -223,7 +220,6 @@ struct DeliveryFocus {
 pub struct NativeState {
     // 仅在本次变量表单存活时允许它接收键鼠输入，其他窗口仍触发投递取消。
     pub variable_window: std::sync::atomic::AtomicI64,
-    pub quick_search: Mutex<crate::quick_search::QuickSearchState>,
     pub common_menu: Mutex<crate::common_menu::MenuState>,
     pub search_history_confirm: Mutex<Option<crate::search_history_confirm::Session>>,
     pub target: Mutex<Option<TargetContext>>,
@@ -269,7 +265,7 @@ pub struct NativeState {
     /// 常驻窗口的句柄在启动时读取。后台不调用 Tauri 的同步句柄查询，
     /// 避免主线程等待设置回执、后台线程等待主线程处理句柄查询而互相阻塞。
     #[cfg(windows)]
-    windows: OnceLock<(i64, std::sync::atomic::AtomicI64, i64)>,
+    windows: OnceLock<(i64, std::sync::atomic::AtomicI64)>,
     #[cfg(windows)]
     candidate_window: OnceLock<i64>,
     #[cfg(windows)]
@@ -344,7 +340,6 @@ impl NativeState {
     }
     pub fn new(settings: Settings, busy: Arc<AtomicBool>, cancelled: Arc<AtomicBool>) -> Self {
         Self {
-            quick_search: Mutex::new(crate::quick_search::QuickSearchState::default()),
             target: Mutex::new(None),
             target_status: Mutex::new(String::new()),
             main_dock_delivery: Mutex::new(None),
@@ -540,15 +535,9 @@ impl NativeState {
                     .map(|handle| handle.0 as i64)
                     .map_err(|e| format!("无法获取闪语窗口句柄：{e}"))
             };
-            let windows = (
-                handle("main")?,
-                std::sync::atomic::AtomicI64::new(0),
-                handle("phrase-preview")?,
-            );
-            for window in [windows.0, windows.2] {
-                unsafe {
-                    platform::background_window(platform::hwnd(window))?;
-                }
+            let windows = (handle("main")?, std::sync::atomic::AtomicI64::new(0));
+            unsafe {
+                platform::background_window(platform::hwnd(windows.0))?;
             }
             self.windows
                 .set(windows)
@@ -1457,9 +1446,6 @@ mod platform {
                         down: message == WM_KEYDOWN || message == WM_SYSKEYDOWN,
                         extended: key.flags.contains(LLKHF_EXTENDED),
                     };
-                    if crate::quick_search::observe_key(state, event.key, event.down, modifiers()) {
-                        return LRESULT(1);
-                    }
                     let swallowed = shortcut_event(state, event);
                     let result = if swallowed {
                         LRESULT(1)
@@ -1785,11 +1771,6 @@ mod platform {
                     );
                 }
             }
-            if let Some(id) =
-                crate::quick_search::focus_cancel_operation(state, event, window, time)
-            {
-                state.interrupt_delivery(Some(id), "快捷搜索交接后焦点变化");
-            }
         }
     }
     /// 与鼠标监听相同，键盘钩子独占消息泵，避免窗口巡检／定位阻塞每一个按键。
@@ -1878,11 +1859,6 @@ mod platform {
                             continue;
                         }
                         if state.management_windows.common_menu.load(Ordering::Acquire) != 0
-                            || state
-                                .management_windows
-                                .quick_search
-                                .load(Ordering::Acquire)
-                                != 0
                             || state
                                 .management_windows
                                 .search_history_confirm
@@ -2086,16 +2062,7 @@ mod platform {
                 dock.refresh_target(&state, foreground);
                 FOLLOW_TARGET.store(dock.target.map_or(0, |h| h.0 as i64), Ordering::Release);
                 delivery_click::set_chat(dock.target.map_or(0, |h| h.0 as i64));
-                // 快捷搜索在显示前已核验并固定目标，不能用上一轮巡检的外部窗口覆盖它。
-                if owned
-                    && !state.filling_at(foreground.0 as i64)
-                    && !was_owned
-                    && state
-                        .management_windows
-                        .quick_search
-                        .load(Ordering::Acquire)
-                        == 0
-                {
+                if owned && !state.filling_at(foreground.0 as i64) && !was_owned {
                     *state.target.lock().unwrap() = last_external.clone();
                 }
                 if let Some(external) = capture() {
@@ -2148,18 +2115,10 @@ mod platform {
                 apply_key_action(&state, timed);
                 state.schedule_candidate_check();
                 if let Some(app) = state.app.get() {
-                    crate::quick_search::poll(app, &state);
                     crate::common_menu::poll(&state, foreground);
                     crate::search_history_confirm::poll(app, &state);
                 }
-                if let Some(windows) = state.windows.get() {
-                    let mut preview = state.preview.lock().unwrap();
-                    if preview.should_hide(hwnd(windows.2), foreground) {
-                        preview.payload = None;
-                        drop(preview);
-                        state.queue_preview_hide();
-                    }
-                }
+                state.poll_preview(foreground);
                 if state.main_frame_ready.load(Ordering::Acquire)
                     && dock.edge.ready()
                     && dock.floating.ready()
@@ -3344,7 +3303,6 @@ mod tests {
             &windows.company,
             &windows.common_menu,
             &windows.search_history_confirm,
-            &windows.quick_search,
         ] {
             handle.store(1, Ordering::Release);
             assert!(windows.is_open());
@@ -3369,7 +3327,6 @@ mod tests {
             &windows.company,
             &windows.common_menu,
             &windows.search_history_confirm,
-            &windows.quick_search,
         ] {
             handle.store(2, Ordering::Release);
             assert!(windows.blocks_edge_hide());

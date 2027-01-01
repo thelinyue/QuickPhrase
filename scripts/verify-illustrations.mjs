@@ -446,7 +446,7 @@ try {
   const id = await invoke('save_phrase', { phrase: { id: '', rootId: phraseRoot, groupId: null, title, color: '#ff5100', background: '', shortcut: 'Ctrl+1', position: 0, segments: [{ blocks: [{ kind: 'text', text: '默认与自定义颜色保持独立' }] }] }, afterId: null });
   await page.getByText(title, { exact: true }).waitFor();
   const row = page.locator(`[data-row="${id}"]`); await click(row); await page.mouse.move(315, 12);
-  const preview = context.pages().find(p => p.url().includes('#phrase-preview')), candidates = await layoutWindow(context, 'shortcut-candidates');
+  const preview = await layoutWindow(context, 'phrase-preview'), candidates = await layoutWindow(context, 'shortcut-candidates');
   for (const target of [preview, candidates]) { assert.ok(target); await hook(target); views.add(target); }
   const item = (await invoke('get_library')).phrases.find(p => p.id === id);
   const showPreview = (theme, titleColor, fontSize = 14) => invoke('plugin:event|emit', { event: 'phrase-preview', payload: { phrase: item, fontSize, titleColor, theme, maxHeight: 180 } });

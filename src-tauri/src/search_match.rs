@@ -74,7 +74,7 @@ impl IndexedPhrase {
     }
 }
 
-fn spell(original: &str) -> (String, String) {
+pub(crate) fn spell(original: &str) -> (String, String) {
     let mut full = String::with_capacity(original.len());
     let mut initials = String::with_capacity(original.len());
     for ch in original.chars() {

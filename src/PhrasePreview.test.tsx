@@ -30,6 +30,18 @@ describe('正文悬停预览', () => {
     fireEvent.mouseMove(mark); tick(240);
     expect(requests()).toHaveLength(1);
   });
+  it('掠过不预热，停留只准备空窗口，离开不再读取正文', () => {
+    vi.useFakeTimers();
+    render(<PhraseRow {...props} />);
+    const text = screen.getByRole('option').querySelector('[data-preview-text]')!;
+    const warmups = () => vi.mocked(call).mock.calls.filter(([cmd]) => cmd === 'warm_phrase_preview');
+    fireEvent.mouseEnter(text); tick(40); fireEvent.mouseLeave(text); tick(300);
+    expect(warmups()).toHaveLength(0);
+    fireEvent.mouseEnter(text); tick(65);
+    expect(warmups()).toEqual([['warm_phrase_preview']]);
+    fireEvent.mouseLeave(text); tick(300);
+    expect(requests()).toHaveLength(0);
+  });
   it('仅显示标题时允许悬停标题文字', () => {
     vi.useFakeTimers();
     render(<PhraseRow {...props} settings={{ ...props.settings, showPreview: false }} />);

@@ -7,13 +7,12 @@ import type { Settings } from './types';
 export function ShortcutTable({ settings, brief }: { settings?: Settings; brief?: boolean }) {
   const key = (value: string | undefined, fallback: string) => searchShortcutLabel(value ?? fallback) || '未设置';
   const rows = [
-    ['全局', key(settings?.searchHotkey, 'Q'), '搜索主窗口话术'],
-    ['目标输入区', key(settings?.quickSearchHotkey, 'Slash'), '打开快捷搜索'],
+    ['全局', key(settings?.searchHotkey, 'Q'), '打开主窗口搜索'],
     ['全局', key(settings?.windowHotkey, 'W'), '显示或隐藏窗口'],
     ['全局', key(settings?.commonHotkey, 'E'), '定位常用短语'],
     ['搜索结果', '↑ ↓', '选择上一条或下一条'],
     ['主窗口搜索', 'Enter', '插入到输入区'],
-    ['快捷搜索', 'Enter', '直接发送选中的话术'],
+    ['知识和命令', 'Enter', '打开详情'],
     ['同键候选', 'Space', '插入到输入区'],
     ['同键候选', 'Enter', '直接发送'],
     ['常用短语', 'Enter', '直接发送'],
@@ -26,7 +25,7 @@ export function ShortcutTable({ settings, brief }: { settings?: Settings; brief?
 }
 
 export function FirstSteps({ step, settings }: { step: number; settings?: Settings }) {
-  if (step === 2) return <><ShortcutTable brief settings={settings} /><p>试着在主窗口搜索「问候」，按 ↑ ↓ 选中结果，按 Enter 插入。快捷搜索里选中话术后按 Enter 会直接发送。</p></>;
+  if (step === 2) return <><ShortcutTable brief settings={settings} /><p>试着在主窗口搜索「问候」，按 ↑ ↓ 选中结果，按 Enter 插入。选中知识或命令时按 Enter 打开详情。</p></>;
   if (step === 1) return <>
     <div className="guide-example"><strong>记事本</strong><p>您好，请问有什么可以帮您？</p></div>
     <ol className="guide-steps"><li>打开记事本，点击空白输入区。</li><li>回到闪语，单击刚保存的「问候语」。</li><li>在记事本里检查文字，也可选中话术按 Enter 插入。</li></ol>

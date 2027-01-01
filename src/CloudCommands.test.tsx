@@ -180,11 +180,11 @@ it('维护者表单冲突保留草稿及原修订，不自动重试保存', asyn
   expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'save_cloud_command')).toHaveLength(1);
 });
 
-it('断网立即隐藏旧目录与正文，编辑草稿仅留内存且禁止保存，刷新允许重连', async () => {
+it('断网可读已同步目录与正文，编辑草稿仅留内存且禁止保存，刷新允许重连', async () => {
   maintainer(); const view = render(<CloudCenter />); await openCommands(); fireEvent.click(screen.getByRole('button',{ name: '编辑' }));
   fireEvent.change(screen.getByRole('textbox',{ name: '名称' }),{ target: { value: '内存草稿' } });
   status = { ...status, offline: true }; view.rerender(<CloudCenter />);
-  expect(document.querySelector('.command-code code')).toBeNull(); expect(document.querySelectorAll('.command-list-row')).toHaveLength(0);
+  expect(document.querySelector('.command-code code')).not.toBeNull(); expect(document.querySelectorAll('.command-list-row').length).toBeGreaterThan(0);
   expect((screen.getByRole('textbox',{ name: '名称' }) as HTMLInputElement).value).toBe('内存草稿'); expect(screen.getByRole('button',{ name: '保存命令' }).hasAttribute('disabled')).toBe(true);
   fireEvent.click(screen.getByRole('button',{ name: '取消' })); await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   fireEvent.click(screen.getByRole('button',{ name: '刷新' })); await waitFor(() => expect(call).toHaveBeenCalledWith('team_refresh'));

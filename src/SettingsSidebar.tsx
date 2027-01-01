@@ -45,7 +45,7 @@ const entries: [Tab, string, string, string?][] = [
   ['吸附设置', '跟随位置', 'dockSide', '左侧 右侧'], ['搜索与发送', '发送按键', 'enter', '回车 Enter'],
   ['搜索与发送', '搜索结果双击', 'phraseDoubleClick', '直接发送 插入'], ['搜索与发送', '分段间隔', 'interval', '延时'],
   ['搜索与发送', '匹配方式', 'searchMode', '模糊匹配 精确匹配'], ['搜索与发送', '使用结果后', 'exitSearch', '退出 保留搜索'],
-  ['快捷键', '主窗口搜索', 'searchHotkey', 'Alt Q'], ['快捷键', '快捷搜索', 'quickSearchHotkey', '斜杠 /'],
+  ['快捷键', '搜索', 'searchHotkey', '主窗口搜索 Alt Q'],
   ['快捷键', '显示／隐藏侧栏', 'windowHotkey', '显示/隐藏侧栏 显示侧栏'], ['快捷键', '定位到常用短语', 'commonHotkey'],
   ['快捷键', '全局生效', 'globalPhraseHotkeys', '生效范围'], ['快捷键', '序号直接发送', 'sequenceDirectSend'],
   ['快捷键', '序号快捷键', 'sequenceHotkeys', '序号话术快捷键'], ['快捷键', '序号绑定', 'sequenceBindingTarget', '发送序号'], ['快捷键', '自定义快捷键', 'customHotkeys'],

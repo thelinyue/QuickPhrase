@@ -171,7 +171,7 @@ try {
   await invoke('mark_usage_guide_shown');
   const library = await invoke('get_library');
   assert.equal(library.dataDir, path.join(root, 'data'));
-  const settings = { ...library.settings, draftPolicy: 'append', dock: false, searchHotkey: '8', quickSearchHotkey: '', windowHotkey: '9', commonHotkey: '0' };
+  const settings = { ...library.settings, draftPolicy: 'append', dock: false, searchHotkey: '8', windowHotkey: '9', commonHotkey: '0' };
   // 无可吸附目标时主窗口应隐藏，先等待后台服务并关闭吸附，再进入独立窗口验收。
   await poll(async () => {
     try { await invoke('save_settings', { settings }); return true; }
@@ -681,8 +681,10 @@ try {
         const item = row(a);
         await item.scrollIntoViewIfNeeded();
         const client = await native(['-Handle', mainHandle]);
-        const preview = context.pages().find(p => p.url().includes('#phrase-preview'));
-        const current = () => invoke('get_phrase_preview', {}, preview);
+        const current = () => {
+          const preview = context.pages().find(p => p.url().includes('#phrase-preview'));
+          return preview ? invoke('get_phrase_preview', {}, preview) : null;
+        };
         const point = async (selector, right = false) => {
           const pos = await item.locator(selector).evaluate((el, right) => {
             const rect = el.getBoundingClientRect();

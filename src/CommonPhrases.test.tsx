@@ -2,7 +2,8 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { listen } from '@tauri-apps/api/event';
-import { CommonDockWindow, CommonPhraseBar, CommonPhraseEditor, CommonPhraseSort, commonNavigationIndex } from './CommonPhrases';
+import { CommonPhraseEditor, CommonPhraseSort } from './CommonEditors';
+import { CommonDockWindow, CommonPhraseBar, commonNavigationIndex } from './CommonPhrases';
 import { call, useTeams } from './api';
 import type { Library, Settings } from './types';
 

@@ -465,7 +465,6 @@ impl Store {
         settings.validate()?;
         let old = self.settings()?;
         if settings.search_hotkey != old.search_hotkey
-            || settings.quick_search_hotkey != old.quick_search_hotkey
             || settings.window_hotkey != old.window_hotkey
             || settings.common_hotkey != old.common_hotkey
             || settings.sequence_hotkeys != old.sequence_hotkeys

@@ -246,9 +246,12 @@ try {
         await clickNative(view, name, phrase, 'double-click');
         await poll(async () => (await view.evaluate(() => window.__commonQA.deliveries.length)) === 2, '发送回执');
         assert.equal(await view.evaluate(() => window.__commonQA.deliveries[1].mode), 'send');
-        const targetBefore = await invoke('get_target', {}, pages.pages().find(p => p.url().includes('#phrase-preview')));
+        // 主窗和底栏拦截了投递 IPC，使用未拦截的预览页核对实际聊天目标。
+        await invoke('warm_phrase_preview');
+        const targetProbe = await poll(() => pages.pages().find(p => p.url().includes('#phrase-preview')), '预览窗口');
+        const targetBefore = await invoke('get_target', {}, targetProbe);
         await clickNative(view, name, phrase, 'right-click'); await menuShown();
-        assert.deepEqual(await invoke('get_target', {}, pages.pages().find(p => p.url().includes('#phrase-preview'))), targetBefore, '菜单不能改写原聊天目标');
+        assert.deepEqual(await invoke('get_target', {}, targetProbe), targetBefore, '菜单不能改写原聊天目标');
         assert.equal(await view.evaluate(() => window.__commonQA.deliveries.length), 2);
         await native(['-Handle',String(handles.menu),'-Screenshot',path.join(evidence, 'menu-' + name + '.png')]);
         const w = windowOf(await inspect(), 'menu'); assert.equal(w.appWindow, false);

@@ -21,16 +21,16 @@ export function CloudCenter() {
   const [targets, setTargets] = useState<{ commands?: Location; knowledge?: Location }>({});
   const [visited, setVisited] = useState({ commands: -1, knowledge: -1 });
   const [error, setError] = useState('');
-  const online = !!(status.companyFiles || status.cloudCommands) && !!status.user && !status.offline && !status.user.disabled && !status.user.mustChangePassword;
-  const support = online && workspace?.epoch === epoch ? workspace : undefined;
+  const authorized = !!(status.companyFiles || status.cloudCommands) && !!status.user && !status.user.disabled && !status.user.mustChangePassword;
+  const support = authorized && workspace?.epoch === epoch ? workspace : undefined;
   useEffect(() => {
     let live = true;
     setError('');
-    if (online) void call<Workspace | null>('cloud_workspace', { sessionEpoch: epoch }).then(info => {
+    if (authorized) void call<Workspace | null>('cloud_workspace', { sessionEpoch: epoch }).then(info => {
       if (live) setWorkspace(info ? { ...info, epoch } : undefined);
     }).catch(e => { if (live) setError(String(e)); });
     return () => { live = false; };
-  }, [epoch, online]);
+  }, [epoch, authorized, status.offline]);
   const knowledge = support?.knowledge && (support.publicKnowledge || status.teams.length > 0);
   const commandTarget = targets.commands?.epoch === epoch ? targets.commands : undefined;
   const knowledgeTarget = targets.knowledge?.epoch === epoch ? targets.knowledge : undefined;
@@ -72,8 +72,8 @@ export function CloudCenter() {
       {commands && <Button variant="ghost" size="compact" role="tab" id="cloud-commands-tab" aria-controls="cloud-commands-panel" aria-selected={active === 'commands'} onClick={() => visit('commands')}>云命令</Button>}
       {knowledge && <Button variant="ghost" size="compact" role="tab" id="knowledge-tab" aria-controls="knowledge-panel" aria-selected={active === 'knowledge'} onClick={() => visit('knowledge')}>知识库</Button>}
     </div><span className="toolbar-spacer" /><span className="cloud-account">{status.user?.displayName || status.user?.username || status.username}</span>
-    {support?.web && <Button onClick={() => void call('open_cloud_workspace', { sessionEpoch: epoch }).catch(e => setError(String(e)))}>{status.user?.admin ? '管理后台' : '闪云网页版'}</Button>}
-    {status.user?.admin && <Button onClick={() => setPermissionsEpoch(epoch)}><Icon name="shield" />权限管理</Button>}</div>
+    {!status.offline && support?.web && <Button onClick={() => void call('open_cloud_workspace', { sessionEpoch: epoch }).catch(e => setError(String(e)))}>{status.user?.admin ? '管理后台' : '闪云网页版'}</Button>}
+    {status.user?.admin && <Button disabled={status.offline} onClick={() => setPermissionsEpoch(epoch)}><Icon name="shield" />权限管理</Button>}</div>
     {error && <p role="alert" className="company-message">{error}</p>}
     {status.user?.admin && !status.cloudCommands && <p className="company-message">当前闪云版本不支持云命令，升级服务端后可用；云文件不受影响。</p>}
     <div className="cloud-module" role="tabpanel" id="cloud-files-panel" aria-labelledby="cloud-files-tab" hidden={active !== 'files'}>{loaded ? <CompanyFilesPanel key={epoch} status={status} active={active === 'files'} /> : <DataSkeleton kind="files" label="正在读取闪云账号…" />}</div>

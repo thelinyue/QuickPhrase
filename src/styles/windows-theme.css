@@ -149,30 +149,25 @@
 :root[data-theme="windows"] .row-copy > :is(.row-shortcut,.row-origin) { background: var(--windows-tag); color: var(--windows-tag-ink); }
 /* 滚动条热区保持固定，悬停只加宽色条，避免列表重排。 */
 @media (forced-colors: none) {
-  :root[data-theme="windows"] :is(.content-list, #search-results, .quick-search-results) { scrollbar-width: auto; scrollbar-color: auto; }
-  :root[data-theme="windows"] :is(.content-list, #search-results, .quick-search-results)::-webkit-scrollbar { width: 10px; }
-  :root[data-theme="windows"] :is(.content-list, #search-results, .quick-search-results)::-webkit-scrollbar-thumb {
+  :root[data-theme="windows"] :is(.content-list, #search-results) { scrollbar-width: auto; scrollbar-color: auto; }
+  :root[data-theme="windows"] :is(.content-list, #search-results)::-webkit-scrollbar { width: 10px; }
+  :root[data-theme="windows"] :is(.content-list, #search-results)::-webkit-scrollbar-thumb {
     background: var(--windows-scroll); background-clip: padding-box; border: 3px solid transparent; border-radius: 10px;
   }
-  :root[data-theme="windows"] :is(.content-list, #search-results, .quick-search-results)::-webkit-scrollbar-thumb:hover {
+  :root[data-theme="windows"] :is(.content-list, #search-results)::-webkit-scrollbar-thumb:hover {
     border-inline-width: 1px 2px; background-color: var(--theme-muted);
   }
 }
-:root[data-theme="windows"] :is(.quick-search-results, #search-results) .content-row { margin-inline: 0; padding-inline: 5px 11px; border-radius: 0; }
-:root[data-theme="windows"] :is(.quick-search-results, #search-results) .content-row.selected { --theme-send: var(--theme-accent); }
+:root[data-theme="windows"] #search-results .content-row { margin-inline: 0; padding-inline: 5px 11px; border-radius: 0; }
+:root[data-theme="windows"] #search-results .content-row.selected { --theme-send: var(--theme-accent); }
 :root[data-theme="windows"] :is(.shortcut-dialog, .variable-dialog) { border-color: var(--theme-control-line); }
 :root[data-theme="windows"] .shortcut-fields :is(input,select) { background: var(--windows-control); }
 :root[data-theme="windows"] .shortcut-fields :is(input,select):focus-visible { background: var(--theme-hover); }
-:root[data-theme="windows"] :is(.main-floating-tools #search-bar, .common-phrases, .quick-search-bar > input) { border-radius: 8px; }
+:root[data-theme="windows"] :is(.main-floating-tools #search-bar, .common-phrases) { border-radius: 8px; }
 :root[data-theme="windows"] .main-floating-tools #search-bar { padding-inline: 11px; border-color: var(--theme-control-line); }
 :root[data-theme="windows"] .main-floating-tools #search-bar > svg { display: none; }
 :root[data-theme="windows"] .main-floating-tools #search-bar:focus-within { border-color: var(--theme-accent); box-shadow: inset 0 -1px var(--theme-accent); }
-:root[data-theme="windows"] .quick-search-window { background: var(--theme-panel); }
 :root[data-theme="windows"] .common-phrases.compact { background: var(--windows-solid); }
-:root[data-theme="windows"] .quick-search-bar > input:focus-visible {
-  background: var(--windows-control); border-color: var(--theme-line); border-bottom-color: var(--theme-accent);
-  box-shadow: inset 0 -1px var(--theme-accent);
-}
 :root[data-theme="windows"] :is(.main-floating-tools .common-phrases, .main-floating-tools > .search-bar, .main-floating-tools > .main-search-history, .main-search-content .list-area > .search-panel) {
   background: transparent; backdrop-filter: none; box-shadow: none;
 }
@@ -223,10 +218,10 @@
   --theme-panel: transparent;
   --theme-brand: transparent;
 }
-:root[data-theme="windows"][data-native-acrylic] :is(.client-window, .minimized-float, .loading-screen, .quick-search-window, .phrase-preview-window, .common-menu-window, .shortcut-candidates-window, .search-history-confirm, .shortcut-dialog) {
+:root[data-theme="windows"][data-native-acrylic] :is(.client-window, .minimized-float, .loading-screen, .phrase-preview-window, .common-menu-window, .shortcut-candidates-window, .search-history-confirm, .shortcut-dialog) {
   background: var(--windows-acrylic);
 }
-:root[data-theme="windows"][data-native-acrylic] :is(.standard-titlebar, .shortcut-candidates-window > header, .recycle-action > header, .search-history-confirm > header, .quick-search-results, .common-phrases.compact, .common-dock .search-bar, .shortcut-candidates-list > button:not([aria-selected="true"], :hover, :focus-visible)) {
+:root[data-theme="windows"][data-native-acrylic] :is(.standard-titlebar, .shortcut-candidates-window > header, .recycle-action > header, .search-history-confirm > header, .common-phrases.compact, .common-dock .search-bar, .shortcut-candidates-list > button:not([aria-selected="true"], :hover, :focus-visible)) {
   background: transparent;
 }
 :root[data-theme="windows"][data-native-acrylic] :is(.settings-sidebar, .client-window > footer, .management-pagination, .member-users th) {
@@ -341,10 +336,10 @@
   background: transparent;
 }
 :root[data-theme="windows"][data-native-acrylic] :is(.content-row.selected:not([data-action]), .file-row.selected .row-title) { --theme-send: var(--glass-ink); color: var(--glass-ink); }
-:root[data-theme="windows"][data-native-acrylic] :is(.common-phrase-list, .quick-search-history) button[aria-selected="true"] {
+:root[data-theme="windows"][data-native-acrylic] .common-phrase-list button[aria-selected="true"] {
   border-color: var(--theme-accent); font-weight: 600;
 }
-:root[data-theme="windows"][data-native-acrylic] :is(.common-phrase-list, .quick-search-history) button:enabled:hover { background: transparent; border-color: var(--theme-accent); }
+:root[data-theme="windows"][data-native-acrylic] .common-phrase-list button:enabled:hover { background: transparent; border-color: var(--theme-accent); }
 :root[data-theme="windows"][data-native-acrylic] .short-wrap:has([data-common]:focus-visible)::before { background: var(--windows-flyout); }
 /* 没有复选框的列表用短标记区分已选行，始终保留键盘焦点反馈和正文原色。 */
 :root[data-theme="windows"][data-native-acrylic] :is(.content-row.selected:not([data-drop]), .command-list-row.selected, .common-sort-list button[aria-selected="true"], .shortcut-candidates-list button[aria-selected="true"], .recycle-list button[aria-selected="true"], .clipboard-input [role="option"][aria-selected="true"]) {

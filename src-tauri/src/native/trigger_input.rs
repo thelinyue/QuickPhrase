@@ -12,14 +12,11 @@ pub struct TriggerInput {
     pub(super) events: Vec<KeyEvent>,
     context: (i64, i64),
     anchor: Anchor,
-    #[cfg(windows)]
-    qt_trigger: Option<super::ding_talk::SearchTrigger>,
     valid: Arc<AtomicBool>,
     caret: Arc<Mutex<Option<(i32, i32)>>>,
     tracking: Arc<AtomicBool>,
     pub(crate) matched_at: Instant,
     pub(crate) clipboard_sequence: Option<u32>,
-    pub(crate) search_punctuation: bool,
 }
 
 #[derive(Clone)]
@@ -31,14 +28,6 @@ struct Anchor {
 }
 
 impl TriggerInput {
-    pub(crate) fn record_key(&mut self, key: u32, down: bool) {
-        self.events.push(KeyEvent {
-            key,
-            down,
-            extended: false,
-        });
-        self.matched_at = Instant::now();
-    }
     pub fn invalidate(&self) {
         self.valid.store(false, Ordering::Release);
     }
@@ -100,41 +89,6 @@ mod windows_input {
     }
 
     impl TriggerInput {
-        pub(crate) fn bind_search_caret(
-            &mut self,
-            target: crate::native::TargetContext,
-            caret: crate::native::SearchCaret,
-        ) -> Result<()> {
-            unsafe {
-                let expected = self.expected_text(&self.anchor)?;
-                self.qt_trigger = Some(caret.bind(target, &expected)?);
-            }
-            Ok(())
-        }
-
-        /// 先在改写剪贴板前核对，真正退格时再核对一次，避免等待期间误删已有斜杠。
-        pub(crate) fn check_search_range(&self) -> Result<()> {
-            if let Some(trigger) = &self.qt_trigger {
-                self.ensure_valid()?;
-                trigger.check(false)?;
-            }
-            Ok(())
-        }
-
-        /// 空搜索中的 Backspace 是用户明确撤回一个输入键，直接交回原输入队列处理。
-        /// 不切换输入法、不读写剪贴板，也不把一次回退扩展成整段草稿清理。
-        pub(crate) fn backspace(&self, mut check: impl FnMut() -> Result<()>) -> Result<()> {
-            check()?;
-            self.ensure_valid()?;
-            self.check_search_range()?;
-            self.tracking
-                .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
-                .map_err(|_| "本次触发输入已处理，请重新呼出搜索。")?;
-            super::super::clipboard::repeated_keys(VK_BACK, false, 1, || {
-                check()?;
-                self.ensure_valid()
-            })
-        }
         pub(crate) unsafe fn capture(context: (i64, i64), modifiers: u32) -> Self {
             let thread = GetWindowThreadProcessId(hwnd(context.1), None);
             let mut gui = GUITHREADINFO {
@@ -155,61 +109,32 @@ mod windows_input {
                 events: vec![],
                 context,
                 anchor,
-                qt_trigger: None,
                 valid: Arc::new(AtomicBool::new(true)),
                 caret: Arc::new(Mutex::new(None)),
                 tracking: Arc::new(AtomicBool::new(true)),
                 matched_at: Instant::now(),
                 clipboard_sequence: None,
-                search_punctuation: false,
             }
         }
 
         /// 与客服宝相同，先临时关闭输入法，让此前拼音和触发字母上屏，再清理本次输入。
         /// 标准 Edit 核对精确范围；企业微信自绘输入区按实际透传次数退格，包含长按重复。
         /// 中文数字可能选中此前拼音，无法核对范围的自绘输入区必须拒绝，不能猜测删除。
-        /// check(None) 核验投递上下文；check(Some(..)) 仅用于复制、核验已选中的触发斜杠。
         pub(crate) fn remove(
             &self,
             progress: &mut Option<&'static str>,
             ime: &mut Option<ImeSession>,
             verify_removal: bool,
-            mut check: impl FnMut(Option<&[u16]>) -> Result<()>,
+            mut check: impl FnMut() -> Result<()>,
         ) -> Result<()> {
             unsafe {
-                check(None)?;
+                check()?;
                 self.ensure_valid()?;
                 let anchor = &self.anchor;
                 let focus = hwnd(self.context.1);
                 let thread = GetWindowThreadProcessId(focus, None);
                 if GetKeyboardLayout(thread).0 as isize != anchor.layout {
                     return Err("输入法已切换，本次快捷键替换已停止，输入已保留。".into());
-                }
-                if let Some(trigger) = &self.qt_trigger {
-                    // 本次标点已由 Qt 文本范围确认上屏，不切换输入法、不借剪贴板读取选区。
-                    let count = self.expected_text(anchor)?.len();
-                    trigger.check(false)?;
-                    self.tracking
-                        .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
-                        .map_err(|_| "本次触发输入已处理，请重新呼出搜索。")?;
-                    *progress = Some("本次快捷键的退格操作已开始，请检查输入区");
-                    super::super::clipboard::repeated_keys(VK_BACK, false, count, || {
-                        check(None)?;
-                        self.ensure_valid()
-                    })?;
-                    let deadline = Instant::now() + Duration::from_millis(500);
-                    loop {
-                        check(None)?;
-                        self.ensure_valid()?;
-                        if trigger.check(true).is_ok() {
-                            *progress = Some("本次快捷键已清理");
-                            return Ok(());
-                        }
-                        if Instant::now() >= deadline {
-                            return Err("无法核对钉钉标点清理后的输入位置，已停止粘贴。".into());
-                        }
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
                 }
                 let point = anchor.point.ok_or(UNVERIFIABLE)?;
                 let standard = standard_edit(focus);
@@ -226,11 +151,6 @@ mod windows_input {
                 }
                 let session = ImeSession::capture(self, anchor)?;
                 let native = session.as_ref().is_some_and(|s| s.conversion & 1 != 0);
-                // 中文输入法可能把标点转换成另一字符；未知控件无法核对正文，不能猜测退格。
-                let verify_slash = self.search_punctuation && native && !standard;
-                if verify_slash && !expected.iter().all(|c| *c == b'/' as u16) {
-                    return Err("当前输入法的标点无法安全核对，已保留草稿。请改用 F 键或 Ctrl／Alt 搜索快捷键。".into());
-                }
                 if native
                     && (anchor.layout as u16 != 0x0804
                         || (!standard
@@ -250,67 +170,20 @@ mod windows_input {
                     }
                 }
                 *ime = session;
-                check(None)?;
+                check()?;
                 self.ensure_valid()?;
                 // 后续操作主动移动光标，停止被动追踪；同时把清理作为一次性操作认领。
-                // 即使失败后原浮窗还未失焦关闭，重复请求也不能再次退格原草稿。
                 self.tracking
                     .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
-                    .map_err(|_| "本次快捷键已开始清理，不能重复执行。请重新呼出搜索。")?;
+                    .map_err(|_| "本次快捷键已开始清理，不能重复执行。请重新触发快捷键。")?;
                 if let Some(session) = ime {
-                    check(None)?;
+                    check()?;
                     self.ensure_valid()?;
                     *progress = Some("输入法临时关闭操作已开始，此前拼音可能已上屏");
-                    session.close(|| check(None))?;
+                    session.close(&mut check)?;
                 }
-                check(None)?;
+                check()?;
                 self.ensure_valid()?;
-                if verify_slash {
-                    // 自绘输入区在非空选区中可能仍报告右端光标，不能用它判断选区起点。
-                    // 先复制核对字符，再收起选区分别验证两端；全部通过后才允许退格。
-                    let before = caret_position(focus)?;
-                    if before == point {
-                        return Err("触发输入未形成可核验的斜杠，草稿已保留。".into());
-                    }
-                    *progress = Some("本次触发范围的选区核验已开始，尚未清理草稿");
-                    super::super::clipboard::select_characters(VK_LEFT, expected.len(), || {
-                        check(None)?;
-                        self.ensure_valid()
-                    })?;
-                    check(Some(&expected))?;
-                    // 反向走完同样的选择步数回到右端，避免控件对普通方向键收起选区的
-                    // 行为不同（有的停在边界，有的继续移动一个字符）。此时再核验插入点。
-                    super::super::clipboard::select_characters(VK_RIGHT, expected.len(), || {
-                        check(None)?;
-                        self.ensure_valid()
-                    })?;
-                    wait_caret(focus, before, || {
-                        check(None)?;
-                        self.ensure_valid()
-                    })?;
-                    super::super::clipboard::repeated_keys(VK_LEFT, false, expected.len(), || {
-                        check(None)?;
-                        self.ensure_valid()
-                    })?;
-                    wait_caret(focus, point, || {
-                        check(None)?;
-                        self.ensure_valid()
-                    })?;
-                    // 已收起到左端，按实际字符数回到原插入位置；不重新选择或重试删除。
-                    super::super::clipboard::repeated_keys(
-                        VK_RIGHT,
-                        false,
-                        expected.len(),
-                        || {
-                            check(None)?;
-                            self.ensure_valid()
-                        },
-                    )?;
-                    wait_caret(focus, before, || {
-                        check(None)?;
-                        self.ensure_valid()
-                    })?;
-                }
                 let range = standard
                     .then(|| -> Result<_> {
                         let before = text(focus)?;
@@ -332,7 +205,7 @@ mod windows_input {
                 if !standard || native {
                     *progress = Some("本次快捷键的退格操作已开始，请检查输入区");
                     super::super::clipboard::repeated_keys(VK_BACK, false, expected.len(), || {
-                        check(None)?;
+                        check()?;
                         self.ensure_valid()
                     })?;
                     *progress = Some("本次快捷键的退格已提交");
@@ -341,7 +214,7 @@ mod windows_input {
                         after.extend_from_slice(&before[caret..]);
                         // 系统输入尚在排队时只等待核验结果，不能因暂未生效补发退格。
                         for _ in 0..25 {
-                            check(None)?;
+                            check()?;
                             self.ensure_valid()?;
                             let actual = text(focus)?;
                             let current = selection(focus)?;
@@ -353,11 +226,11 @@ mod windows_input {
                         }
                         return Err("无法确认快捷键清理结果，已停止后续粘贴。".into());
                     }
-                    if verify_removal && (verify_slash || !native) {
-                        // 已验证的斜杠和非组字双键必须先退回起点，避免粘贴覆盖触发范围外的内容。
+                    if verify_removal && !native {
+                        // 非组字双键必须先退回起点，避免粘贴覆盖触发范围外的内容。
                         // 只等待实际结果，超时不补退格，也不向原草稿回填内容。
                         wait_caret(focus, point, || {
-                            check(None)?;
+                            check()?;
                             self.ensure_valid()
                         })?;
                         *progress = Some("本次快捷键已清理");
@@ -367,25 +240,25 @@ mod windows_input {
                     // 再提交 Ctrl+V。期间不回放、补退格或重试已提交的操作。
                     for _ in 0..5 {
                         std::thread::sleep(Duration::from_millis(20));
-                        check(None)?;
+                        check()?;
                         self.ensure_valid()?;
                     }
                     message(focus, WM_NULL, 0, 0)?;
                     return Ok(());
                 }
                 let (before, start, caret) = range.unwrap();
-                check(None)?;
+                check()?;
                 self.ensure_valid()?;
                 // 选择消息超时也可能已生效，先标记步骤，失败后必须报告中断。
                 *progress = Some("本次快捷键的选区操作已开始，请检查输入区");
                 message(focus, EM_SETSEL, start, caret as isize)?;
-                check(None)?;
+                check()?;
                 self.ensure_valid()?;
                 let selected = message(focus, EM_GETSEL, 0, 0)? as u32;
                 if selected != ((caret as u32) << 16 | start as u32) || text(focus)? != before {
                     return Err("输入内容或选区已变化，已停止清理。".into());
                 }
-                check(None)?;
+                check()?;
                 self.ensure_valid()?;
                 *progress = Some("本次快捷键的清理操作已开始，请检查输入区");
                 message(focus, WM_CLEAR, 0, 0)?;
@@ -395,7 +268,7 @@ mod windows_input {
                     return Err("无法确认快捷键清理结果，已停止后续粘贴。".into());
                 }
                 *progress = Some("本次快捷键已清理");
-                check(None)?;
+                check()?;
                 self.ensure_valid()
             }
         }
@@ -416,14 +289,11 @@ mod windows_input {
             state[VK_CAPITAL.0 as usize] = u8::from(anchor.caps);
             let layout = HKL(anchor.layout as *mut _);
             let mut text = vec![];
-            for event in self.events.iter().filter(|e| {
-                e.down
-                    && ((0x30..=0x5a).contains(&e.key)
-                        || (self.search_punctuation
-                            && shanyu_team_model::search_shortcut::PUNCTUATION
-                                .iter()
-                                .any(|(_, key)| *key == e.key)))
-            }) {
+            for event in self
+                .events
+                .iter()
+                .filter(|e| e.down && (0x30..=0x5a).contains(&e.key))
+            {
                 if GetAsyncKeyState(event.key as i32) < 0 {
                     return Err("请松开快捷键后重新选择候选，输入已保留。".into());
                 }
@@ -441,9 +311,6 @@ mod windows_input {
         }
 
         pub(crate) fn caret_restored(&self) -> bool {
-            if let Some(trigger) = &self.qt_trigger {
-                return trigger.check(false).is_ok();
-            }
             let position = unsafe { caret_position(hwnd(self.context.1)) };
             position.is_ok_and(|point| {
                 self.caret
@@ -456,10 +323,8 @@ mod windows_input {
         /// 透传输入进入目标队列后记录停稳的系统光标；继续输入、鼠标和方向键另由钩子失效。
         /// 共享记录也覆盖候选选定后等待下载期间的程序化光标移动，不读取聊天正文。
         pub(crate) fn observe_caret(&self) {
-            if self.qt_trigger.is_some()
-                || !self.tracking.load(Ordering::Acquire)
-                || self.matched_at.elapsed()
-                    < Duration::from_millis(if self.search_punctuation { 16 } else { 50 })
+            if !self.tracking.load(Ordering::Acquire)
+                || self.matched_at.elapsed() < Duration::from_millis(50)
             {
                 return;
             }
@@ -609,7 +474,7 @@ mod windows_input {
             || gui.hwndFocus != focus
             || gui.hwndCaret != focus
         {
-            return Err("无法核对触发斜杠的系统光标，草稿已保留。".into());
+            return Err("无法核对触发字符的系统光标，草稿已保留。".into());
         }
         Ok((gui.rcCaret.left, gui.rcCaret.top))
     }
@@ -634,7 +499,7 @@ mod windows_input {
             // 这里只查询系统光标，短间隔减少串行空等，超时仍为 500ms。
             std::thread::sleep(Duration::from_millis(5));
         }
-        Err("触发斜杠的选区位置不符，已停止发送，草稿已保留。".into())
+        Err("触发字符的选区位置不符，已停止发送，草稿已保留。".into())
     }
 
     unsafe fn message(focus: HWND, kind: u32, w: usize, l: isize) -> Result<usize> {

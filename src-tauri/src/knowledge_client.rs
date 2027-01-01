@@ -1,4 +1,4 @@
-//! 知识只在线读取。账号、团队生命周期与成员版本全部匹配才交付结果，不写入共享话术离线缓存。
+//! 优先读取同步快照，旧服务沿用在线读取。账号、团队生命周期与成员版本全部匹配才交付结果，不写入共享话术离线缓存。
 use super::*;
 use serde_json::Value;
 use tauri::State;
@@ -69,6 +69,16 @@ impl TeamClient {
 
 #[tauri::command]
 pub async fn cloud_workspace(state: State<'_, AppState>, session_epoch: u64) -> Result<Value> {
+    if state.teams.active()?.offline
+        && state
+            .teams
+            .cached_space(session_epoch, "public", "knowledge")?
+            .is_some()
+    {
+        return Ok(
+            serde_json::json!({"knowledge":true,"publicKnowledge":true,"teamCommands":true,"web":false}),
+        );
+    }
     let active = state.teams.workspace_session(session_epoch)?;
     let response = state
         .teams
@@ -101,11 +111,20 @@ pub async fn get_team_knowledge(
     article: Option<String>,
 ) -> Result<Value> {
     let client = &state.teams;
+    if let Some(data) = client.cached_articles(
+        session_epoch,
+        &team_id,
+        query.as_deref().unwrap_or_default(),
+        article.as_deref(),
+    )? {
+        return Ok(data);
+    }
     let ctx = client.knowledge_context(session_epoch, &team_id)?;
     let path = if let Some(id) = article {
         checked_id(&id)?;
         format!("teams/{team_id}/knowledge/{id}")
     } else {
+        client.check_online_query(session_epoch, query.as_deref().unwrap_or_default())?;
         let mut url = Url::parse("http://localhost").unwrap();
         url.query_pairs_mut()
             .append_pair("q", &query.unwrap_or_default());
@@ -131,6 +150,12 @@ pub async fn knowledge_file(
     let _activity = crate::update_activity::Activity::enter()?;
     let client = &state.teams;
     checked_id(&id)?;
+    if let Some(bytes) = client
+        .cached_attachment(session_epoch, &team_id, &id, size, path.as_deref())
+        .await?
+    {
+        return Ok(tauri::ipc::Response::new(bytes));
+    }
     let ctx = client.knowledge_context(session_epoch, &team_id)?;
     let response = client
         .response(
@@ -186,44 +211,4 @@ pub async fn knowledge_file(
     }
     client.check_knowledge(&ctx, &client.inner.lock().unwrap())?;
     Ok(tauri::ipc::Response::new(preview))
-}
-
-#[tauri::command]
-pub async fn search_cloud_catalog(
-    state: State<'_, AppState>,
-    session_epoch: u64,
-    query: String,
-    kind: String,
-) -> Result<Value> {
-    let client = &state.teams;
-    let active = client.workspace_session(session_epoch)?;
-    if !matches!(kind.as_str(), "knowledge" | "command" | "all") {
-        return Err("搜索范围无效。".into());
-    }
-    let mut url = Url::parse("http://localhost").unwrap();
-    url.query_pairs_mut()
-        .append_pair("kind", if kind == "all" { "desktop" } else { &kind })
-        .append_pair("q", &query);
-    let path = format!("workspace/search?{}", url.query().unwrap());
-    let results = client
-        .request::<Value>(&active, Method::GET, &path, None)
-        .await;
-    let current = client.workspace_session(session_epoch)?;
-    let versions = |a: &Active| {
-        a.authorization
-            .teams
-            .iter()
-            .map(|t| (t.team_id.clone(), t.lifecycle_version, t.membership_version))
-            .collect::<Vec<_>>()
-    };
-    if versions(&active) != versions(&current)
-        || active.authorization.user.cloud_command_permissions
-            != current.authorization.user.cloud_command_permissions
-    {
-        return Err("团队或命令权限已变化，请重新搜索。".into());
-    }
-    match results {
-        Err(e) if e.starts_with("404:") => Ok(serde_json::json!([])),
-        other => other,
-    }
 }

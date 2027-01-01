@@ -2,7 +2,7 @@
 import { searchHitKey, type SearchHit, type CloudSearchHit } from './types';
 import { revealSelectedRow, WindowedRows } from './WindowedRows';
 
-/** 两处搜索共用先话术后文件的顺序；选中、编号和投递均使用该顺序，组内保持查询顺序。 */
+/** 搜索结果先话术后文件的顺序；选中、编号和投递均使用该顺序，组内保持查询顺序。 */
 export const orderSearchResults = <T extends SearchHit>(hits: T[]) => [...hits.filter(hit => hit.kind === 'phrase'), ...hits.filter(hit => hit.kind === 'file')];
 
 export function SearchResults<T extends SearchHit | CloudSearchHit>({ results, selectedIndex, renderRow, onPhraseRange, doubleLine }: {
@@ -13,7 +13,7 @@ export function SearchResults<T extends SearchHit | CloudSearchHit>({ results, s
   const firstGroup = useRef<HTMLDivElement>(null);
   const selectedKey = results[selectedIndex] && searchHitKey(results[selectedIndex]);
   useLayoutEffect(() => {
-    revealSelectedRow(firstGroup.current?.closest('#search-results, .quick-search-results') ?? null, selectedIndex);
+    revealSelectedRow(firstGroup.current?.closest('#search-results') ?? null, selectedIndex);
   }, [selectedKey, selectedIndex, doubleLine]);
   const groups: { label: string; count: number; offset: number }[] = [];
   const labels = { phrase: '话术', file: '文件', knowledge: '知识', command: '命令' };

@@ -110,7 +110,7 @@
 .dragging-order .group-heading { position: relative; }
 .group-edit svg { width: 16px; height: 16px; }
 /* 原生投递按 .row-send 的实测矩形命中。序号、折翼和反馈叠在同一位置，只切换绘制。 */
-.content-list, #search-results, .quick-search-results { --list-row-height: max(26px, calc(var(--phrase-size) + 12px)); }
+.content-list, #search-results { --list-row-height: max(26px, calc(var(--phrase-size) + 12px)); }
 /* 虚拟列表按分组行高计算占位。缺标题或正文时居中显示已有内容，仍保留相同的点击高度。 */
 .content-list[data-double-line], .search-result-group[data-double-line] {
   --title-height: calc(var(--phrase-size) + 5px);
@@ -509,8 +509,12 @@ button[role="option"]:focus-visible:not([aria-selected="true"]) { background: va
 }
 .content-row:focus-visible:not(.selected) { background: var(--theme-hover); }
 .search-group-title { position: sticky; top: 0; z-index: 1; background: var(--theme-surface); }
-#search-results, .quick-search-results { scroll-padding-top: 30px; }
+#search-results { scroll-padding-top: 30px; }
 
 .content-row .row-copy-button { flex: 0 0 24px; width: 24px; height: 24px; visibility: hidden; }
 .content-row:is(:hover,:focus-within,.selected) .row-copy-button { visibility: visible; }
 .main-footer .footer-spacer { text-overflow: ellipsis; }
+
+#search-results .search-resource { width: calc(100% - 10px); height: var(--list-row-height); gap: 8px; justify-content: flex-start; padding-inline: 8px; }
+.search-resource .row-title { text-align: left; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.search-resource .row-source { max-width: 32%; overflow: hidden; text-overflow: ellipsis; }

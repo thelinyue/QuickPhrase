@@ -28,6 +28,11 @@ const control = async (command, args = {}) => {
 // 底栏随吸附目标按需创建，重新启用后须取得新句柄，预览专项无需创建底栏。
 const nativeHandle = async title => JSON.parse((await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(repo, 'tests/native-driver.ps1'), '-ProcessId', String(app.pid), '-Title', title], { windowsHide: true, encoding: 'utf8' })).stdout).handle;
 const inspect = async () => {
+  const popup = context?.pages().find(p => p.url().includes('#phrase-preview'));
+  if (popup !== preview) {
+    previewHandle = popup ? await nativeHandle('话术预览 · 闪语') : undefined;
+    preview = popup;
+  }
   const current = context?.pages().find(p => p.url().includes('#common-dock'));
   if (current !== barPage) {
     barHandle = current ? await nativeHandle('常用短语 · 闪语') : undefined;
@@ -46,12 +51,17 @@ const invoke = (cmd, args = {}, view = page) => view.evaluate(({ cmd, args }) =>
 const check = async (name, fn) => { if (previewOnly && !['重新开启吸附', '首次短文预览', '快速掠过', '鼠标进入浮层', '屏幕右下边缘'].some(prefix => name.startsWith(prefix))) return; await fn(); results.push({ name, passed: true }); console.log('通过：' + name); };
 const row = id => page.locator('[data-row="' + id + '"]').first();
 async function hover(locator, view = page, handle = mainHandle) {
-  const box = await locator.boundingBox(), state = windowOf(await inspect(), handle), scale = state.dpi / 96;
-  const x = box.x + Math.min(box.width - 8, 110), y = box.y + box.height / 2;
+  // 行标题和空白区不触发悬停，只取未被省略号裁掉的正文范围。
+  const box = view === page ? await locator.locator('[data-preview-text]').evaluate(el => {
+    const text = el.getBoundingClientRect(), clip = el.parentElement.getBoundingClientRect();
+    return { x: text.x, y: text.y, width: Math.min(text.right, clip.right) - text.x, height: text.height };
+  }) : await locator.boundingBox();
+  const state = windowOf(await inspect(), handle), scale = state.dpi / 96;
+  const x = box.x + Math.min(box.width / 2, 110), y = box.y + box.height / 2;
   await control('pointer', { x: Math.round(state.client.x + x * scale), y: Math.round(state.client.y + y * scale) });
   await view.mouse.move(x, y);
 }
-const popupVisible = async () => windowOf(await inspect(), previewHandle).visible;
+const popupVisible = async () => !!windowOf(await inspect(), previewHandle)?.visible;
 async function focusHost() {
   await control('focus');
   if ((await inspect()).foreground !== hostHandle) {
@@ -69,7 +79,7 @@ try {
   context = browser.contexts()[0]; context.setDefaultTimeout(6000);
   page = await poll(() => context.pages().find(p => !new URL(p.url()).hash), '主窗口页面');
   await page.locator('.main-window').waitFor();
-  preview = await poll(() => context.pages().find(p => p.url().includes('#phrase-preview')), '预览窗口页面');
+  assert.ok(!context.pages().some(p => p.url().includes('#phrase-preview')), '首次悬停前不应常驻预览窗口');
   await page.evaluate(() => {
     const original = window.fetch.bind(window); window.__hoverQA = []; window.__hoverEvents = [];
     window.fetch = (input, init) => { const url = new URL(typeof input === 'string' ? input : input.url); if (url.hostname === 'ipc.localhost' && url.pathname.includes('phrase_preview')) window.__hoverQA.push({ command: url.pathname, args: JSON.parse(init.body), time: performance.now() }); return original(input, init); };
@@ -80,7 +90,7 @@ try {
     window.addEventListener('resize', () => { window.__hoverEvents.push({ type: 'resize', width: innerWidth, height: innerHeight, time: performance.now() }); });
   });
   // 句柄只通过指定进程和固定标题读取，不查找或操作正式客户端。
-  mainHandle = await nativeHandle('闪语'); previewHandle = await nativeHandle('话术预览 · 闪语');
+  mainHandle = await nativeHandle('闪语');
   const initial = await invoke('get_library'); assert.equal(initial.dataDir, path.join(evidence, 'data'));
   // 点击分类的原生验收也需要真实分类，必须在几何专项开始前准备，避免点到新增按钮。
   await invoke('mark_usage_guide_shown');
@@ -88,7 +98,7 @@ try {
   const phraseRoot = initial.categories.find(category => category.kind === 'phrase' && !category.parentId)?.id
     ?? await invoke('save_category', { category: { id: '', name: '常用', kind: 'phrase', parentId: null, position: 0, background: '' } });
   await page.locator('.category-tabs button:not(.add-category)').first().waitFor();
-  const settings = { ...initial.settings, windowsTheme: true, appearance: 'light', startup: false, dock: false, autoHide: false, pinned: false, dockCommon: false, dockSearch: false, customHotkeys: false, searchHotkey: '8', quickSearchHotkey: '', windowHotkey: '9', commonHotkey: '0' };
+  const settings = { ...initial.settings, windowsTheme: true, appearance: 'light', startup: false, dock: false, autoHide: false, pinned: false, dockCommon: false, dockSearch: false, customHotkeys: false, searchHotkey: '8', windowHotkey: '9', commonHotkey: '0' };
   await poll(async () => { try { await invoke('save_settings', { settings }); return true; } catch (error) { if (!String(error).includes('服务尚未启动')) throw error; return false; } }, '原生设置服务');
   await check('Alt导航松键后上下键导航搜索结果，不误唤起Windows系统菜单', async () => {
     const nativeKey = async (key, args = [], target = mainHandle) => JSON.parse((await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(repo, 'tests/native-driver.ps1'), '-Action', 'key', '-Handle', String(target), '-Key', String(key), ...args], { windowsHide: true, encoding: 'utf8' })).stdout);
@@ -396,7 +406,7 @@ try {
     await control('move', { x: original.left, y: original.top, width: original.right - original.left, height: original.bottom - original.top }); await delay(180);
     await invoke('save_settings', { settings });
   });
-  const images = await invoke('import_images', { paths: [path.join(repo, 'public/shanyu.png')] });
+  const images = await invoke('import_images', { paths: [path.join(repo, 'public/quickphrase.png')] });
   const steps = '1、创建临时管理员账户，保留现有账户和数据。\n2、打开SSH服务，记录问题发生时间。\n3、提供识别码，保持网络连接。\n4、处理完成后删除临时账户并关闭SSH。\n';
   const savePhrase = (title, segments) => invoke('save_phrase', { phrase: { id: '', rootId: phraseRoot, groupId: null, title, color: '', background: '', shortcut: '', position: 0, segments }, afterId: null });
   const attachment = path.join(evidence, '排查说明.txt');
@@ -420,6 +430,8 @@ try {
     await follow(true); await poll(checkFollowing, '首次吸附');
     for (const offset of [40, 80]) {
       await follow(false); await poll(async () => !await checkFollowing(), '取消吸附');
+      // 隔离宿主当前在前台，模拟用户从该进程发起唤起时的前台授权。
+      await control('allow-foreground', { processId: app.pid });
       await invoke('window_action', { action: 'show' });
       await poll(async () => (await inspect()).foreground === mainHandle, '闪语保持前台');
       await control('move', { x: hostRect.left - offset, y: hostRect.top, width: 600, height: 540 });
@@ -450,7 +462,7 @@ try {
     assert.equal(state.foreground, foreground); assert.equal(popup.noActivate, true);
     const scale = popup.dpi / 96;
     assert.equal(popup.rect.left - state.cursor.x, Math.round(12 * scale));
-    const anchor = await row(longId).boundingBox();
+    const anchor = await row(longId).locator('[data-preview-text]').boundingBox();
     const below = Math.max(state.cursor.y + Math.round(16 * scale), main.client.y + (anchor.y + anchor.height) * scale + 1);
     assert.ok(Math.abs(popup.rect.top - below) <= 1);
     assert.ok(await preview.evaluate(() => innerWidth > 300 && innerWidth <= 360 && document.documentElement.scrollWidth <= innerWidth));

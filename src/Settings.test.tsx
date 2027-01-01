@@ -126,7 +126,7 @@ describe('常用设置贴边隐藏与发送间隔', () => {
     await screen.findByText('一级分类区域高度应为31—200的整数。'); expect(document.activeElement).toBe(input);
     await act(async () => closingWindow.handler!({ preventDefault: vi.fn() })); expect(closingWindow.close).not.toHaveBeenCalled();
     fireEvent.change(input, { target: { value: '111' } }); fireEvent.click(screen.getByRole('button', { name: '快捷键' }));
-    await screen.findByLabelText('主窗口搜索快捷键'); expect(savedSettings.categoryHeight).toBe(111);
+    await screen.findByLabelText('搜索快捷键'); expect(savedSettings.categoryHeight).toBe(111);
   });
   it('贴边说明紧邻标签，默认开启互斥等待选项，关闭后保留等待值', async () => {
     render(<SettingsWindow library={{ ...library, settings }} initialTab="常用设置" />);
@@ -471,7 +471,7 @@ describe('十项序号与快捷键设置', () => {
     await screen.findByRole('alert'); await waitFor(()=>expect((screen.getByLabelText('发送序号1') as HTMLInputElement).value).toBe('Ctrl+2'));
     fireEvent.click(screen.getByRole('checkbox',{name:'开启序号快捷键'})); await waitFor(()=>expect((screen.getByRole('checkbox',{name:'开启序号快捷键'}) as HTMLInputElement).disabled).toBe(false));
     expect((screen.getByRole('checkbox',{name:'开启序号快捷键'}) as HTMLInputElement).checked).toBe(false);
-    const alt=screen.getByLabelText('主窗口搜索快捷键'); fireEvent.keyDown(alt,{key:'w',code:'KeyW',altKey:true});
+    const alt=screen.getByLabelText('搜索快捷键'); fireEvent.keyDown(alt,{key:'w',code:'KeyW',altKey:true});
     await waitFor(()=>expect((alt as HTMLInputElement).value).toBe('Alt+W'));
   });
   it('拒绝裸键，生效范围保留全局开关且不提供视频入口', async () => {
@@ -571,11 +571,11 @@ it('切换个人库清除上个库的失败输入草稿', async () => {
   const initial = { ...library, libraryId: 'a', settings: { ...library.settings, searchHotkey: 'Q' } };
   const view = render(<SettingsWindow library={initial} initialTab="快捷键" />);
   vi.mocked(call).mockRejectedValue(new Error('保存失败，请修改后重试。'));
-  const input = screen.getByLabelText('主窗口搜索快捷键');
+  const input = screen.getByLabelText('搜索快捷键');
   fireEvent.keyDown(input, { key: 'w', code: 'KeyW', altKey: true });
   await screen.findByRole('alert'); expect((input as HTMLInputElement).value).toBe('Alt+W');
   view.rerender(<SettingsWindow library={{ ...initial, libraryId: 'b', settings: { ...initial.settings, searchHotkey: 'E' } }} initialTab="快捷键" />);
-  await waitFor(() => expect((screen.getByLabelText('主窗口搜索快捷键') as HTMLInputElement).value).toBe('Alt+E'));
+  await waitFor(() => expect((screen.getByLabelText('搜索快捷键') as HTMLInputElement).value).toBe('Alt+E'));
 });
 
 it.each([['钉钉', true], ['企业微信', false]] as const)('允许取消最后一项%s并恢复吸附', async (name, ding) => {

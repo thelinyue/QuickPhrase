@@ -18,7 +18,6 @@ mod native;
 mod private_commands;
 mod private_local;
 mod private_sync;
-mod quick_search;
 mod recycle;
 mod search_history;
 mod search_history_confirm;
@@ -508,6 +507,24 @@ fn set_common_dock_height(
     *state.native.common_geometry.lock().unwrap() = (height, above_height);
     Ok(())
 }
+/// 预热只创建隐藏页面，不读取话术。显示时仍核对请求顺序、来源窗口和真实鼠标位置。
+#[tauri::command]
+async fn warm_phrase_preview(window: tauri::Window) -> Result<()> {
+    if !matches!(window.label(), "main" | "common-dock") {
+        return Err("当前窗口不能准备话术预览。".into());
+    }
+    let app = window.app_handle().clone();
+    window
+        .run_on_main_thread(move || {
+            let native = &app.state::<AppState>().native;
+            if native.preview_allowed() {
+                if let Err(e) = native.ensure_preview() {
+                    log::warn!("准备话术预览失败：{e}");
+                }
+            }
+        })
+        .map_err(|_| "无法准备话术预览。".to_owned())
+}
 /// 浮层只接受列表窗口的悬停请求，内容从本地库按 ID 读取，前端不能伪造发送或修改数据。
 #[tauri::command]
 async fn show_phrase_preview(
@@ -517,7 +534,7 @@ async fn show_phrase_preview(
     anchor: native::PreviewAnchor,
     source: Option<String>,
 ) -> Result<()> {
-    if !["main", "common-dock", "quick-search"].contains(&window.label()) {
+    if !["main", "common-dock"].contains(&window.label()) {
         return Err("当前窗口不能打开话术预览。".into());
     }
     #[cfg(windows)]
@@ -540,9 +557,6 @@ async fn show_phrase_preview(
             let state = app.state::<AppState>();
             if state.native.preview.lock().unwrap().request != request {
                 return Ok(());
-            }
-            if window.label() == "quick-search" {
-                quick_search::check_preview_source(&state, &window)?;
             }
             let mut source = source;
             let phrase = if id.starts_with("member:") {
@@ -1387,10 +1401,6 @@ enum DeliveryOrigin<'a> {
     },
     Button(&'a str, u64),
     MainDock(Option<u64>),
-    QuickSearch {
-        session: &'a str,
-        library: &'a str,
-    },
 }
 
 /// 内部候选携带触发时的账号；普通点击沿用既有接口，投递仍统一取得发送锁并核验目标。
@@ -1453,7 +1463,6 @@ async fn deliver_content_checked(
     let label = match &origin {
         DeliveryOrigin::Shortcut(_) => "shortcut",
         DeliveryOrigin::MainDock(_) => "main",
-        DeliveryOrigin::QuickSearch { .. } => quick_search::LABEL,
         DeliveryOrigin::Recovery { label, .. }
         | DeliveryOrigin::RowClick { label, .. }
         | DeliveryOrigin::Window(label)
@@ -1471,7 +1480,6 @@ async fn deliver_content_checked(
         } => "吸附底栏短语",
         DeliveryOrigin::RowClick { .. } if kind == "common" => "主窗常用短语",
         DeliveryOrigin::RowClick { .. } => "主窗话术行",
-        DeliveryOrigin::QuickSearch { .. } => "快捷搜索",
         DeliveryOrigin::Recovery { .. } => "中断恢复",
         DeliveryOrigin::Window("sequence") => "序号快捷键",
         DeliveryOrigin::Window(_) => "窗口触发",
@@ -1488,11 +1496,7 @@ async fn deliver_content_checked(
         }
     }
     native::consume_delivery_key(trigger_key);
-    // 快捷搜索使用会话在触发时固定的窗口和控件；主窗口巡检的最近目标可能是过渡窗口。
-    // 实际还焦、等待和每次投递均由驱动核验该会话的 HWND、PID 和真实输入焦点。
-    let quick = matches!(origin, DeliveryOrigin::QuickSearch { .. });
-    if !quick && !docked && !button && state.native.target.lock().unwrap().as_ref() != Some(&target)
-    {
+    if !docked && !button && state.native.target.lock().unwrap().as_ref() != Some(&target) {
         return Err("目标上下文已变化，请重新聚焦输入区后返回闪语。".into());
     }
     let owner = app
@@ -1549,21 +1553,6 @@ async fn deliver_content_checked(
         );
         return Err(error);
     }
-    // 快捷搜索可能已经把前台交还给目标，失焦后浮窗会关闭。失败仍须能在主窗或底栏查看。
-    let quick_failure = |error: &str| {
-        if let (true, Some(library_id)) = (quick, &notice_library) {
-            state.delivery_notices.push(delivery_notice::Pending {
-                id: operation,
-                library_id: library_id.clone(),
-                session_epoch: notice_epoch,
-                origin: quick_search::LABEL.into(),
-                status: "failed".into(),
-                remaining: None,
-                message: error.to_owned(),
-            });
-            let _ = app.emit("delivery-notices-changed", ());
-        }
-    };
     let accepted = (|| -> Result<String> {
         Ok(match origin {
             DeliveryOrigin::RowClick { input_epoch, .. }
@@ -1587,14 +1576,6 @@ async fn deliver_content_checked(
                 )?)?;
                 label
             }
-            DeliveryOrigin::QuickSearch { session, library } => {
-                if notice_library.as_deref() != Some(library) || member_epoch != Some(notice_epoch)
-                {
-                    return Err("账号或个人库已切换，请重新呼出搜索。".into());
-                }
-                quick_search::accept_delivery(&state, session, guard.operation(), &mut driver)?;
-                quick_search::LABEL
-            }
         }
         .to_owned())
     })();
@@ -1604,7 +1585,6 @@ async fn deliver_content_checked(
             driver.diagnostic_context(),
             delivery::failure_reason(error)
         );
-        quick_failure(error);
     })?;
     let remote = id.starts_with("member:") || id.starts_with("team:");
     let selected_indices = recovery.map(|(_, indices)| indices);
@@ -1673,7 +1653,7 @@ async fn deliver_content_checked(
                 if state.native.main_dock_binding()? != Some((target.hwnd, target.pid)) {
                     return Err("主窗口吸附目标已变化，本次投递已停止。".into());
                 }
-            } else if !quick && state.native.target.lock().unwrap().as_ref() != Some(&target) {
+            } else if state.native.target.lock().unwrap().as_ref() != Some(&target) {
                 return Err("目标上下文已变化，请重新聚焦输入区后返回闪语。".into());
             }
             driver.check_preparation()
@@ -1834,7 +1814,6 @@ async fn deliver_content_checked(
             if let Some(form) = confirmation {
                 form.retain(&app);
             }
-            quick_failure(&error);
             return Err(error);
         }
     };
@@ -1904,10 +1883,6 @@ async fn deliver_content_checked(
                         .unwrap_or_else(|| "操作已停止。".into()),
                 ))
             }
-            Err(error) if quick => Some((
-                "interrupted".into(),
-                format!("{error}。请检查目标输入区后再操作。"),
-            )),
             _ => None,
         };
         if let Some((status, message)) = notice {
@@ -2704,7 +2679,7 @@ pub fn run() {
                 Ok(None) => {}
                 Err(error) => log::warn!("{error}"),
             }
-            // 先恢复本机和离线成员绑定。利用预览、搜索窗口创建的时间准备主窗数据。
+            // 先恢复本机和离线成员绑定。后台准备主窗数据。
             refresh_bindings(app.handle(), &app.state::<AppState>())
                 .map_err(std::io::Error::other)?;
             let preload = app.handle().clone();
@@ -2714,34 +2689,6 @@ pub fn run() {
             });
             updater::start_background(app.handle().clone());
             mcp::start(app.handle().clone());
-            // 无激活浮层可以滚动和关闭，查看正文不会替换当前聊天输入目标。
-            let preview = tauri::WebviewWindowBuilder::new(
-                app,
-                "phrase-preview",
-                tauri::WebviewUrl::App("index.html#phrase-preview".into()),
-            )
-            .title("话术预览 · 闪语")
-            .transparent(true)
-            .no_redirection_bitmap(true)
-            .background_color(tauri::window::Color(0, 0, 0, 0))
-            .inner_size(300.0, 160.0)
-            .decorations(false)
-            .shadow(false)
-            .resizable(false)
-            .skip_taskbar(true)
-            .focused(false)
-            .focusable(false)
-            .always_on_top(true)
-            .visible(false)
-            .general_autofill_enabled(false)
-            .browser_accelerator_keys(false)
-            .build()?;
-            let search =
-                quick_search::prepare_window(app.handle()).map_err(std::io::Error::other)?;
-            #[cfg(windows)]
-            for window in [&preview, &search] {
-                windows_theme::prepare(window, &settings);
-            }
             material_cache::wake(app.handle());
             native.start(app.handle()).map_err(std::io::Error::other)?;
             team_commands::start(app.handle());
@@ -2757,7 +2704,7 @@ pub fn run() {
             };
             let items = [
                 MenuItem::with_id(app, "toggle", "显示／隐藏闪语", true, None::<&str>)?,
-                MenuItem::with_id(app, "search", "搜索话术", true, None::<&str>)?,
+                MenuItem::with_id(app, "search", "搜索", true, None::<&str>)?,
                 MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?,
                 MenuItem::with_id(app, "exit", "退出闪语", true, None::<&str>)?,
             ];
@@ -2836,10 +2783,18 @@ pub fn run() {
         .on_window_event(|window, event| {
             variables::window_event(window, event);
             search_history_confirm::window_event(window, event);
-            quick_search::window_event(window, event);
             let sessions = window.state::<window_sessions::Sessions>();
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 sessions.destroyed(window.label());
+                if window.label() == "phrase-preview" {
+                    window
+                        .state::<AppState>()
+                        .native
+                        .preview
+                        .lock()
+                        .unwrap()
+                        .destroyed();
+                }
             }
             if let Some(state) = window.try_state::<AppState>() {
                 if window.label() == "settings" && matches!(event, tauri::WindowEvent::Destroyed) {
@@ -2919,10 +2874,6 @@ pub fn run() {
                 return handler(invoke);
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
-                quick_search::get_quick_search_session,
-                quick_search::resize_quick_search,
-                quick_search::close_quick_search,
-                quick_search::deliver_quick_search,
                 search_history_confirm::open_search_history_confirm,
                 search_history_confirm::close_search_history_confirm,
                 common_menu::open_common_menu,
@@ -2976,7 +2927,7 @@ pub fn run() {
                 private_commands::backup_private_server,
                 team_commands::get_team_status,
                 team::knowledge::cloud_workspace,
-                team::knowledge::search_cloud_catalog,
+                team::workspace::search_cloud_catalog,
                 team::knowledge::open_cloud_workspace,
                 team::knowledge::get_team_knowledge,
                 team::knowledge::knowledge_file,
@@ -3005,7 +2956,6 @@ pub fn run() {
                 team_commands::team_admin,
                 team_commands::backup_team_server,
                 team_commands::search_scoped_content,
-                team_commands::quick_phrase_rows,
                 member_commands::get_member_view,
                 member_commands::get_member_overview,
                 member_commands::save_member_share,
@@ -3036,6 +2986,7 @@ pub fn run() {
                 cancel_shortcut_candidates,
                 resize_shortcut_candidates,
                 set_common_dock_height,
+                warm_phrase_preview,
                 show_phrase_preview,
                 get_phrase_preview,
                 resize_phrase_preview,

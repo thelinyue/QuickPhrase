@@ -478,7 +478,6 @@ pub struct WindowsDriver {
     last_media: bool,
     trigger_input: Option<TriggerInput>,
     trigger_progress: Option<&'static str>,
-    preparation_window: Option<i64>,
     target_handed_off: bool,
     chat: bool,
     ding_talk: bool,
@@ -515,7 +514,6 @@ impl WindowsDriver {
             last_media: false,
             trigger_input: None,
             trigger_progress: None,
-            preparation_window: None,
             target_handed_off: false,
             chat: false,
             ding_talk: false,
@@ -736,22 +734,6 @@ impl WindowsDriver {
         }
         self.trigger_input = input;
     }
-    pub(crate) fn restrict_preparation_to(&mut self, window: i64) {
-        self.preparation_window = Some(window);
-    }
-    pub(crate) fn handoff_to_target(&mut self) -> Result<()> {
-        if self.target_handed_off {
-            return Err("搜索窗口已失焦，请重新呼出。".into());
-        }
-        if self.chat {
-            self.source = self.preparation_window;
-            self.activate_chat()?;
-        }
-        self.prepare()?;
-        self.target_handed_off = true;
-        Ok(())
-    }
-    /// 素材等待期间允许闪语保有焦点，但切到其他目标、新复制或停止后不能恢复旧窗口继续发送。
     pub(crate) fn check_preparation(&self) -> Result<()> {
         // 打开表单时，Windows 可能先清空前台，再交给 WebView。只在本次填写窗
         // 存活时容许该过渡，提交仍由 resume_from_form 核对真正的前台和原控件。
@@ -779,20 +761,10 @@ impl WindowsDriver {
         }
         self.check_clipboard()?;
         unsafe {
-            // 浮窗等待素材时仍须占据前台；用户手动切回企微不能冒充发送流程主动恢复焦点。
-            if self
-                .preparation_window
-                .is_some_and(|window| foreground != hwnd(window))
-            {
-                return Err("搜索窗口已失焦，本次投递已停止，请重新呼出。".into());
-            }
-            if self.chat
-                && self.preparation_window.is_none()
-                && self.source != Some(foreground.0 as i64)
-            {
+            if self.chat && self.source != Some(foreground.0 as i64) {
                 return Err("发送来源已失焦，本次投递已停止。".into());
             }
-            if self.preparation_window.is_some() || self.chat {
+            if self.chat {
                 let mut gui = GUITHREADINFO {
                     cbSize: size_of::<GUITHREADINFO>() as u32,
                     ..Default::default()
@@ -889,58 +861,6 @@ impl WindowsDriver {
                 )
                 .0 != 0
         }
-    }
-    /// 自绘输入区不暴露文字范围：只复制已选中的触发斜杠核验，不读取整段草稿。
-    /// 这是本次投递主动发起的复制，只有原目标持有的新序号可被认领；其他复制仍停止投递。
-    fn verify_trigger_selection(&mut self, expected: &[u16], formats: &Formats) -> Result<()> {
-        let previous = unsafe { GetClipboardSequenceNumber() };
-        keys(VK_C, true, || self.ensure_target())?;
-        let until = Instant::now() + Duration::from_millis(500);
-        while Instant::now() < until {
-            self.ensure_focus()?;
-            let sequence = unsafe { GetClipboardSequenceNumber() };
-            if sequence == previous {
-                std::thread::sleep(Duration::from_millis(5));
-                continue;
-            }
-            let lock =
-                ClipboardLock::open_for_delivery(hwnd(self.owner), || self.ensure_focus(), || {})?;
-            self.ensure_focus()?;
-            unsafe {
-                // 复制会先清空再写入，期间序号可以递增多次。以取得锁后的完整快照为准，
-                // 不能把复制尚未完成时观察到的中间序号误报成用户的新复制。
-                let sequence = GetClipboardSequenceNumber();
-                if sequence == previous
-                    || GetClipboardOwner().ok().map(|window| pid(window)) != Some(self.target.pid)
-                {
-                    return Err("检测到新的复制操作，已停止；新剪贴板内容已保留。".into());
-                }
-                let data =
-                    GetClipboardData(13).map_err(|_| "无法核对选中的触发斜杠，草稿已保留。")?;
-                let memory = HGLOBAL(data.0);
-                let bytes = GlobalSize(memory);
-                if bytes < 2 || bytes > (expected.len() + 16) * 2 || !bytes.is_multiple_of(2) {
-                    return Err("选中文字与触发斜杠不符，草稿已保留。".into());
-                }
-                let ptr = GlobalLock(memory);
-                if ptr.is_null() {
-                    return Err("无法读取选中的触发斜杠，草稿已保留。".into());
-                }
-                let text = std::slice::from_raw_parts(ptr as *const u16, bytes / 2);
-                let end = text.iter().position(|c| *c == 0);
-                let matches =
-                    end.is_some_and(|end| slash_selection_matches(&text[..end], expected));
-                let _ = GlobalUnlock(memory);
-                if !matches {
-                    return Err("选中文字与触发斜杠不符，草稿已保留。".into());
-                }
-                self.owned_seq = Some(sequence);
-            }
-            drop(lock);
-            // 核验结束后重新准备原话术载荷；准备失败时仍未清理任何草稿。
-            return self.write_formats(formats);
-        }
-        Err("目标没有提供选中的触发斜杠，草稿已保留。请重新呼出，或改用 F 键／组合快捷键。".into())
     }
     /// 在首个系统输入前完整预检。图文按组准备本地副本，单图仍复用系统位图。
     pub(crate) fn prepare_assets(
@@ -1506,7 +1426,7 @@ impl WindowsDriver {
         }
         unsafe {
             // 替换候选不能先恢复一个已经变化的焦点，再删除那个输入区的文字。
-            if self.trigger_input.is_some() && self.preparation_window.is_none() {
+            if self.trigger_input.is_some() {
                 return self.ensure_target();
             }
             let window = hwnd(self.target.hwnd);
@@ -1558,9 +1478,6 @@ impl WindowsDriver {
     ) -> Result<()> {
         let first = self.owned_seq.is_none();
         wait_modifiers(|| self.ensure_target())?;
-        if let Some(input) = &self.trigger_input {
-            input.check_search_range()?;
-        }
         self.write_formats(formats)?;
         let mut ime = None;
         let focus = hwnd(self.target.focus);
@@ -1570,13 +1487,8 @@ impl WindowsDriver {
                 // 首组写剪贴板可能已等待数秒。清理触发字符前和提交 Ctrl+V 前分别核对原编辑器。
                 self.check_wecom_editor(true)?;
                 let mut progress = None;
-                let result = input.remove(&mut progress, &mut ime, self.chat, |selected| {
-                    if let Some(expected) = selected {
-                        self.verify_trigger_selection(expected, formats)
-                    } else {
-                        self.ensure_target()
-                    }
-                });
+                let result =
+                    input.remove(&mut progress, &mut ime, self.chat, || self.ensure_target());
                 self.trigger_progress = progress;
                 result?;
             }
@@ -1722,15 +1634,6 @@ fn describe_formats(formats: &Formats) -> String {
     labels.join("+")
 }
 
-pub(super) fn slash_selection_matches(actual: &[u16], expected: &[u16]) -> bool {
-    !expected.is_empty()
-        && expected.iter().all(|c| *c == b'/' as u16)
-        && actual.len() == expected.len()
-        && actual.iter().all(|c| [0x2f, 0xff0f, 0x3001].contains(c))
-}
-fn keys(key: VIRTUAL_KEY, ctrl: bool, mut check: impl FnMut() -> Result<()>) -> Result<()> {
-    repeated_keys(key, ctrl, 1, &mut check)
-}
 pub(super) fn repeated_keys(
     key: VIRTUAL_KEY,
     ctrl: bool,
@@ -1744,13 +1647,6 @@ pub(super) fn repeated_keys(
         &mut false,
         &mut check,
     )
-}
-pub(super) fn select_characters(
-    key: VIRTUAL_KEY,
-    count: usize,
-    check: impl FnMut() -> Result<()>,
-) -> Result<()> {
-    modified_keys(key, Some(VK_SHIFT), count, &mut false, check)
 }
 fn wait_modifiers(mut check: impl FnMut() -> Result<()>) -> Result<()> {
     unsafe {
@@ -1899,26 +1795,6 @@ mod tests {
         budget = IMAGE_BUDGET;
         stop.store(true, Ordering::Release);
         assert!(WindowsDriver::image_formats(path, &mut budget, &stop).is_err());
-    }
-
-    #[test]
-    fn native_slash_copy_requires_exact_observed_count_and_known_single_characters() {
-        let text = |value: &str| value.encode_utf16().collect::<Vec<_>>();
-        for actual in ["/", "／", "、"] {
-            assert!(slash_selection_matches(&text(actual), &text("/")));
-        }
-        assert!(slash_selection_matches(&text("/／、"), &text("///")));
-        for (actual, expected) in [
-            ("", "/"),
-            ("//", "/"),
-            ("/", "//"),
-            ("a", "/"),
-            ("草稿/", "/"),
-            ("？", "?"),
-            ("", ""),
-        ] {
-            assert!(!slash_selection_matches(&text(actual), &text(expected)));
-        }
     }
 
     #[test]

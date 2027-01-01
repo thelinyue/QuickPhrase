@@ -196,43 +196,6 @@ try {
     }
     await fs.writeFile(path.join(evidence,'material-timings.json'),JSON.stringify(metrics,null,2));
   });
-  await check('快捷搜索受理后先隐藏，下载期间取消及切回原输入框均停止', async () => {
-    const own = await privateRow(), hostInfo = await snapshot();
-    await invoke('save_settings', {settings: {...own.library.settings, quickSearchHotkey:'F8'}});
-    const original = await native(['-Handle',String(hostInfo.hwnd)]);
-    await native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(original.workArea.left+80),'-Y',String(original.workArea.top+320),'-Width','600','-Height','400']);
-    for (const action of ['Esc','新输入','新复制','切回原输入框','完成']) {
-      await focus();
-      await removeCache(own.phrase.segments[0].blocks[1].path);
-      holdDownloads = true;
-      await native(['-Action','key','-Handle',String(hostInfo.hwnd),'-Key','119']);
-      const quick = await until(async () => browser.contexts()[0].pages().find(p=>p.url().includes('#quick-search')));
-      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('缓存验收');
-      const row = quick.getByRole('option').filter({hasText:'缓存正文'}).first();
-      await row.click();
-      await native(['-Action','key','-Key','13']);
-      await until(async () => held.size > 0);
-      const popup = await native(['-ProcessId',String(app.pid),'-Title','搜索话术']);
-      assert.equal(popup.visible,false);assert.equal(popup.foreground,hostInfo.hwnd);
-      assertNoDelivery(await snapshot());
-      if (action==='切回原输入框') await control('focus-roundtrip');
-      if (action==='新复制') await control('copy',{text:'缓存等待期间的新复制'});
-      if (action==='Esc' || action==='新输入') await native(['-Action','key','-Handle',String(hostInfo.hwnd),'-Key',action==='Esc'?'27':'66']);
-      if (action!=='完成') {
-        await until(async()=>!quick.url().includes('#quick-search'));
-        assert.ok((await invoke('pending_delivery_notices')).some(n=>n.status==='failed'||n.status==='interrupted'));
-      }
-      releaseDownloads();
-      await until(async()=>!quick.url().includes('#quick-search'));
-      const history = await invoke('get_search_history',{libraryId:own.library.libraryId});
-      if(action==='完成') {
-        assert.equal((await snapshot()).events.filter(e=>e.kind==='send').length,1);
-        await until(()=>invoke('get_search_history',{libraryId:own.library.libraryId}),items=>items.includes('缓存验收'));
-      } else {
-        assertNoDelivery(await snapshot());assert.ok(!history.includes('缓存验收'));
-      }
-    }
-  });
   await invoke('add_cloud_files', { sessionEpoch: epoch, categoryId: category, assetIds: [cloud.assetId] });
   linkedId = (await invoke('get_library')).files[0].id;
   for (const source of ['个人', '共享', '云文件']) {
@@ -271,21 +234,7 @@ try {
       await delay(250); assertNoDelivery(await snapshot());
     });
   }
-  await check('快捷搜索已收起时退出账号停止投递，迟到响应不写入旧缓存', async () => {
-    await focus(); const own = await privateRow(), file = own.phrase.segments[0].blocks[1].path;
-    await removeCache(file); holdDownloads = true;
-    await native(['-Action','key','-Handle',String((await snapshot()).hwnd),'-Key','119']);
-    const quick=await until(async()=>browser.contexts()[0].pages().find(p=>p.url().includes('#quick-search')));
-    await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill(own.phrase.title);
-    await quick.getByRole('option').filter({ hasText: own.phrase.title }).first().waitFor();
-    await native(['-Action','key','-Key','13']);
-    await until(async () => held.size > 0);
-    assert.equal((await native(['-ProcessId',String(app.pid),'-Title','搜索话术'])).visible,false);
-    await invoke('team_logout');
-    await until(async()=>!quick.url().includes('#quick-search'));
-    releaseDownloads();
-    await delay(250); assertNoDelivery(await snapshot()); assert.equal(await fs.access(file).then(() => true, () => false), false);
-  });
+  await invoke('team_logout');
   await check('成员话术同步后自动缓存，缺失时首次插入自动补齐', async () => {
     const workerInitial = randomUUID(); await api('POST', 'users', { username: 'qa-worker', password: workerInitial });
     epoch = (await invoke('team_login', { server: clientBase, username: 'qa-worker', password: workerInitial })).sessionEpoch;

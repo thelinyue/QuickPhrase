@@ -1,4 +1,4 @@
-//! 云命令不落盘、不进入话术缓存。请求前后核对在线授权，迟到响应不能跨会话或授权版本。
+//! 云命令管理与在线复制始终查询服务端。请求前后核对在线授权，迟到响应不能跨会话或授权版本。
 use super::*;
 use wire::cloud_commands::*;
 
@@ -11,7 +11,7 @@ fn allowed(active: &Active, epoch: u64, manage: bool, purge: bool) -> Result<()>
     }
     let user = &active.authorization.user;
     if active.offline || user.disabled || user.must_change_password {
-        return Err("云命令仅在线可用，请重连并完成初始改密。".into());
+        return Err("该操作需要联网，请重连并完成初始改密。".into());
     }
     let p = &user.cloud_command_permissions;
     if !user.admin && (!p.can_use || (manage && !p.can_manage) || purge) {

@@ -5,7 +5,7 @@ import { emitTo } from '@tauri-apps/api/event';
 import { WindowCloseScope } from './close';
 import { Editor } from './Editor';
 import { FileEditor } from './FileAssociation';
-import { CommonPhraseEditor, CommonPhraseSort } from './CommonPhrases';
+import { CommonPhraseEditor, CommonPhraseSort } from './CommonEditors';
 import { CompanyPickerWindow } from './CompanyPicker';
 import { DeletionWindow } from './RecycleBin';
 import { call } from './api';

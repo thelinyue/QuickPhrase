@@ -16,14 +16,14 @@ const privateWrites = new Set(['save_phrase', 'save_category', 'save_common_phra
 
 // 投递错误可能带文件路径、搜索词或变量名。原文仅交给界面，阶段与失败分类由 Rust 记录。
 const deliveryCommands = new Set([
-  'get_target', 'set_delivery_buttons', 'deliver_content', 'deliver_quick_search', 'submit_shortcut_candidate',
+  'get_target', 'set_delivery_buttons', 'deliver_content', 'submit_shortcut_candidate',
   'copy_phrase', 'copy_linked_files', 'preview_remaining', 'insert_remaining', 'cancel_delivery',
   'pending_delivery_notices', 'show_common_delivery_feedback', 'dismiss_delivery_notice',
-  'search_scoped_content', 'quick_phrase_rows', 'close_quick_search', 'record_search_history',
+  'search_scoped_content', 'search_cloud_catalog', 'record_search_history',
 ]);
 
 export async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  if (command === 'search_scoped_content') {
+  if (command === 'search_scoped_content' || command === 'search_cloud_catalog') {
     lastSearchId = Math.max(lastSearchId + 1, Math.floor((performance.timeOrigin + performance.now()) * 1000));
     args = { ...args, searchId: lastSearchId };
   }
@@ -199,9 +199,19 @@ export function openCloudResult(tab: 'knowledge' | 'command', id: string, teamId
   return withWindowLock('company-files', () => showWindow('company-files', query));
 }
 
-export function warmWindow(route: 'settings' | 'editor') {
+// 只有指针确实停留才预热。直接点击走正常打开路径，不排在尚未开始的预热后面。
+export function warmWindow(route: 'settings' | 'editor', trigger: HTMLElement) {
   if (!('__TAURI_INTERNALS__' in window)) return;
-  void withWindowLock(route, () => showWindow(route, new URLSearchParams(), true)).catch(() => {});
+  const events = new AbortController();
+  const timer = setTimeout(() => {
+    events.abort();
+    if (!trigger.isConnected || document.hidden) return;
+    void withWindowLock(route, () => showWindow(route, new URLSearchParams(), true)).catch(() => {});
+  }, 120);
+  const cancel = () => { clearTimeout(timer); events.abort(); };
+  for (const event of ['pointerleave', 'pointerdown', 'pointercancel']) {
+    trigger.addEventListener(event, cancel, { signal: events.signal });
+  }
 }
 
 async function showWindow(route: WindowRoute, query: URLSearchParams, standby = false) {

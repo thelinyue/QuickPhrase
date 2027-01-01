@@ -6,7 +6,7 @@ import { call, openWindow, useLibrary } from './api';
 import { Button, Titlebar } from './ui';
 import { LoadingError, MainSkeleton, SettingsSkeleton, TeamEditorLoading, useLoadingPhase, type WindowLayout } from './Loading';
 import { WindowCloseScope } from './close';
-import { dismissPhrasePreview, PhrasePreviewWindow } from './PhrasePreview';
+import { useWindowInput } from './useWindowInput';
 import { UsageGuideWindow } from './UsageGuide';
 import { ReusableWindow } from './ReusableWindow';
 import type { Library } from './types';
@@ -32,10 +32,6 @@ async function loadPage(route: string): Promise<Page> {
         return teamId ? <TeamEditor {...props} teamId={teamId} startedAt={startedAt} setEditorReady={setEditorReady} /> : <Editor {...props} />;
       };
     }
-    case 'quick-search': {
-      const { QuickSearchHost } = await import('./QuickSearch');
-      return ({ library }) => <QuickSearchHost library={library} />;
-    }
     case 'file-editor': {
       const { FileEditor } = await import('./FileAssociation');
       return ({ library, params }) => <FileEditor library={library} id={params.get('id') || ''} categoryId={params.get('categoryId') || ''} />;
@@ -50,10 +46,9 @@ async function loadPage(route: string): Promise<Page> {
       return ({ params }) => route === 'user-management' ? <TeamManagementWindow mode="users" /> : <TeamManagementWindow mode="teams" tab={params.get('tab') || ''} teamId={params.get('teamId') || ''} />;
     }
     case 'company-files': return (await import('./CloudCenter')).CloudCenter;
-    case 'common-editor': case 'common-dock': case 'common-sort': case 'category-sort': case 'file-sort': {
-      const { CommonPhraseEditor, CommonDockWindow, CommonPhraseSort, CategorySort, FileSort } = await import('./CommonPhrases');
+    case 'common-editor': case 'common-sort': case 'category-sort': case 'file-sort': {
+      const { CommonPhraseEditor, CommonPhraseSort, CategorySort, FileSort } = await import('./CommonEditors');
       if (route === 'common-editor') return ({ library, params }) => <CommonPhraseEditor library={library} id={params.get('id') || ''} />;
-      if (route === 'common-dock') return CommonDockWindow;
       if (route === 'common-sort') return CommonPhraseSort;
       if (route === 'category-sort') return ({ library, params }) => <CategorySort library={library} parentId={params.get('categoryId') || null} kind={params.get('tab') === 'file' ? 'file' : 'phrase'} />;
       return ({ library, params }) => <FileSort library={library} categoryId={params.get('categoryId') || ''} />;
@@ -69,7 +64,6 @@ async function loadPage(route: string): Promise<Page> {
       const { ShortcutCandidatesWindow } = await import('./ShortcutCandidates');
       return ({ library }) => <ShortcutCandidatesWindow titleColor={library.settings.titleColor} />;
     }
-    case 'phrase-preview': return PhrasePreviewWindow;
     case 'usage-guide': return ({ library }) => <UsageGuideWindow settings={library.settings} />;
     default: return (await import('./App')).MainWindow;
   }
@@ -84,7 +78,7 @@ if (location.hash.startsWith('#standby?')) {
 export function App() {
   const route = location.hash.slice(1).split('?')[0];
   // 主窗保留 Rust 的托盘隐藏语义；搜索清空确认已有 Rust 级写入／关窗互斥。
-  const guarded = ['quick-search', 'search-preload', 'editor', 'file-editor', 'settings', 'team-management', 'user-management', 'company-files', 'company-picker', 'common-editor', 'common-sort', 'category-sort', 'file-sort', 'recycle-bin', 'delete-confirm'].includes(route);
+  const guarded = ['editor', 'file-editor', 'settings', 'team-management', 'user-management', 'company-files', 'company-picker', 'common-editor', 'common-sort', 'category-sort', 'file-sort', 'recycle-bin', 'delete-confirm'].includes(route);
   const query = new URLSearchParams(location.hash.split('?')[1]);
   if (route === 'standby' || query.has('reusable')) {
     return <ReusableWindow>{() => <AppContent reusable />}</ReusableWindow>;
@@ -92,9 +86,7 @@ export function App() {
   return <WindowCloseScope enabled={guarded}><AppContent /></WindowCloseScope>;
 }
 function AppContent({ reusable = false }: { reusable?: boolean }) {
-  // 快捷搜索只用 hash 标记当前会话。库刷新时重载预热页会丢失关键词和选中项。
-  const hashRoute = location.hash.slice(1).split('?')[0];
-  const route = hashRoute === 'search-preload' ? 'quick-search' : hashRoute;
+  const route = location.hash.slice(1).split('?')[0];
   const [cacheActive, setCacheActive] = useState(false);
   const { library, error, refresh } = useLibrary(cacheActive ? 'settings-cache' : route);
   const params = new URLSearchParams(location.hash.split('?')[1]);
@@ -130,7 +122,7 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
   const [guidePresented, setGuidePresented] = useState(false);
   // 控件和外观提交后立即预约首帧，避免隐藏窗口绘制完内容后再等下一帧。
   useLayoutEffect(() => {
-    const native = !route || route === 'update' || route === 'search-history-confirm' || route === 'common-dock';
+    const native = !route || route === 'update' || route === 'search-history-confirm';
     if (shown.current || (!present && !native)) return;
     // 取数过慢时允许用户看到加载状态并关闭窗口。原生管理的窗口由 Rust 兜底。
     if (!ready) {
@@ -187,24 +179,7 @@ function AppContent({ reusable = false }: { reusable?: boolean }) {
     return () => { disposed = true; stop?.(); };
   }, [route]);
 
-  useEffect(() => {
-    if (route === 'phrase-preview' || route === 'shortcut-candidates') return;
-    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) dismissPhrasePreview(); };
-    document.addEventListener('pointerdown', dismissPhrasePreview);
-    document.addEventListener('scroll', dismissPhrasePreview, true);
-    document.addEventListener('keydown', escape);
-    return () => { document.removeEventListener('pointerdown', dismissPhrasePreview); document.removeEventListener('scroll', dismissPhrasePreview, true); document.removeEventListener('keydown', escape); };
-  }, [route]);
-  useEffect(() => {
-    if (route === 'phrase-preview' || route === 'shortcut-candidates') return;
-    // 失焦窗口保留的 DOM activeElement 不能覆盖另一窗口的输入状态；OS 切窗也重新同步。
-    const updateInput = () => { const focused = document.hasFocus(); const modal = focused && !!document.querySelector('dialog[open],.context-menu,.team-dropdown,.footer-notice-detail'); const input = focused ? document.activeElement?.closest('input,textarea,select,[contenteditable="true"]') : null; const search = !modal && !!input?.hasAttribute('data-shortcut-search'); void call('set_shortcut_input', { active: modal || !!input, search }).catch(() => {}); };
-    const changeFocus = () => queueMicrotask(updateInput);
-    document.addEventListener('focusin', changeFocus); document.addEventListener('focusout', changeFocus);
-    window.addEventListener('focus', changeFocus); window.addEventListener('blur', changeFocus);
-    const observer = new MutationObserver(changeFocus); observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] }); updateInput();
-    return () => { observer.disconnect(); document.removeEventListener('focusin', changeFocus); document.removeEventListener('focusout', changeFocus); window.removeEventListener('focus', changeFocus); window.removeEventListener('blur', changeFocus); };
-  }, [route]);
+  useWindowInput(route !== 'shortcut-candidates');
   if (route === 'usage-guide') return <UsageGuideWindow settings={library?.settings} presented={guidePresented} />;
   if (!library || !Page) {
     const retry = loadError ? undefined : () => { setStartedAt(performance.now()); void refresh(); };

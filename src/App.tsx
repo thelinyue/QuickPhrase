@@ -7,8 +7,8 @@ import { RemainingSegments } from './RemainingSegments';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { confirm } from '@tauri-apps/plugin-dialog';
-import { call, openWindow, warmWindow, useTeams, useTeamView } from './api';
-import { Button, IconButton, CategoryColorGrid, CategoryPicker, FormDialog, Icon, PhraseBackgroundField, useEnterSubmit, type DialogSpec } from './ui';
+import { call, openCloudResult, openWindow, warmWindow, useTeams, useTeamView } from './api';
+import { Button, IconButton, CategoryColorGrid, CategoryPicker, FormDialog, Icon, Highlight, PhraseBackgroundField, useEnterSubmit, type DialogSpec } from './ui';
 import { categoryStyle, nextGroupColor, type ColorPreview } from './categoryColors';
 import { CategoryNameInput } from './CategoryNameInput';
 import { CategorySplitter } from './CategorySplitter';
@@ -31,7 +31,7 @@ import { deliveryClick, useDeliveryButtons } from './useDeliveryButtons';
 import { usePhraseClicks } from './usePhraseClicks';
 import { usePhraseDrag } from './usePhraseDrag';
 import { usePendingDeliveryNotices } from './usePendingDeliveryNotices';
-import { showDoubleLine, categoryLabel, deliverySummary, contentKey, searchHitKey, searchDeliveryKey, labelOf, type CompanyView, type Category, type DeliveryReport, type Library, type LinkedFile, type Phrase, type SearchHit, type TargetContext, type TeamView } from './types';
+import { showDoubleLine, categoryLabel, deliverySummary, contentKey, searchHitKey, searchDeliveryKey, labelOf, type CompanyView, type Category, type DeliveryReport, type Library, type LinkedFile, type Phrase, type CloudSearchHit, type SearchHit, type TargetContext, type TeamView } from './types';
 
 type MenuItem = { checked?: boolean; label: string; action: () => unknown; enabled?: boolean; nextPage?: boolean; danger?: boolean; editor?: boolean; setting?: never }
   | { label: string; setting: 'showCommon' | 'showSearch' } | null;
@@ -46,6 +46,9 @@ interface Menu {
 }
 // 搜索结果的菜单属于同一次搜索交互，获得焦点不能卸载结果；其他菜单仍按离开搜索处理。
 const searchInteractionSelector = '#search-bar,.search-history,.search-panel,[data-search-menu="true"]';
+
+type ResultRow = SearchHit | CloudSearchHit;
+const isResource = (row: ResultRow): row is CloudSearchHit => row.kind === 'knowledge' || row.kind === 'command';
 
 async function searchAll(query: string, library: Library, active: () => boolean): Promise<SearchHit[]> {
   const args = { query, scope: 'all' };
@@ -92,19 +95,29 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const canEdit = scopeCanEdit && !library.categories.find(c => c.id === root)?.readOnly;
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]); const fileAnchor = useRef('');
   const [searchSendFocused, setSearchSendFocused] = useState(false);
-  const [query, setQuery] = useState(''); const [storedResults, setResults] = useState<SearchHit[]>([]); const [searchIndex, setSearchIndex] = useState(0); const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState(''); const [storedResults, setResults] = useState<ResultRow[]>([]); const [searchIndex, setSearchIndex] = useState(0); const [searching, setSearching] = useState(false);
   // 比较搜索实际使用的内容，忽略主题、同步时间等状态。身份与内容分开：同一来源更新可保留列表，换源不能保留。
-  const searchScope = JSON.stringify([privateLibrary.libraryId, teamStatus.server, teamStatus.user?.id, teamStatus.sessionEpoch, teamStatus.user?.mustChangePassword, teamStatus.memberPhraseSync, members?.subscription, teamStatus.teams.map(t => [t.teamId, t.membershipVersion, t.lifecycleVersion])]);
+  const [resourceVersion, refreshResources] = useState(0);
+  useEffect(() => {
+    const stop = listen<number>('workspace-cache-changed', e => {
+      if (e.payload === teamStatus.sessionEpoch) refreshResources(v => v + 1);
+    });
+    return () => { void stop.then(fn => fn()); };
+  }, [teamStatus.sessionEpoch]);
+  const canRead = !!teamStatus.user && !teamStatus.user.disabled && !teamStatus.user.mustChangePassword;
+  const canReadCommands = canRead && teamStatus.cloudCommands && (teamStatus.user?.admin || teamStatus.user?.cloudCommandPermissions?.canUse);
+  const searchPlaceholder = '搜索话术、文件' + (canRead ? '、知识' : '') + (canReadCommands ? '、命令' : '');
+  const searchScope = JSON.stringify([teamStatus.user?.disabled, teamStatus.user?.admin, teamStatus.user?.cloudCommandPermissions, privateLibrary.libraryId, teamStatus.server, teamStatus.user?.id, teamStatus.sessionEpoch, teamStatus.user?.mustChangePassword, teamStatus.memberPhraseSync, members?.subscription, teamStatus.teams.map(t => [t.teamId, t.membershipVersion, t.lifecycleVersion])]);
   const teamContent = JSON.stringify(teamStatus.teams.map(t => [t.teamId, t.version]));
   // 只比较有序内容引用及修订，避免主题刷新重置正在操作的搜索结果。旧格式没有引用时比较原数据。
   const searchStamp = useMemo(() => JSON.stringify([
     privateLibrary.settings.searchMode, privateLibrary.phrases.map(p => p.contentRef || p),
-    privateLibrary.categories, privateLibrary.files, members?.phrases.map(p => p.contentRef || p), members?.categories, teamContent,
-  ]), [privateLibrary.settings.searchMode, privateLibrary.phrases, privateLibrary.categories, privateLibrary.files, members?.phrases, members?.categories, teamContent]);
+    privateLibrary.categories, privateLibrary.files, members?.phrases.map(p => p.contentRef || p), members?.categories, teamContent, resourceVersion,
+  ]), [privateLibrary.settings.searchMode, privateLibrary.phrases, privateLibrary.categories, privateLibrary.files, members?.phrases, members?.categories, teamContent, resourceVersion]);
   const [searchFailed, setSearchFailed] = useState(false);
   const [searchSource, setSearchSource] = useState<{ query: string; scope: string; source: string; valid: boolean } | null>(null);
   const results = searchSource?.query === query && searchSource.scope === searchScope ? storedResults : [];
-  const searchSelection = useRef<SearchHit | undefined>(undefined); searchSelection.current = searchSource?.query === query ? storedResults[searchIndex] : undefined;
+  const searchSelection = useRef<ResultRow | undefined>(undefined); searchSelection.current = searchSource?.query === query ? storedResults[searchIndex] : undefined;
   const composing = useRef(false); const [compositionVersion, endComposition] = useState(0); const searchRef = useRef<HTMLInputElement>(null); const libraryRef = useRef(library); libraryRef.current = library;
   const searchPending = searching || composing.current || searchSource?.query !== query || searchSource.scope !== searchScope || searchSource.source !== searchStamp || !searchSource.valid;
   const searchGuard = useRef({ query, scope: searchScope, source: searchStamp, pending: searchPending }); searchGuard.current = { query, scope: searchScope, source: searchStamp, pending: searchPending };
@@ -354,7 +367,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     const session = searchSession.current;
     localBusyRef.current = true; setLocalBusy(true); const scope = noticeScopeRef.current;
     setIssue(undefined); setOpenRequest(0);
-    const visibleKey = fixedTarget === undefined && kind === 'phrase' && !id.startsWith('team:') && !id.startsWith('private:') && !id.startsWith('member:') ? results.find(hit => hit.id === id)?.privateKey || (libraryRef.current.phrases.find(p => p.id === id) ? contentKey(libraryRef.current.phrases.find(p => p.id === id)!) : id) : id;
+    const visibleKey = fixedTarget === undefined && kind === 'phrase' && !id.startsWith('team:') && !id.startsWith('private:') && !id.startsWith('member:') ? results.find((hit): hit is SearchHit => hit.kind === 'phrase' && hit.id === id)?.privateKey || (libraryRef.current.phrases.find(p => p.id === id) ? contentKey(libraryRef.current.phrases.find(p => p.id === id)!) : id) : id;
     const current = { key: visibleKey, scope };
     setOperationRow({ ...current, state: 'working' });
     try {
@@ -440,15 +453,40 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   useEffect(() => {
     if (!query.trim() || composing.current) { if (!query.trim()) setResults([]); return; }
     let active = true; setSearching(true); setSearchFailed(false);
-    const timer = setTimeout(() => { void searchAll(query, privateLibrary, () => active).then(hits => {
-      if (!active) return;
-      const found = orderSearchResults(hits);
-      const selected = searchSelection.current;
-      // 同词刷新失去原项时保留未选中态，避免回车插入另一条话术。
-      setSearchIndex(previous => selected ? found.findIndex(hit => searchHitKey(hit) === searchHitKey(selected)) : previous < 0 ? -1 : 0);
-      setResults(found);
-      setSearchSource({ query, scope: searchScope, source: searchStamp, valid: true }); setSearching(false);
-    }).catch(e => { if (active) { setSearchSource(previous => previous ? { ...previous, valid: false } : null); setMessage(String(e)); setSearching(false); setSearchFailed(true); } }); }, 40);
+    const timer = setTimeout(async () => {
+      // 两路均为本地检索。首批话术和文件可先操作，追加资料不得重置用户刚移动的选择。
+      const resources = canRead
+        ? call<CloudSearchHit[]>('search_cloud_catalog', { sessionEpoch: teamStatus.sessionEpoch, query }).catch(e => {
+          if (active) setMessage(String(e));
+          return [];
+        })
+        : Promise.resolve([]);
+      const publish = (found: ResultRow[]) => {
+        const selected = searchSelection.current;
+        // 同词刷新失去原项时保留未选中态，避免回车插入另一条话术。
+        setSearchIndex(previous => selected ? found.findIndex(hit => searchHitKey(hit) === searchHitKey(selected)) : previous < 0 ? -1 : 0);
+        setResults(found);
+        setSearchSource({ query, scope: searchScope, source: searchStamp, valid: true });
+        setSearching(false);
+      };
+      try {
+        const local = orderSearchResults(await searchAll(query, privateLibrary, () => active));
+        if (!active) return;
+        const previous = searchSelection.current;
+        const shown = local.length > 0 && (!previous || !isResource(previous));
+        if (shown) publish(local);
+        const extra = await resources;
+        if (!active) return;
+        if (!shown) publish([...local, ...(extra || [])]);
+        else if (extra?.length) setResults([...local, ...extra]);
+      } catch (e) {
+        if (!active) return;
+        setSearchSource(previous => previous ? { ...previous, valid: false } : null);
+        setMessage(String(e));
+        setSearching(false);
+        setSearchFailed(true);
+      }
+    }, 40);
     return () => { active = false; clearTimeout(timer); };
   }, [query, searchScope, searchStamp, compositionVersion, searchVersion]);
   useEffect(() => { const close = (e: globalThis.MouseEvent) => { if (!(e.target as Element).closest('.context-menu,.display-options-trigger')) setMenu(null); }; const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !composing.current && !document.querySelector('dialog[open]')) { if (document.querySelector('.context-menu')) { e.preventDefault(); setMenu(null); menuTrigger.current?.focus(); } else if (!e.repeat && !localBusyRef.current && !nativeBusyRef.current) {
@@ -895,6 +933,17 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     setSelected(item.id);
     if (item.file && selectedFiles.length < 2) setSelectedFiles([item.id]);
   }
+  const openingResource = useRef(false);
+  async function showResource(hit: CloudSearchHit) {
+    if (openingResource.current || searchGuard.current.pending || !teamStatus.sessionEpoch) return;
+    openingResource.current = true;
+    const session = searchSession.current;
+    try {
+      await openCloudResult(hit.kind, hit.id, hit.teamId, teamStatus.sessionEpoch);
+      if (session !== undefined) finishSearch(session);
+    } catch (e) { setMessage(String(e)); }
+    finally { openingResource.current = false; }
+  }
   function listKey(event: React.KeyboardEvent<HTMLDivElement>) {
     if (sorting || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || (event.target as Element).closest('.row-send,.group-toggle,.group-edit,.reorder-grip')) return;
     if (kind === 'file' && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); setSelectedFiles(visible.map(item => item.id)); return; }
@@ -981,20 +1030,24 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
         : content.length ? content : <div className="empty-state">
           <img className="empty-illustration" src={`/illustrations/${kind === 'phrase' ? 'phrase' : 'files'}-empty.png`} width="96" height="96" alt="" draggable={false} />
           <span>{!hasCategory ? '还没有一级分类' : kind === 'phrase' ? '这个分类还没有话术' : '还没有关联文件'}</span>
-          <Button variant="ghost" disabled={kind === 'phrase' && !canEdit} onPointerEnter={() => { if (kind === 'phrase' && hasCategory && canEdit) warmWindow('editor'); }} onClick={() => hasCategory ? run(newContent) : categoryDialog()}>{!hasCategory ? '新增一级分类' : kind === 'phrase' ? '新增话术' : '新增关联文件'}</Button>
+          <Button variant="ghost" disabled={kind === 'phrase' && !canEdit} onPointerEnter={e => { if (kind === 'phrase' && hasCategory && canEdit) warmWindow('editor', e.currentTarget); }} onClick={() => hasCategory ? run(newContent) : categoryDialog()}>{!hasCategory ? '新增一级分类' : kind === 'phrase' ? '新增话术' : '新增关联文件'}</Button>
         </div>}
     </div>
     {searchVisible && historyActive && <div className="search-backdrop" aria-hidden="true" />}
-    {showingResults && <section className="search-panel" aria-label="搜索结果"><header><span>搜索结果{!searchPending && !searchFailed && <small className="search-result-count">{results.length}</small>}</span><IconButton aria-label="关闭搜索" onClick={clearSearch}><Icon name="close" /></IconButton></header><div id="search-results" onFocus={focusRow} role="listbox" aria-label="搜索结果" aria-busy={searchPending && !searchFailed}>{results.length ? <SearchResults doubleLine={doubleLine} selectedIndex={searchIndex} results={results} renderRow={(hit, i) => row(hit.phrase, hit.file, i, true, hit)} /> : <div className="no-results">{searchFailed ? '搜索失败，请重新输入关键词' : searchPending ? '正在搜索…' : '没有找到匹配的内容'}</div>}</div></section>}
+    {showingResults && <section className="search-panel" aria-label="搜索结果"><header><span>搜索结果{!searchPending && !searchFailed && <small className="search-result-count">{results.length}</small>}</span><IconButton aria-label="关闭搜索" onClick={clearSearch}><Icon name="close" /></IconButton></header><div id="search-results" onFocus={focusRow} role="listbox" aria-label="搜索结果" aria-busy={searchPending && !searchFailed}>{results.length ? <SearchResults doubleLine={doubleLine} selectedIndex={searchIndex} results={results} renderRow={(hit, i) => isResource(hit)
+        ? <Button key={searchHitKey(hit)} variant="ghost" className={`content-row search-resource${i === searchIndex ? ' selected' : ''}`} role="option" aria-selected={i === searchIndex} id={'search-option-' + i} data-row-index={i} disabled={searchPending} onClick={event => { if (event.detail < 2) void showResource(hit); }}>
+          <span className="row-title"><Highlight text={hit.title} query={query} /></span><span className="row-source">{hit.source}</span>
+        </Button>
+        : row(hit.phrase, hit.file, i, true, hit)} /> : <div className="no-results">{searchFailed ? '搜索失败，请重新输入关键词' : searchPending ? '正在搜索…' : '没有找到匹配的内容'}</div>}</div></section>}
     {(settings.showCommon || searchVisible) && <div ref={floatingToolsRef} className="main-floating-tools">
     {settings.showCommon && !(searchVisible && historyActive) && <CommonPhraseBar submitted={operationRow?.scope === noticeScope && operationRow.state === 'submitted' ? operationRow.key : undefined} key={privateLibrary.libraryId} library={library} scope={noticeScope} busy={busy} onDeliver={(id, mode, triggerKey, target) => deliver(id, 'common', mode, triggerKey, undefined, target)} onError={setMessage} />}
     {searchVisible && historyActive && !query.trim() && <SearchHistoryBar presentation="main" items={history.items} clearing={history.clearing} onSelect={chooseHistory} onClear={() => run(history.confirmClear)} />}
-    {searchVisible && <div className="search-bar" id="search-bar"><Icon name="search" /><input ref={searchRef} data-shortcut-search aria-label="搜索话术、文件" aria-controls={historyActive && query.trim() ? 'search-results' : undefined} aria-activedescendant={historyActive && !searchPending && results[searchIndex] ? 'search-option-' + searchIndex : undefined} placeholder="搜索话术、文件" value={query} onChange={e => { setHistoryActive(true); setQuery(e.target.value); setSearchIndex(0); setSearching(!!e.target.value.trim()); }} onCompositionStart={() => { composing.current = true; setSearching(true); }} onCompositionEnd={e => { composing.current = false; setQuery(e.currentTarget.value); endComposition(v => v + 1); }} onKeyDown={e => {
+    {searchVisible && <div className="search-bar" id="search-bar"><Icon name="search" /><input ref={searchRef} data-shortcut-search aria-label={searchPlaceholder} aria-controls={historyActive && query.trim() ? 'search-results' : undefined} aria-activedescendant={historyActive && !searchPending && results[searchIndex] ? 'search-option-' + searchIndex : undefined} placeholder={searchPlaceholder} value={query} onChange={e => { setHistoryActive(true); setQuery(e.target.value); setSearchIndex(0); setSearching(!!e.target.value.trim()); }} onCompositionStart={() => { composing.current = true; setSearching(true); }} onCompositionEnd={e => { composing.current = false; setQuery(e.currentTarget.value); endComposition(v => v + 1); }} onKeyDown={e => {
       if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setSearchIndex(i => Math.max(0, Math.min(results.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1))));  }
-      if (e.key === 'Enter' && !e.repeat && !searchPending && historyActive && query.trim() && !sequenceLoading && results[searchIndex] && enterSubmit()) { e.preventDefault(); const item = results[searchIndex]; void deliver(searchDeliveryKey(item), item.kind, 'insert', 13, searchUsage()); }
+      if (e.key === 'Enter' && !e.repeat && !searchPending && historyActive && query.trim() && !sequenceLoading && results[searchIndex] && enterSubmit()) { e.preventDefault(); const item = results[searchIndex]; if (isResource(item)) void showResource(item); else void deliver(searchDeliveryKey(item), item.kind, 'insert', 13, searchUsage()); }
       if (e.key === 'Escape') { e.preventDefault(); if (e.repeat || busy) return; clearSearch(); e.currentTarget.blur(); listRef.current?.focus(); }
-    }} />{historyActive && !searchPending && results[searchIndex] && <small className="search-action">{searchSendFocused ? 'Enter 发送' : 'Enter 插入'}</small>}{query && <IconButton aria-label="清空搜索" onClick={clearSearch}><Icon name="close" /></IconButton>}</div>}
+    }} />{historyActive && !searchPending && results[searchIndex] && <small className="search-action">{isResource(results[searchIndex]) ? 'Enter 查看' : searchSendFocused ? 'Enter 发送' : 'Enter 插入'}</small>}{query && <IconButton aria-label="清空搜索" onClick={clearSearch}><Icon name="close" /></IconButton>}</div>}
     </div>}
     </div>
     </div>
@@ -1016,7 +1069,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
           else if (notices.current) notices.dismiss(notices.current.id);
         }} >{showPending && pendingDelivery.id && 'remaining' in pendingDelivery && !!pendingDelivery.remaining && <RemainingSegments notice={pendingDelivery.id} refresh={pendingDeliveries.refresh} />}</FooterNotice> : <span className="footer-spacer" data-bound={targetStatus === '企微 · 已吸附' || targetStatus === '钉钉 · 已吸附'} data-tauri-drag-region>{targetStatus}</span>}
       {deliveryProgress.cancelOperation && <Button variant="ghost" className="stop-delivery" onClick={() => run(() => call('cancel_delivery', { operationId: deliveryProgress.cancelOperation }))}>停止</Button>}
-      <IconButton aria-label="设置" title="设置" className="settings-button" onPointerEnter={() => warmWindow('settings')} onClick={() => run(() => openWindow('settings'))}><Icon name="settings" /></IconButton></footer>
+      <IconButton aria-label="设置" title="设置" className="settings-button" onPointerEnter={e => warmWindow('settings', e.currentTarget)} onClick={() => run(() => openWindow('settings'))}><Icon name="settings" /></IconButton></footer>
     {menu && <div className={`context-menu${menu.primary || menu.phrase ? ' category-context-menu' : ''}`} data-search-menu={menu.search} role="menu" tabIndex={-1} style={menu.bottom === undefined ? { left: menu.x, top: menu.y, maxHeight: Math.max(0, innerHeight - menu.y - 2) } : { left: menu.x, bottom: menu.bottom, maxHeight: Math.max(0, innerHeight - menu.bottom - 2) }} onKeyDown={e => {
       if ((menu.categoryPage?.manage || menu.phrasePage) && (e.key === 'Escape' || e.key === 'ArrowLeft')) { e.preventDefault(); backFromMenuPage(); return; }
       if (e.key === 'ArrowRight' && e.target instanceof HTMLButtonElement && e.target.matches('.category-menu-next')) { e.preventDefault(); e.target.click(); return; }
@@ -1031,7 +1084,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : e.key === 'ArrowDown' ? (index + 1) % buttons.length : index < 0 ? buttons.length - 1 : (index - 1 + buttons.length) % buttons.length;
       buttons[next]?.focus();
     }}>{(menu.phrasePage?.title || (menu.categoryPage?.manage && menu.categoryPage.title)) && <Button variant="ghost" role="menuitem" aria-label={`返回，${menu.phrasePage?.title || menu.categoryPage?.title}`} className="category-menu-back" onClick={backFromMenuPage}><span aria-hidden="true">‹</span>{menu.phrasePage?.title || menu.categoryPage?.title}</Button>}
-      {menu.items.map((item, i) => item?.setting ? <Button variant="ghost" key={item.setting} role="menuitemcheckbox" aria-checked={!!settings[item.setting]} disabled={settingsSave.busy(item.setting)} aria-busy={settingsSave.busy(item.setting)} onClick={() => changeSettings(item.setting!)}>{item.label}</Button> : item ? <Button variant="ghost" key={i} role={item.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={item.checked} danger={item.danger} className={item.nextPage ? 'category-menu-next' : undefined} disabled={item.enabled === false} onPointerEnter={item.editor && item.enabled !== false ? () => warmWindow('editor') : undefined} onClick={() => { if (!item.nextPage) setMenu(null); run(item.action); }}>{item.label}</Button> : <div className="menu-separator" key={i} />)}
+      {menu.items.map((item, i) => item?.setting ? <Button variant="ghost" key={item.setting} role="menuitemcheckbox" aria-checked={!!settings[item.setting]} disabled={settingsSave.busy(item.setting)} aria-busy={settingsSave.busy(item.setting)} onClick={() => changeSettings(item.setting!)}>{item.label}</Button> : item ? <Button variant="ghost" key={i} role={item.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={item.checked} danger={item.danger} className={item.nextPage ? 'category-menu-next' : undefined} disabled={item.enabled === false} onPointerEnter={item.editor && item.enabled !== false ? e => warmWindow('editor', e.currentTarget) : undefined} onClick={() => { if (!item.nextPage) setMenu(null); run(item.action); }}>{item.label}</Button> : <div className="menu-separator" key={i} />)}
       {menu.colors && (!menu.categoryPage || menu.categoryPage.manage) && <div className="category-menu-colors" role="group" aria-label="分类背景色">
         <CategoryColorGrid menu value={displayedColor(menu.colors)} onPreview={setMenuPreview} onChange={color => applyCategoryColor(menu.colors!, color)} />
         <Button variant="ghost" role="menuitemradio" aria-checked={!displayedColor(menu.colors)} onClick={() => applyCategoryColor(menu.colors!, '')}>默认背景</Button>

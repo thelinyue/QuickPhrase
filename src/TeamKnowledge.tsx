@@ -264,7 +264,9 @@ function Reader({
             </option>
           ))}
         </select>
-        <Button onClick={() => void refresh()}>
+        <Button onClick={() => {
+          void call('team_refresh').then(refresh).catch(e => report(String(e)));
+        }}>
           <Icon name="refresh" />
           刷新
         </Button>
@@ -348,7 +350,7 @@ function Reader({
                       >
                         复制话术
                       </Button>
-                      <Button disabled={inserting || status.offline} onClick={async () => {
+                      <Button disabled={inserting} onClick={async () => {
                         setInserting(true);
                         report('正在插入…');
                         try {

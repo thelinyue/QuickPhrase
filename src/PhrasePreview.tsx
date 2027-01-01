@@ -7,20 +7,25 @@ import { Icon, phraseTitleStyle } from './ui';
 import { contentKey, type Phrase } from './types';
 
 interface PreviewPayload { source?: string; sizes?: Record<string, number>; phrase: Phrase; fontSize: number; titleColor: string; theme: string; appearance?: import('./types').Appearance; maxHeight: number }
-type HoverState = { timer?: ReturnType<typeof setTimeout>; triggered: boolean };
+type HoverState = { timer?: ReturnType<typeof setTimeout>; warm?: ReturnType<typeof setTimeout>; triggered: boolean };
+function cancelHover(state: HoverState) {
+  clearTimeout(state.timer);
+  clearTimeout(state.warm);
+  state.timer = state.warm = undefined;
+}
 let activeHover: HoverState | undefined;
 let lastPreview: { key: string; left: number } | undefined;
 /** 源窗口点击、滚动或Esc会同时取消延时请求，避免刚关闭后又被旧计时器打开。 */
 export function dismissPhrasePreview() {
   lastPreview = undefined;
-  if (activeHover) { clearTimeout(activeHover.timer); activeHover.timer = undefined; activeHover.triggered = true; }
+  if (activeHover) { cancelHover(activeHover); activeHover.triggered = true; }
   void call('hide_phrase_preview').catch(() => {});
 }
 
 /** 首次停留后才允许快速换行；掠过、发送和主动关闭不会开启连续预览。 */
 export function usePhraseHover(phrase: Phrase | undefined, busy: boolean, source?: string) {
   const hover = useRef<HoverState>({ triggered: false });
-  const cancel = () => { clearTimeout(hover.current.timer); hover.current.timer = undefined; };
+  const cancel = () => cancelHover(hover.current);
   const hide = () => { if (phrase) void call('hide_phrase_preview', { id: phrase.id }).catch(() => {}); };
   useEffect(() => {
     if (busy) { lastPreview = undefined; cancel(); if (hover.current.triggered) hide(); }
@@ -36,10 +41,14 @@ export function usePhraseHover(phrase: Phrase | undefined, busy: boolean, source
     const text = (e.target as Element).closest<HTMLElement>('[data-preview-text]');
     if (!text) { leave(); return; }
     if (hover.current.timer || hover.current.triggered || e.buttons) return;
-    if (activeHover && activeHover !== hover.current) clearTimeout(activeHover.timer);
+    if (activeHover && activeHover !== hover.current) cancelHover(activeHover);
     activeHover = hover.current;
     const key = contentKey(phrase);
     const switching = lastPreview && lastPreview.key !== key && performance.now() - lastPreview.left < 180;
+    // 利用原有停留时间提前创建空窗口。掠过时取消预热，切行复用刚刚打开的预览。
+    if (!switching) hover.current.warm = setTimeout(() => {
+      if (text.isConnected) void call('warm_phrase_preview').catch(() => {});
+    }, 60);
     hover.current.timer = setTimeout(() => {
       hover.current.timer = undefined;
       if (!text.parentElement) return;
