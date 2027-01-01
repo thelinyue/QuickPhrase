@@ -1443,6 +1443,7 @@ mod platform {
                     && [WM_KEYDOWN, WM_SYSKEYDOWN].contains(&message)
                 {
                     delivery_click::invalidate();
+                    delivery_click::invalidate_rows();
                 }
                 // 正式输入与自身回放仍忽略合成事件；隔离 Debug 验收仅接受带专用标记的宿主按键。
                 let test_key = cfg!(debug_assertions)
@@ -1532,6 +1533,10 @@ mod platform {
                     return LRESULT(1);
                 }
                 delivery_click::invalidate();
+                if pid(WindowFromPoint((*(l.0 as *const MSLLHOOKSTRUCT)).pt)) != std::process::id()
+                {
+                    delivery_click::invalidate_rows();
+                }
                 // 搜索浮窗的触发凭据独立保存；投递期间用户点击也必须中断，
                 // 不能把同一企微进程中随后通过菜单发起的复制认作本次范围核验。
                 if state.busy.load(Ordering::Acquire) {
@@ -1695,22 +1700,22 @@ mod platform {
                         .is_none_or(|watch| window != hwnd(watch.target.focus))
                 };
                 if relevant && !root.0.is_null() {
-                    // 会话切换可能复用同一个 HWND。只清除行内临时反馈，待核对回执另行保存。
-                    if state.target.lock().unwrap().as_ref().is_some_and(|target| {
+                    // 会话切换可能复用同一个 HWND。撤销两个入口待处理的点击，保留中断回执。
+                    let current = state.target.lock().unwrap().as_ref().is_some_and(|target| {
                         hwnd(target.hwnd) == root
                             && (hwnd(target.focus) != window || event == EVENT_OBJECT_NAMECHANGE)
-                    }) {
-                        if let Some(app) = state.app.get() {
-                            let _ = app.emit_to("main", "delivery-session-changed", ());
-                        }
-                    }
-                    if state
+                    });
+                    let docked = state
                         .main_dock_delivery
                         .lock()
                         .unwrap()
-                        .is_some_and(|(id, _)| hwnd(id) == root)
-                    {
+                        .is_some_and(|(id, _)| hwnd(id) == root);
+                    if current || docked {
+                        delivery_click::invalidate_rows();
                         delivery_click::invalidate();
+                        if let Some(app) = state.app.get() {
+                            let _ = app.emit("delivery-session-changed", ());
+                        }
                     }
                     let session = *state.session_watch.lock().unwrap();
                     if let Some((operation, _, _)) = session.filter(|&(_, id, start)| {
@@ -1766,6 +1771,14 @@ mod platform {
                         Some(watch.operation),
                         if event == EVENT_SYSTEM_FOREGROUND {
                             "切换前台"
+                        } else if window == hwnd(target.hwnd)
+                            && state.variable_window.load(Ordering::Acquire) != 0
+                        {
+                            match GetForegroundWindow() {
+                                w if w == window => "填写交接时焦点回到目标顶层",
+                                w if w.0.is_null() => "填写交接时暂时无前台",
+                                _ => "填写交接时前台变化",
+                            }
                         } else {
                             "输入焦点变化"
                         },

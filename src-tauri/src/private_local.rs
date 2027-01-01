@@ -8,7 +8,10 @@ use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use shanyu_team_model::{private as wire, Category as WireCategory};
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 // 私人快照的可选扩展。旧闪云仅接收基础字段，账号本地仍记录用户的配色偏好。
 pub const COLOR_SETTINGS: &[&str] = &["autoGroupColor", "groupColorMode", "autoPhraseBackground"];
@@ -251,11 +254,14 @@ pub fn safe_materials(store: &Store, p: &mut Phrase) -> Result<MaterialBatch> {
     }
     Ok(batch)
 }
-fn check_materials(p: &Phrase, mut ready: impl FnMut(&str) -> bool) -> bool {
-    p.segments.iter().flat_map(|s| &s.blocks).all(|b| match b {
-        Block::Text { .. } => true,
-        Block::Image { path, .. } | Block::File { path, .. } => ready(path),
-    })
+fn material_paths(p: &Phrase) -> impl Iterator<Item = &str> {
+    p.segments
+        .iter()
+        .flat_map(|s| &s.blocks)
+        .filter_map(|b| match b {
+            Block::Text { .. } => None,
+            Block::Image { path, .. } | Block::File { path, .. } => Some(path.as_str()),
+        })
 }
 fn file_ready(path: &str, expected: Option<i64>) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| {
@@ -263,17 +269,31 @@ fn file_ready(path: &str, expected: Option<i64>) -> bool {
     })
 }
 pub fn materials_ready(store: &Store, p: &Phrase) -> bool {
-    check_materials(p, |path| {
-        let expected = store
+    missing_materials(store, p).is_ok_and(|missing| missing.is_empty())
+}
+
+/// 只有绑定库中有同步映射的素材才可补齐。本地关联失效时请求登录无法恢复原文件。
+pub(crate) fn missing_materials(store: &Store, p: &Phrase) -> Result<HashSet<String>> {
+    let mut missing = HashSet::new();
+    for path in material_paths(p) {
+        let asset = store
             .conn
-            .query_row("SELECT size FROM sync_assets WHERE path=?1", [path], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT id,size FROM sync_assets WHERE path=?1",
+                [path],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
             .optional()
-            .ok()
-            .flatten();
-        file_ready(path, expected)
-    })
+            .map_err(db_error)?;
+        if file_ready(path, asset.as_ref().map(|(_, size)| *size)) {
+            continue;
+        }
+        let Some((id, _)) = asset.filter(|_| bound(store)) else {
+            return Err("本地图片或附件已失效，请重新选择图片或重新关联文件。".into());
+        };
+        missing.insert(id);
+    }
+    Ok(missing)
 }
 
 /// 一次列表读取内共享文件状态，文件系统检查都在释放库锁后执行。投递时仍实时检查。
@@ -291,7 +311,7 @@ pub fn material_snapshot(store: &Store) -> Result<impl FnMut(&Phrase) -> bool + 
         .map_err(db_error)?;
     let mut checked = HashMap::new();
     Ok(move |phrase: &Phrase| {
-        check_materials(phrase, |path| {
+        material_paths(phrase).all(|path| {
             if let Some(ready) = checked.get(path) {
                 return *ready;
             }

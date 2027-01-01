@@ -114,7 +114,12 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
       // 云端结果可能在补齐摘要期间追加，不能用较短的旧数组覆盖它们。
       setSnapshot(latest => latest?.stamp === stamp
         ? { ...latest, hits: updated.concat(latest.hits.slice(updated.length)) } : latest);
-    }).catch(e => { if (active) { setMessage(String(e)); setFailedStamp(stamp); } });
+    }).catch(e => {
+      if (active && currentStamp.current === stamp) {
+        setMessage('所选话术加载失败，请重新搜索。' + String(e).replace(/^Error: /, ''));
+        setFailedStamp(stamp);
+      }
+    });
     return () => { active = false; };
   }, [range, snapshot, pending, library.libraryId, stamp]);
   const waiting = expanded && pending && failedStamp !== stamp;
@@ -249,9 +254,11 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
     }, refresh ? 0 : 180) : undefined;
     return () => { active = false; clearTimeout(timer); clearTimeout(remoteTimer); };
   }, [stamp, valid, composing, retry]);
+  // 大批命中时先显示标题。摘要就绪前不接收发送意图，补齐后仍须用户再次按键或点击。
+  const ready = (hit: QuickResult) => !busy && !pending && failedStamp !== stamp
+    && (hit.kind !== 'phrase' || hit.summaryIndex === undefined);
   async function send(hit: QuickResult, triggerKey?: number) {
-    if (hit.kind === 'phrase' && hit.summaryIndex !== undefined) return;
-    if (locked.current || pending || failedStamp === stamp || composingRef.current || currentStamp.current !== stamp || !valid) return;
+    if (locked.current || !ready(hit) || composingRef.current || currentStamp.current !== stamp) return;
     dismissPhrasePreview(); locked.current = true; setBusy(true); setMessage('');
     try {
       // 文件只在资源管理器定位，知识和命令只在闪云中阅读，均不进入聊天投递路径。
@@ -293,11 +300,13 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); event.stopPropagation(); setIndex(i => Math.max(0, Math.min(hits.length-1, i+(event.key === 'ArrowDown' ? 1 : -1)))); input.current?.focus(); }
     // Tab 聚焦的发送／关闭／历史按钮保留自身语义，不能让捕获事件误发送另一条选中话术。
     if ((event.target as HTMLElement).closest('button,[role="option"]')) return;
-    if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); if (!event.repeat && !pending && failedStamp !== stamp && hits[index] && enterSubmit()) void send(hits[index], 13); }
+    if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); if (!event.repeat && hits[index] && ready(hits[index]) && enterSubmit()) void send(hits[index], 13); }
   }
   const selectedKind = hits[index]?.kind || 'phrase';
   const actions = { phrase: '发送', file: '定位文件', knowledge: '查看', command: '查看' };
   const progress = selectedKind === 'phrase' ? '正在提交 · Esc 停止' : '正在打开…';
+  const hint = failedStamp === stamp ? '请重新搜索' : index < 0 ? '↑↓ 重新选择'
+    : hits[index] && !ready(hits[index]) ? '正在加载所选话术' : `↑↓ 选择 · Enter ${actions[selectedKind]}`;
   let emptyText = kind === 'all' ? '没有匹配结果' : `没有匹配的${scopes[kind]}`;
   if (failedStamp === stamp) emptyText = message ? '' : '搜索失败，请修改关键词重试';
   else if ((!visible && pending) || remoteState === 'loading') emptyText = '正在搜索…';
@@ -328,16 +337,16 @@ export function QuickSearch({ library, sessionId, initialSession }: { library: L
             const title = 'file' in hit ? hit.file?.name : hit.title;
             const source = 'file' in hit ? hit.sourceLabel : hit.source;
             return <Button key={searchHitKey(hit)} role="option" id={'search-option-' + row} aria-selected={row === index} data-row-index={row}
-              className={`content-row quick-resource${row === index ? ' selected' : ''}`} variant="ghost" disabled={busy || pending || failedStamp === stamp}
+              className={`content-row quick-resource${row === index ? ' selected' : ''}`} variant="ghost" disabled={!ready(hit)}
               onClick={() => void send(hit)}>
               <span className="row-origin">{scopes[hit.kind]}</span><span className="row-title"><Highlight text={title || ''} query={query} /></span><span className="row-source">{source}</span>
             </Button>;
           }
-          return <PhraseRow previewSource={hit.previewSource} source={hit.sourceLabel} snippet={hit.snippet} key={searchHitKey(hit)} phrase={hit.phrase || undefined} index={row} selected={row === index} busy={busy || pending || hit.summaryIndex !== undefined || failedStamp === stamp} settings={library.settings} query={[query, hit.matched].filter(Boolean).join(' ')} searchSendOnly onSelect={() => setIndex(row)} onDeliver={(_, triggerKey) => void send(hit, triggerKey)} onContext={event => event.preventDefault()} />;
+          return <PhraseRow previewSource={hit.previewSource} source={hit.sourceLabel} snippet={hit.snippet} key={searchHitKey(hit)} phrase={hit.phrase || undefined} index={row} selected={row === index} busy={!ready(hit)} settings={library.settings} query={[query, hit.matched].filter(Boolean).join(' ')} searchSendOnly onSelect={() => setIndex(row)} onDeliver={(_, triggerKey) => void send(hit, triggerKey)} onContext={event => event.preventDefault()} />;
         }} />}
         {expanded && !hits.length && emptyText && <p className="quick-search-empty">{emptyText}</p>}
       </div></div>
-    <footer hidden={!busy && (!expanded || !hits.length || pending)} className="quick-search-footer"><span>{busy ? progress : index < 0 ? '↑↓ 重新选择' : `↑↓ 选择 · Enter ${actions[selectedKind]}`}</span></footer>
+    <footer hidden={!busy && (!expanded || !hits.length || pending)} className="quick-search-footer"><span>{busy ? progress : hint}</span></footer>
     <div className="quick-search-notice">{remoteState === 'failed' && <Button variant="text" size="compact" disabled={busy} onClick={() => setRetry(n => n + 1)}>重试闪云搜索</Button>}<Feedback message={message} clear={() => setMessage('')} /></div>
   </section>;
 }

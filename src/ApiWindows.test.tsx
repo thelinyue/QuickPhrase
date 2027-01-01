@@ -2,7 +2,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import type { Library, Settings, TeamStatus, TeamView } from './types';
-import { openWindow, warmWindow, useLibrary, useTeamView } from './api';
+import { call, openWindow, warmWindow, useLibrary, useTeamView } from './api';
 
 const windows = vi.hoisted(() => ({ getByLabel: vi.fn(), created: vi.fn(), invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: windows.invoke }));
@@ -13,6 +13,13 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({ WebviewWindow: class {
   async once(event: string, callback: () => void) { if (event === 'tauri://created') callback(); }
 } }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+
+it.each(['deliver_content', 'deliver_quick_search', 'submit_shortcut_candidate', 'copy_phrase', 'copy_linked_files', 'insert_remaining'])('%s 失败保留界面原因，日志只写命令名称', async command => {
+  const reason = '无法读取 C:\\示例\\客户报价.pdf';
+  windows.invoke.mockRejectedValueOnce(reason).mockResolvedValueOnce(undefined);
+  await expect(call(command)).rejects.toThrow(reason);
+  expect(windows.invoke).toHaveBeenLastCalledWith('report_error', { message: `投递命令失败：${command}` });
+});
 
 it('设置预热和直接打开共用原生创建入口，待用和新窗口均由页面就绪后显示', async () => {
   vi.stubGlobal('__TAURI_INTERNALS__', {});

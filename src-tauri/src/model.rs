@@ -41,6 +41,22 @@ pub struct Segment {
     pub blocks: Vec<Block>,
 }
 
+/// 回执使用原话术的段号。先核对索引，再解析素材，避免未选中的失效附件阻止恢复。
+pub(crate) fn delivery_segments<'a, T>(
+    segments: &'a [T],
+    indices: Option<&'a [usize]>,
+) -> Result<impl Iterator<Item = &'a T>> {
+    if let Some(indices) = indices {
+        if indices.last().is_none_or(|&i| i >= segments.len())
+            || !indices.windows(2).all(|pair| pair[0] < pair[1])
+        {
+            return Err("段落已变化，请重新查看回执。".into());
+        }
+    }
+    let count = indices.map_or(segments.len(), <[usize]>::len);
+    Ok((0..count).map(move |i| &segments[indices.map_or(i, |selected| selected[i])]))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Phrase {

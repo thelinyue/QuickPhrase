@@ -87,7 +87,9 @@ impl DeliveryState {
 
 /// 原生驱动只负责焦点、剪贴板与输入；顺序和中断规则在此统一，测试驱动可复现失焦等情况。
 pub trait DeliveryDriver {
-    fn log_failure(&self) {}
+    fn failure_context(&self) -> String {
+        String::new()
+    }
     fn segment(&self, _current: usize, _total: usize) {}
     fn prepare(&mut self) -> Result<()>;
     fn interval(&self, _completed: usize, _total: usize) {}
@@ -98,8 +100,10 @@ pub trait DeliveryDriver {
     fn grouped_insert(&self) -> bool {
         false
     }
-    /// 分组插入全部完成后短暂持有投递锁，避免下一次写入覆盖仍在异步读取的载荷。
-    fn finish_insert(&mut self) {}
+    /// 插入后短暂持有投递锁，避免下一次写入覆盖仍在读取的载荷。
+    fn finish_insert(&mut self) -> Result<()> {
+        Ok(())
+    }
     /// 附件由独立确认框提交时，前后的图文必须分别在原编辑器提交。
     fn files_in_dialog(&self) -> bool;
     /// 仅支持本地图文格式的编辑器能在一次粘贴中保留文字与图片的顺序。
@@ -191,6 +195,40 @@ pub(crate) fn mixed_images(group: &[Block]) -> bool {
     group.iter().any(|b| matches!(b, Block::Image { .. })) && block_count(group) > 1
 }
 
+/// 日志只保留固定分类。无法核实会话不等于用户实际切换了会话。
+pub(crate) fn failure_reason(error: &str) -> &'static str {
+    if error.contains("无法确认仍在原会话") {
+        "原会话无法确认"
+    } else if error.contains("会话已切换") {
+        "会话已切换"
+    } else if error.contains("未响应") {
+        "目标输入区未响应"
+    } else if error.contains("剪贴板") || error.contains("新复制") {
+        "剪贴板异常"
+    } else if error.contains("确认框") {
+        "附件确认异常"
+    } else if error.contains("会话") {
+        "会话核验失败"
+    } else if error.contains("焦点") || error.contains("光标") || error.contains("输入位置")
+    {
+        "输入焦点异常"
+    } else if error.contains("粘贴") || error.contains("按键") {
+        "输入提交异常"
+    } else if error.contains("取消") {
+        "已取消"
+    } else if error.contains("下载") || error.contains("缓存") {
+        "素材获取失败"
+    } else if error.contains("附件") || error.contains("图片") || error.contains("文件") {
+        "素材不可用"
+    } else if error.contains("账号") || error.contains("权限") || error.contains("授权") {
+        "账号或授权异常"
+    } else if error.contains("目标") || error.contains("输入框") || error.contains("遮挡") {
+        "目标核验失败"
+    } else {
+        "操作停止"
+    }
+}
+
 pub fn execute(
     segments: &[Segment],
     mode: Mode,
@@ -218,6 +256,7 @@ pub fn execute(
     let mut file_dialog = false;
     let mut submitted_in_segment = false;
     let mut paste_submitted = false;
+    let mut group_index = 0;
     let work = (|| -> Result<()> {
         if segments.is_empty() || segments.iter().any(|s| block_count(&s.blocks) == 0) {
             return Err("话术含空段，已停止投递。".into());
@@ -232,6 +271,7 @@ pub fn execute(
             if !driver.grouped_insert() {
                 driver.ensure_target()?;
                 stage = "粘贴";
+                group_index = 1;
                 let result = driver.insert(&mut paste_submitted);
                 // 所选段共用一个 Ctrl+V。按键入队前可保留全部待插入段，入队后即使输入法
                 // 恢复失败，也不能再把其中任何一段列为未执行。
@@ -241,11 +281,15 @@ pub fn execute(
                     report.completed_blocks = segments.iter().map(|s| block_count(&s.blocks)).sum();
                     report.inserted_breaks = segments.len() - 1;
                     report.last_step = "paste";
+                    let responsive = driver.finish_insert();
+                    result?;
+                    stage = "等待目标响应";
+                    return responsive;
                 }
                 return result;
             }
             let merged = merged_insert_blocks(segments);
-            let total_blocks: usize = segments.iter().map(|s| block_count(&s.blocks)).sum();
+            let mut left = block_count(&segments[0].blocks);
             let mut groups = paste_groups(&merged, driver.rich_paste()).peekable();
             while let Some(group) = groups.next() {
                 if cancel.load(Ordering::Acquire) {
@@ -254,12 +298,25 @@ pub fn execute(
                 stage = "核对目标";
                 driver.ensure_target()?;
                 stage = "粘贴";
+                group_index += 1;
                 paste_submitted = false;
                 let result = driver.paste(group, &mut paste_submitted);
                 if paste_submitted {
-                    report.touched_segments = segments.len();
-                    report.completed_blocks =
-                        (report.completed_blocks + block_count(group)).min(total_blocks);
+                    // 展平时段间恰好多一个换行。按源段的非空块数推进，不能把合成换行
+                    // 算作正文，也不能因上一组已粘贴而提前扣掉后续尚未触及的整段。
+                    for _ in 0..block_count(group) {
+                        if left == 0 {
+                            report.inserted_breaks += 1;
+                            left = block_count(&segments[report.completed_segments].blocks);
+                            continue;
+                        }
+                        report.touched_segments = report.completed_segments + 1;
+                        report.completed_blocks += 1;
+                        left -= 1;
+                        if left == 0 {
+                            report.completed_segments += 1;
+                        }
+                    }
                     report.last_step = "paste";
                 }
                 result?;
@@ -268,16 +325,14 @@ pub fn execute(
                     driver.pause(300, cancel)?;
                 }
             }
-            report.completed_segments = segments.len();
-            report.completed_blocks = total_blocks;
-            report.inserted_breaks = segments.len() - 1;
-            driver.finish_insert();
-            return Ok(());
+            stage = "等待目标响应";
+            return driver.finish_insert();
         }
         let separate_files = driver.files_in_dialog();
         let is_file = |group: &[Block]| separate_files && matches!(group[0], Block::File { .. });
         for (si, segment) in segments.iter().enumerate() {
             stage = "核对目标";
+            group_index = 0;
             paste_submitted = false;
             submitted_in_segment = false;
             driver.segment(si + 1, segments.len());
@@ -287,13 +342,14 @@ pub fn execute(
                     return Err("操作已停止。".into());
                 }
                 driver.ensure_target()?;
-                report.touched_segments = si + 1;
                 stage = "粘贴";
+                group_index += 1;
                 paste_submitted = false;
                 file_dialog = is_file(group);
                 let result = driver.paste(group, &mut paste_submitted);
                 // 已向系统提交的粘贴必须计入回执，即使后续输入法恢复失败也不能重放。
                 if paste_submitted {
+                    report.touched_segments = si + 1;
                     report.completed_blocks += block_count(group);
                     report.last_step = "paste";
                 }
@@ -336,22 +392,11 @@ pub fn execute(
         Ok(())
     })();
     if let Err(error) = work {
-        driver.log_failure();
-        // 只记录固定分类。底层错误可能带用户文件路径或输入内容。
+        let context = driver.failure_context();
         let reason = if send_pending {
             "发送结果待核对"
-        } else if error.contains("会话") {
-            "会话已切换"
-        } else if error.contains("剪贴板") {
-            "剪贴板异常"
-        } else if error.contains("粘贴") {
-            "粘贴按键异常"
-        } else if error.contains("焦点") || error.contains("光标") {
-            "输入焦点异常"
-        } else if error.contains("取消") {
-            "已取消"
         } else {
-            "操作停止"
+            failure_reason(&error)
         };
         let mode_label = match mode {
             Mode::Insert => "插入",
@@ -379,13 +424,6 @@ pub fn execute(
             (false, false, true) => "纯附",
             (false, false, false) => "空",
         };
-        log::warn!(
-            "投递模式={mode_label}，内容={}段/{shape}，阶段={stage}，原因={reason}，耗时={}ms，已完成={}/{}",
-            segments.len(),
-            started.elapsed().as_millis(),
-            report.completed_segments,
-            report.total_segments
-        );
         report.status = if report.completed_blocks > 0 || driver.input_change().is_some() {
             "interrupted"
         } else {
@@ -395,6 +433,16 @@ pub fn execute(
         if report.completed_blocks == 0 && driver.input_change().is_some() {
             report.last_step = "inputChangedOrUncertain";
         }
+        log::warn!(
+            "投递模式={mode_label}，{context}，内容={}段/{shape}，阶段={stage}，组={group_index}，原因={reason}，耗时={}ms，已完成={}/{}，已触及={}段，已粘贴={}块，最后提交={}，结果待核对={send_pending}",
+            segments.len(),
+            started.elapsed().as_millis(),
+            report.completed_segments,
+            report.total_segments,
+            report.touched_segments,
+            report.completed_blocks,
+            report.last_step,
+        );
         let error = match driver.input_change() {
             Some(step) => format!("{error}；{step}，不会自动重试或回填。"),
             None => error,
@@ -429,13 +477,14 @@ pub fn execute(
     } else if mode == Mode::Send {
         driver.clear_sent_clipboard();
     }
-    if report.status == "interrupted" && mode == Mode::Send {
+    if report.status == "interrupted" && (mode == Mode::Send || driver.grouped_insert()) {
         if report.completed_segments < report.total_segments {
             report.interrupted_segment = Some(report.completed_segments + 1);
         }
         let mut lines = Vec::new();
         if report.touched_segments > report.completed_segments {
             let state = match send_pending {
+                _ if mode == Mode::Insert => "已部分插入，请核对输入框",
                 true if file_dialog => "附件提交结果待核对",
                 true => "发送键结果待核对",
                 _ if file_dialog && paste_submitted => "已提交文件粘贴，未确认附件发送",
@@ -448,7 +497,7 @@ pub fn execute(
         if report.touched_segments < segments.len() {
             lines.push(format!("第 {} 段起未执行", report.touched_segments + 1));
         }
-        if let Some(error) = report.error.as_mut() {
+        if let Some(error) = report.error.as_mut().filter(|_| !lines.is_empty()) {
             error.push_str(&format!("\n{}", lines.join("\n")));
         }
     }
@@ -458,6 +507,18 @@ pub fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_logs_distinguish_unverifiable_session_and_never_include_input() {
+        assert_eq!(
+            failure_reason("素材已就绪，但无法确认仍在原会话。"),
+            "原会话无法确认"
+        );
+        assert_eq!(failure_reason("会话已切换，已停止投递。"), "会话已切换");
+        assert_eq!(failure_reason("无法核对钉钉文件确认框。"), "附件确认异常");
+        assert_eq!(failure_reason("附件已失效，C:\\demo.txt"), "素材不可用");
+        assert_eq!(failure_reason("未知输入 abc"), "操作停止");
+    }
 
     #[tokio::test]
     async fn preparation_waits_for_all_materials_before_returning_content() {
@@ -1055,7 +1116,8 @@ mod tests {
             calls: Vec<String>,
             pauses: Vec<u64>,
             finished: bool,
-            cancel_after_first: Option<Arc<AtomicBool>>,
+            stop_after: usize,
+            fail_before: usize,
         }
         impl DeliveryDriver for GroupedFake {
             fn prepare(&mut self) -> Result<()> {
@@ -1070,8 +1132,9 @@ mod tests {
             fn grouped_insert(&self) -> bool {
                 true
             }
-            fn finish_insert(&mut self) {
+            fn finish_insert(&mut self) -> Result<()> {
                 self.finished = true;
+                Ok(())
             }
             fn files_in_dialog(&self) -> bool {
                 false
@@ -1080,6 +1143,9 @@ mod tests {
                 true
             }
             fn paste(&mut self, blocks: &[Block], submitted: &mut bool) -> Result<()> {
+                if self.calls.len() + 1 == self.fail_before {
+                    return Err("附件已失效，请重新关联。".into());
+                }
                 *submitted = true;
                 let mut label = String::new();
                 for block in blocks {
@@ -1090,20 +1156,19 @@ mod tests {
                     });
                 }
                 self.calls.push(label);
-                if let Some(cancel) = self.cancel_after_first.take() {
-                    cancel.store(true, Ordering::Release);
-                }
                 Ok(())
             }
             fn confirm_files(&mut self, _: &mut bool) -> Result<()> {
                 panic!("插入不应确认附件");
             }
-            fn send_key(&mut self, _: bool, _: &mut bool) -> Result<()> {
-                panic!("插入不应提交发送键");
+            fn send_key(&mut self, _: bool, submitted: &mut bool) -> Result<()> {
+                self.calls.push("发送".into());
+                *submitted = true;
+                Ok(())
             }
             fn pause(&mut self, millis: u64, cancel: &AtomicBool) -> Result<()> {
                 self.pauses.push(millis);
-                if cancel.load(Ordering::Acquire) {
+                if self.calls.len() == self.stop_after || cancel.load(Ordering::Acquire) {
                     Err("操作已取消".into())
                 } else {
                     Ok(())
@@ -1118,7 +1183,8 @@ mod tests {
             calls: vec![],
             pauses: vec![],
             finished: false,
-            cancel_after_first: None,
+            stop_after: usize::MAX,
+            fail_before: usize::MAX,
         };
         let cancel = AtomicBool::new(false);
         let report = execute(
@@ -1135,12 +1201,12 @@ mod tests {
         assert_eq!(driver.pauses, [300, 300]);
         assert!(driver.finished);
 
-        let cancel = Arc::new(AtomicBool::new(false));
         let mut interrupted = GroupedFake {
             calls: vec![],
             pauses: vec![],
             finished: false,
-            cancel_after_first: Some(cancel.clone()),
+            stop_after: 1,
+            fail_before: usize::MAX,
         };
         let report = execute(
             &segments(),
@@ -1150,9 +1216,49 @@ mod tests {
             &cancel,
         );
         assert_eq!(report.status, "interrupted");
-        assert_eq!(report.touched_segments, 2);
+        assert_eq!(report.touched_segments, 1);
         assert_eq!(report.completed_blocks, 2);
         assert_eq!(interrupted.calls, ["文字+图片"]);
         assert!(!interrupted.finished);
+
+        let mut mixed = segments();
+        mixed[0].blocks.remove(1);
+        let file = mixed[0].blocks[1].clone();
+        mixed[1].blocks.push(file.clone());
+        interrupted.calls.clear();
+        interrupted.stop_after = 3;
+        let report = execute(
+            &mixed,
+            Mode::Insert,
+            &Settings::default(),
+            &mut interrupted,
+            &cancel,
+        );
+        assert_eq!(interrupted.calls, ["文字", "文件", "\n第二段"]);
+        assert_eq!(report.status, "interrupted");
+        assert_eq!(report.touched_segments, 2);
+        assert_eq!(report.completed_segments, 1);
+        assert_eq!(report.completed_blocks, 3);
+        assert_eq!(report.inserted_breaks, 1);
+
+        // 第二段已通过预检，但段间等待后外部文件消失，未提交任何第二段的业务键。
+        let mut send = segments();
+        send[0].blocks.truncate(1);
+        send.insert(1, Segment { blocks: vec![file] });
+        interrupted.calls.clear();
+        interrupted.stop_after = usize::MAX;
+        interrupted.fail_before = 3;
+        let report = execute(
+            &send,
+            Mode::Send,
+            &Settings::default(),
+            &mut interrupted,
+            &cancel,
+        );
+        assert_eq!(interrupted.calls, ["文字", "发送"]);
+        assert_eq!(report.status, "interrupted");
+        assert_eq!(report.touched_segments, 1);
+        assert_eq!(report.completed_segments, 1);
+        assert!(report.error.unwrap().contains("第 2 段起未执行"));
     }
 }

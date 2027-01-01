@@ -132,6 +132,42 @@ try {
   const references=new Map([...ids,solo].map(id=>[id,`private:${library.libraryId}:phrase:${id}:${library.privateRevisions[`phrase:${id}`]}`]));
   const targetContext={hwnd:hostInfo.hwnd,focus:hostInfo.focus,pid:hostInfo.pid};
 
+  if (filter === 'FormHandoff') await test('FormHandoff 双键候选填写后等待原编辑器恢复，切换输入框不得继续',async()=>{
+    const id=await invoke('save_phrase',{phrase:{id:'',rootId:phraseRoot,groupId:null,title:'动态确认',shortcut:'J+H',position:0,color:'',background:'',
+      segments:[{blocks:[{kind:'text',text:'订单：⟦QP1:{"name":"编号","kind":"text","fill":"free","empty":"prompt"}⟧'}]}]}});
+    await settings({customHotkeys:true});
+    for(const change of [false,true]) {
+      await prepare('');await control('direct-input');
+      const choice=await opened(()=>native(['-Handle',String(hostInfo.hwnd),'-Action','key','-Keys','74,72']));
+      assert.equal(choice.phrases[0].id,`private:${library.libraryId}:phrase:${id}:${(await invoke('get_library')).privateRevisions['phrase:'+id]}`);
+      await control('delay-activation',{milliseconds:change?350:100,blurDelay:change?0:120});
+      const pending=invoke('submit_shortcut_candidate',{index:0,mode:'insert'}).catch(error=>({error:String(error)}));
+      let form;
+      await poll(()=>form=context.pages().find(p=>p.url().includes('#variables')),'双键确认表单');
+      await form.getByRole('textbox',{name:'编号',exact:true}).waitFor();
+      await form.waitForFunction(()=>document.hasFocus());
+      await form.getByRole('button',{name:'插入',exact:true}).click().catch(error=>{if(!form.isClosed())throw error;});
+      if(change) {
+        await poll(async()=>(await receipt()).events.some(e=>e.kind==='activation-gap'),'原窗口交接中');
+        await control('focus-roundtrip');
+      }
+      const result=await pending;
+      const {events,draft}=await receipt();
+      receipts.push({name:'填写交接',change,status:result.status,events:events.map(e=>e.kind)});
+      if(change) {
+        assert.notEqual(result.status,'submitted');
+        assert.ok(events.some(e=>e.kind==='focus-roundtrip'));
+        assert.ok(!events.some(e=>e.kind.startsWith('paste-')||e.kind==='send'));
+      } else {
+        assert.equal(result.status,'submitted',result.error);
+        assert.ok(events.some(e=>e.kind==='deactivation-gap'));
+        assert.ok(events.some(e=>e.kind==='activation-gap'));
+        assert.deepEqual(events.filter(e=>e.kind.startsWith('paste-')||e.kind==='send').map(e=>e.kind),['paste-text']);
+        assert.equal(draft,'订单：【请填写】');
+      }
+    }
+  });
+
   if (filter === 'SendGuard') await test('SendGuard 快捷键提交延时和目标忽略粘贴', async () => {
     await prepare('');
     const times=[];
@@ -178,7 +214,7 @@ try {
 
   await test('快捷发送收尾：历史写入失败只提示一次，多段中断保留已提交部分',async()=>{
     const {DatabaseSync}=await import('node:sqlite');
-    const db=new DatabaseSync(path.join(root,'data','shanyu.sqlite3'));
+    const db=new DatabaseSync(path.join(root,'data','quickphrase.sqlite3'));
     const original=await native(['-Handle',String(hostInfo.hwnd)]);
     await native(['-Action','move','-Handle',String(hostInfo.hwnd),'-X',String(original.workArea.left+80),'-Y',String(original.workArea.top+300),'-Width','600','-Height','450']);
     await settings({quickSearchHotkey:'F8',interval:1800});
@@ -193,7 +229,7 @@ try {
         await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'打开收尾验收浮窗');
         const quick=context.pages().find(p=>p.url().includes('#quick-search'));
         await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill(title);
-        await quick.getByRole('option').waitFor();
+        await quick.locator('[data-quick-search-results]').getByRole('option').waitFor();
         if(title==='单候选')db.exec("CREATE TRIGGER refuse_history BEFORE INSERT ON sync_meta WHEN NEW.key='searchHistory' BEGIN SELECT RAISE(ABORT,'验收写入失败'); END");
         await key(13);
         await poll(async()=>(await receipt()).events.some(e=>e.kind==='send'),'首段提交');
@@ -218,7 +254,9 @@ try {
     await poll(async()=>context.pages().some(p=>p.url().includes('#quick-search')),'稳定性浮窗呼出');
     const quick=context.pages().find(p=>p.url().includes('#quick-search'));
     const input=quick.getByRole('textbox',{name:'搜索话术',exact:true});await input.fill('正文');
-    await poll(async()=>await quick.getByRole('option').count()===13,'稳定性搜索结果');
+    // 范围下拉和搜索历史也有 option，只统计本次查询的结果行。
+    const rows=quick.locator('[data-quick-search-results]').getByRole('option');
+    await poll(async()=>await rows.count()===13,'稳定性搜索结果');
     await delay(200);
     for(let i=0;i<10;i++)await input.press('ArrowDown');
     const before=await quick.evaluate(()=>({height:innerHeight,selected:document.querySelector('[data-quick-search-results] [aria-selected="true"]').getAttribute('data-row'),scroll:document.querySelector('.quick-search-results').scrollTop}));
@@ -240,12 +278,16 @@ try {
       const repeated=await quick.evaluate(()=>({height:innerHeight,selected:document.querySelector('[data-quick-search-results] [aria-selected="true"]').getAttribute('data-row'),scroll:document.querySelector('.quick-search-results').scrollTop,searches:window.__stability.searches,resizes:window.__stability.resizes,loading:window.__stability.loading}));
       assert.deepEqual(repeated,{...before,searches:0,resizes:0,loading:0});
       added=await savePhrase('正文后台刷新','');
-      await poll(async()=>await quick.getByRole('option').count()===14,'真实内容更新刷新');
+      await poll(async()=>await rows.count()===14,'真实内容更新刷新');
+      assert.equal(await input.inputValue(),'正文');
       await delay(150);
       const refreshed=await quick.evaluate(()=>({height:innerHeight,selected:document.querySelector('[data-quick-search-results] [aria-selected="true"]').getAttribute('data-row'),scroll:document.querySelector('.quick-search-results').scrollTop,searches:window.__stability.searches,resizes:window.__stability.resizes,loading:window.__stability.loading}));
-      assert.equal(refreshed.selected,before.selected);assert.equal(refreshed.scroll,before.scroll);
+      assert.equal(refreshed.selected,before.selected);
       // 后台新增一行会改变自然高度，达到 420 DIP 或输入区上方空间上限后停止增高。
-      const rowHeight = await quick.getByRole('option').first().evaluate(el => el.getBoundingClientRect().height);
+      const rowHeight = await rows.first().evaluate(el => el.getBoundingClientRect().height);
+      // 新增标题精确命中排在正文命中之前，原选中项下移一行，滚动应只补偿这一行。
+      assert.equal(await rows.first().getAttribute('data-row'),added);
+      assert.equal(refreshed.scroll-before.scroll,Math.round(rowHeight));
       assert.ok(refreshed.height >= before.height && refreshed.height <= Math.min(420, before.height + Math.ceil(rowHeight)));
       assert.equal(refreshed.searches,1);assert.equal(refreshed.loading,0);
       receipts.push({name:'后台30次状态通知及真实话术更新',before,repeated,refreshed});
@@ -272,7 +314,7 @@ try {
 
   await test('快捷搜索：全文预览不抢焦点且发送取消无残留',async()=>{
     const text='第一行保留换行\n'+Array.from({length:45},(_,i)=>`第${i+1}行：快捷搜索完整正文，鼠标移入预览可以滚动。`).join('\n');
-    const image=await invoke('import_images',{paths:[path.join(repo,'public/shanyu.png')]});
+    const image=await invoke('import_images',{paths:[path.join(repo,'public/quickphrase.png')]});
     const long=await invoke('save_phrase',{phrase:{id:'',title:'悬停预览长文',rootId:phraseRoot,groupId:null,shortcut:'',color:'',background:'',position:0,segments:[{blocks:[{kind:'text',text},...image,{kind:'file',path:'C:/仅作预览.txt',name:'预览附件.txt'}]},{blocks:[{kind:'text',text:'第二段完整正文末尾'}]}]},afterId:null});
     const short=await savePhrase('悬停预览短文','');
     const original=await native(['-Handle',String(hostInfo.hwnd)]);
@@ -349,23 +391,28 @@ try {
       await move(original.workArea.top+320);
       await poll(async()=>(await native(['-Handle',String(popup.handle)])).rect.bottom===popup.rect.bottom+20,'浮窗跟随目标移动');
       await key(191);await poll(async()=>(await quick.getByRole('textbox',{name:'搜索话术',exact:true}).inputValue())==='/','浮窗内正常输入斜杠');
+      const rows=quick.locator('[data-quick-search-results]').getByRole('option');
+      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('单候选');
+      await rows.waitFor();
       for(const theme of ['default','green','blue','black','pink','lavender','orange']) {
-        await settings({theme,windowsTheme:false});await poll(async()=>await quick.evaluate(()=>document.documentElement.dataset.theme)===theme,'浮窗主题');
+        await settings({theme,windowsTheme:false,titleColor:'#652f7b'});await poll(async()=>await quick.evaluate(()=>document.documentElement.dataset.theme)===theme,'浮窗主题');
+        await quick.locator('.quick-search-footer').getByText(/Enter 发送/).waitFor();
+        assert.equal(await rows.locator('.row-send').isEnabled(),true);
         assert.equal(await quick.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
         await quick.screenshot({path:path.join(evidence,`quick-search-${theme}.png`)});
       }
-      await settings({windowsTheme:true});
+      await settings({windowsTheme:true,titleColor:library.settings.titleColor});
       const sizingIds=[];
       try {
         await move(original.workArea.top+450);
         for(let i=0;i<18;i++)sizingIds.push(await savePhrase(`自适应尺寸${i}`,''));
         await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('自适应尺寸');
-        await poll(async()=>await quick.getByRole('option').count()===18,'多结果用于高度上限验证');
+        await poll(async()=>await rows.count()===18,'多结果用于高度上限验证');
         await poll(async()=>quick.evaluate(()=>{const list=document.querySelector('.quick-search-results');return innerHeight===420&&list.scrollHeight>list.clientHeight;}),'高度达到420DIP上限后仅列表滚动');
         receipts.push({name:'快捷搜索多结果高度',...await quick.evaluate(()=>({height:innerHeight,listHeight:document.querySelector('.quick-search-results').clientHeight,contentHeight:document.querySelector('.quick-search-content').getBoundingClientRect().height}))});
         await quick.screenshot({path:path.join(evidence,'quick-search-maximum.png')});
       } finally {for(const id of sizingIds)await invoke('delete_item',{id,kind:'phrase',recycle:false});}
-      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('单候选');await quick.getByRole('option').waitFor();
+      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('单候选');await rows.waitFor();
       await poll(() => quick.evaluate(() => innerHeight >= 90 && innerHeight <= 110), '单条结果按内容收紧');
       await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('不存在的关键词');
       await quick.getByText('没有匹配的话术').waitFor();
@@ -376,9 +423,9 @@ try {
       await poll(async()=>quick.evaluate(()=>innerHeight===48),'清空收回输入框');
       await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('自适应');
       await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('');
-      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('单候选');await quick.getByRole('option').waitFor();
+      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('单候选');await rows.waitFor();
       await quick.emulateMedia({reducedMotion:'reduce'});await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('');await poll(async()=>quick.evaluate(()=>innerHeight===48),'减少动态效果收起');
-      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('单候选');await quick.getByRole('option').waitFor();await quick.emulateMedia({reducedMotion:'no-preference'});
+      await quick.getByRole('textbox',{name:'搜索话术',exact:true}).fill('单候选');await rows.waitFor();await quick.emulateMedia({reducedMotion:'no-preference'});
       receipts.push({name:'快捷搜索单结果高度',...await quick.evaluate(()=>({height:innerHeight,contentHeight:document.querySelector('.quick-search-content').getBoundingClientRect().height}))});
       await quick.screenshot({path:path.join(evidence,'quick-search-results.png')});
       await assert.rejects(invoke('deliver_quick_search',{sessionId:'old',id:references.get(solo),query:'单候选'},quick),/会话已失效/);
@@ -486,12 +533,12 @@ try {
       await native(['-Action','focus','-Handle',String(settingHandle),'-X','200','-Y','20']);
       await settingsPage.getByRole('textbox',{name:'快捷搜索快捷键',exact:true}).waitFor();
       for(const theme of ['default','green','blue','black','pink','lavender','orange']) {
-        await settings({theme});await poll(async()=>await settingsPage.evaluate(()=>document.documentElement.dataset.theme)===theme,'设置页主题');
+        await settings({theme,windowsTheme:false});await poll(async()=>await settingsPage.evaluate(()=>document.documentElement.dataset.theme)===theme,'设置页主题');
         const geometry=await settingsPage.evaluate(()=>{const page=document.querySelector('.settings-content');const fields=[...document.querySelectorAll('.search-shortcut-input')].map(el=>({width:el.getBoundingClientRect().width,height:el.getBoundingClientRect().height}));return {overflow:page.scrollWidth>page.clientWidth+1,fields};});
         assert.equal(geometry.overflow,false);assert.equal(geometry.fields[0].width,geometry.fields[1].width);assert.equal(geometry.fields[0].height,32);
         await settingsPage.screenshot({path:path.join(evidence,`quick-search-key-settings-${theme}.png`)});
       }
-      await settings({theme:'default'});
+      await settings({theme:'default',windowsTheme:library.settings.windowsTheme});
       await settingsPage.screenshot({path:path.join(evidence,'quick-search-key-settings.png')});
       const settingsWindow=await native(['-ProcessId',String(app.pid),'-Title','设置 · 闪语']);
       await native(['-Action','move','-Handle',String(settingsWindow.handle),'-X',String(settingsWindow.rect.left),'-Y',String(settingsWindow.rect.top),'-Width',String(Math.round(480*settingsWindow.dpi/96)),'-Height',String(Math.round(480*settingsWindow.dpi/96))]);

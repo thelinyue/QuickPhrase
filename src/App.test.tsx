@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { MainWindow } from './App';
+import { listen } from '@tauri-apps/api/event';
 import { call, openWindow, useTeams, useTeamView } from './api';
 import { useMembers } from './useMembers';
 import type { Library, Phrase, SearchHit, TeamStatus, TeamView } from './types';
@@ -997,14 +998,14 @@ it('首击只为缺失素材预取对应修订，取消待提交单击时没有�
   const item: Phrase = { ...phrase('A'), ready: false, contentRef: { source: 'private', libraryId: 'scope', id: 'A', revision: 8 } };
   render(<MainWindow library={{ ...library, libraryId: 'scope', phrases: [item] }} refresh={vi.fn(async () => {})} />);
   fireEvent.click(document.querySelector('[data-row="A"]')!, { detail: 1 });
-  expect(call).toHaveBeenCalledWith('get_target', { prepareId: 'private:scope:phrase:A:8' });
+  expect(call).toHaveBeenCalledWith('get_target', { forClick: true, prepareId: 'private:scope:phrase:A:8' });
   fireEvent.keyDown(document, { key: 'Escape' });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 280)); });
   expect(call).not.toHaveBeenCalledWith('deliver_content', expect.anything());
 });
 
-it('话术单击插入，固定首次点击的目标，完成后清除高亮', async () => {
-  let target = { hwnd: 1, focus: 2, pid: 3 };
+it('话术单击插入，固定首次点击的目标和剪贴板序号，完成后清除高亮', async () => {
+  let target = { hwnd: 1, focus: 2, pid: 3, clipboardSequence: 10, inputEpoch: 100 };
   vi.mocked(call).mockImplementation(async name => name === 'get_target' ? target : name === 'double_click_time' ? 100 : name === 'deliver_content' ? { status: 'submitted', completedSegments: 1 } : null);
   view();
   await act(async () => {});
@@ -1015,8 +1016,9 @@ it('话术单击插入，固定首次点击的目标，完成后清除高亮', a
   fireEvent.click(row, { detail: 1 });
   expect(row.getAttribute('aria-selected')).toBe('true');
   expect(call).not.toHaveBeenCalledWith('deliver_content', expect.anything());
-  target = { hwnd: 10, focus: 20, pid: 30 };
-  await waitFor(() => expect(call).toHaveBeenCalledWith('deliver_content', { id: 'B', kind: 'phrase', mode: 'insert', target: { hwnd: 1, focus: 2, pid: 3 } }));
+  expect(call).toHaveBeenCalledWith('get_target', { forClick: true });
+  target = { hwnd: 10, focus: 20, pid: 30, clipboardSequence: 11, inputEpoch: 101 };
+  await waitFor(() => expect(call).toHaveBeenCalledWith('deliver_content', { id: 'B', kind: 'phrase', mode: 'insert', target: { hwnd: 1, focus: 2, pid: 3, clipboardSequence: 10, inputEpoch: 100 } }));
   await waitFor(() => expect(row.getAttribute('aria-selected')).toBe('false'));
   expect(group.getAttribute('aria-expanded')).toBe('false');
 });
@@ -1064,6 +1066,112 @@ it('话术双击只发送一次，快速点击不同行各插入一次', async (
   fireEvent.click(b, { detail: 2 });
   await waitFor(() => expect(b.getAttribute('aria-selected')).toBe('false'));
   expect(actions()).toEqual([['A', 'send'], ['A', 'insert'], ['B', 'insert']]);
+});
+
+it.each(['interrupted', 'failed', 'reject', 'get_target'])('首条点击遇到 %s，保留原因并停止后续双击直发', async status => {
+  vi.useFakeTimers();
+  try {
+    const base = vi.mocked(call).getMockImplementation()!;
+    let firstTarget = true;
+    vi.mocked(call).mockImplementation(async (name, args) => {
+      if (name === 'get_target' && firstTarget) {
+        firstTarget = false;
+        if (status === 'get_target') throw new Error('无法取得原目标');
+      }
+      if (name !== 'deliver_content' || args?.id !== 'A') return base(name, args);
+      callbacks.get('tauri://blur')!({ payload: null });
+      if (status === 'reject') throw new Error('准备中止');
+      return { status, error: '原目标变化', completedBlocks: status === 'failed' ? 0 : 1, completedSegments: 0 };
+    });
+    view();
+    await act(async () => {});
+    const a = document.querySelector('[data-row="A"]')!, b = document.querySelector('[data-row="B"]')!;
+    fireEvent.click(a, { detail: 1 });
+    fireEvent.click(b, { detail: 1 });
+    fireEvent.click(b, { detail: 2 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'deliver_content').map(([, args]) => args?.id)).toEqual(status === 'get_target' ? [] : ['A']);
+    act(() => callbacks.get('delivery-session-changed')!({ payload: null }));
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain(status === 'get_target' ? '无法取得原目标' : status === 'reject' ? '准备中止' : '原目标变化');
+    fireEvent.click(within(alert).getByRole('button'));
+    fireEvent.click(screen.getByRole('button', { name: '关闭提示' }));
+    expect(screen.getByRole('alert').textContent).toContain('后续点击未执行');
+    expect(b.getAttribute('aria-selected')).toBe('false');
+  } finally { vi.useRealTimers(); }
+});
+
+it('首条已提交但原生解除忙碌通知迟到，已受理的单击仍按序各投递一次', async () => {
+  vi.useFakeTimers();
+  try {
+    const base = vi.mocked(call).getMockImplementation()!;
+    vi.mocked(call).mockImplementation(async (name, args) => {
+      if (name === 'deliver_content' && args?.id === 'A') {
+        callbacks.get('delivery-busy')!({ payload: true });
+        callbacks.get('tauri://blur')!({ payload: null });
+      }
+      return base(name, args);
+    });
+    view();
+    await act(async () => {});
+    for (const id of ['A', 'B']) fireEvent.click(document.querySelector(`[data-row="${id}"]`)!, { detail: 1 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(270); });
+    fireEvent.click(document.querySelector('[data-row="C"]')!, { detail: 1 });
+    act(() => callbacks.get('delivery-busy')!({ payload: false }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(vi.mocked(call).mock.calls.filter(([name]) => name === 'deliver_content').map(([, args]) => [args?.id, args?.mode])).toEqual([['A', 'insert'], ['B', 'insert']]);
+  } finally { vi.useRealTimers(); }
+});
+
+it('原生发送按钮已移动或点击已被拦截，显示原因且不重放', async () => {
+  vi.stubGlobal('__TAURI_INTERNALS__', {});
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  try {
+    view();
+    await act(async () => {});
+    for (const event of ['delivery-click', 'delivery-click-error']) {
+      expect(listen).toHaveBeenCalledWith(event, expect.any(Function), { target: 'main' });
+    }
+    act(() => callbacks.get('delivery-click')!({ payload: { version: -1, index: 0, ticket: 8 } }));
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('按钮');
+    fireEvent.click(within(alert).getByRole('button'));
+    fireEvent.click(screen.getByRole('button', { name: '关闭提示' }));
+    act(() => callbacks.get('delivery-click-error')!({ payload: '剪贴板已变化' }));
+    expect(screen.getByRole('alert').textContent).toContain('剪贴板已变化');
+    expect(call).not.toHaveBeenCalledWith('deliver_content', expect.anything());
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('等待单击时键盘接管清除原队列，下次明确按 Enter 仍正常插入', async () => {
+  vi.useFakeTimers();
+  try {
+    view();
+    await act(async () => {});
+    const a = document.querySelector('[data-row="A"]')!, b = document.querySelector('[data-row="B"]')!;
+    fireEvent.click(a, { detail: 1 });
+    fireEvent.keyDown(a, { key: 'ArrowDown' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(call).not.toHaveBeenCalledWith('deliver_content', expect.anything());
+    fireEvent.keyDown(b, { key: 'Enter' });
+    await act(async () => {});
+    expect(call).toHaveBeenCalledWith('deliver_content', expect.objectContaining({ id: 'B', mode: 'insert', triggerKey: 13 }));
+  } finally { vi.useRealTimers(); }
+});
+
+it('两次点击之间会话变化，即使原窗口与焦点句柄不变也不发送', async () => {
+  vi.useFakeTimers();
+  try {
+    view();
+    await act(async () => {});
+    const a = document.querySelector('[data-row="A"]')!;
+    fireEvent.click(a, { detail: 1 });
+    act(() => callbacks.get('delivery-session-changed')!({ payload: null }));
+    fireEvent.click(a, { detail: 2 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(call).not.toHaveBeenCalledWith('deliver_content', expect.anything());
+    expect(screen.getByRole('alert').textContent).toContain('会话');
+  } finally { vi.useRealTimers(); }
 });
 
 it('话术失败保留回执并清除高亮，窗口失焦取消待提交单击', async () => {

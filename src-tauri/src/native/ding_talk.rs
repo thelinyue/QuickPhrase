@@ -45,6 +45,24 @@ pub(super) struct FilePaste {
     dialog: Option<i64>,
 }
 
+impl NativeState {
+    /// 巡检可能早于前台事件。三处观察共用同一次文件粘贴的窗口凭据，
+    /// 这里只允许等待该弹窗，收件人、按钮及最终提交仍由 confirm_files 核验。
+    pub(crate) fn observe_file_dialog(
+        &self,
+        operation: u64,
+        target: &TargetContext,
+        foreground: i64,
+    ) -> bool {
+        let mut watch = self.delivery_focus.lock().unwrap();
+        watch
+            .as_mut()
+            .filter(|w| w.operation == operation && &w.target == target)
+            .and_then(|w| w.file_paste.as_mut())
+            .is_some_and(|paste| unsafe { paste.observe(target, hwnd(foreground), GetTickCount()) })
+    }
+}
+
 impl FilePaste {
     pub(super) fn new() -> Self {
         Self {
@@ -415,6 +433,40 @@ fn matches_recipient(label: &[u16], title: &[u16]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn search_poll_only_shares_the_current_file_paste() {
+        let target = TargetContext {
+            hwnd: 15,
+            focus: 15,
+            pid: 24,
+        };
+        let native = NativeState::new(Default::default(), Default::default(), Default::default());
+        let mut paste = FilePaste::new();
+        paste.dialog = Some(16);
+        *native.delivery_focus.lock().unwrap() = Some(super::super::DeliveryFocus {
+            operation: 4,
+            start: paste.start,
+            target: target.clone(),
+            file_paste: Some(paste),
+        });
+        assert!(native.observe_file_dialog(4, &target, 16));
+        assert!(!native.observe_file_dialog(4, &target, 17));
+        assert!(!native.observe_file_dialog(3, &target, 16));
+        let changed = TargetContext {
+            pid: 25,
+            ..target.clone()
+        };
+        assert!(!native.observe_file_dialog(4, &changed, 16));
+        native
+            .delivery_focus
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .file_paste = None;
+        assert!(!native.observe_file_dialog(4, &target, 16));
+    }
+
     #[test]
     fn punctuation_must_extend_only_the_original_insertion_point() {
         let before = SearchCaret {

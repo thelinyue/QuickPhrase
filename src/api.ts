@@ -14,6 +14,14 @@ let activeLibraryId = '';
 let lastSearchId = 0;
 const privateWrites = new Set(['save_phrase', 'save_category', 'save_common_phrase', 'reorder_common_phrases', 'delete_category', 'move_copy_category', 'reorder_categories', 'reorder_phrases', 'move_phrases', 'delete_item', 'delete_local_content', 'restore_recycled', 'remove_recycled', 'empty_recycle', 'move_copy_phrase', 'sort_item', 'save_settings', 'patch_settings', 'import_images', 'import_pasted_images']);
 
+// 投递错误可能带文件路径、搜索词或变量名。原文仅交给界面，阶段与失败分类由 Rust 记录。
+const deliveryCommands = new Set([
+  'get_target', 'set_delivery_buttons', 'deliver_content', 'deliver_quick_search', 'submit_shortcut_candidate',
+  'copy_phrase', 'copy_linked_files', 'preview_remaining', 'insert_remaining', 'cancel_delivery',
+  'pending_delivery_notices', 'show_common_delivery_feedback', 'dismiss_delivery_notice',
+  'search_scoped_content', 'quick_phrase_rows', 'close_quick_search', 'record_search_history',
+]);
+
 export async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (command === 'search_scoped_content') {
     lastSearchId = Math.max(lastSearchId + 1, Math.floor((performance.timeOrigin + performance.now()) * 1000));
@@ -28,7 +36,11 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
     if (libraryId) args = { ...args, libraryId };
   }
   try { return await invoke<T>(command, args); }
-  catch (error) { const message = String(error); void invoke('report_error', { message }).catch(() => {}); throw new Error(message); }
+  catch (error) {
+    const message = deliveryCommands.has(command) ? `投递命令失败：${command}` : String(error);
+    if (command !== 'report_error') void invoke('report_error', { message }).catch(() => {});
+    throw new Error(String(error));
+  }
 }
 
 export interface SettingsSnapshot { libraryId: string; settings: Settings; revision: number }

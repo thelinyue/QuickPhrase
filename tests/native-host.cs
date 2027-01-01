@@ -106,7 +106,7 @@ public static class ShanyuTestHost {
     static string collapsedCaretFault;
     static int pasteDelay;
     static int deferredTextMs, pasteGeneration;
-    static int focusDelay;
+    static int focusDelay, blurDelay;
     static bool ignoreNextPaste;
     static string pasteCaretMode;
     static Point pasteCaret;
@@ -219,7 +219,10 @@ public static class ShanyuTestHost {
                 if(action=="paste-delay") {pasteDelay=Convert.ToInt32(command["milliseconds"]);}
                 if(action=="defer-text-paste") {deferredTextMs=Convert.ToInt32(command["milliseconds"]);}
                 if(action=="ignore-next-paste") {ignoreNextPaste=true;}
-                if(action=="delay-activation") focusDelay=Convert.ToInt32(command["milliseconds"]);
+                if(action=="delay-activation") {
+                    focusDelay=Convert.ToInt32(command["milliseconds"]);
+                    blurDelay=command.ContainsKey("blurDelay")?Convert.ToInt32(command["blurDelay"]):0;
+                }
                 // 不预先激活闪语；只有隔离桌面的指定窗口确实位于点击处才允许按下。
                 if(action=="click-client") {
                     var point=new Point(Convert.ToInt32(command["x"]),Convert.ToInt32(command["y"]));
@@ -335,6 +338,11 @@ public static class ShanyuTestHost {
         // 同一输入宿主覆盖主窗口与独立聊天窗口，仍使用产品原有的精确窗口类识别。
         public ClipboardForm(string windowClass):base(windowClass) {}
         protected override void WndProc(ref Message msg) {
+            // 原应用尚未处理失活时，填写窗可能已经确认，不能把旧的输入焦点当作恢复完成。
+            if(msg.Msg==6 && (msg.WParam.ToInt64()&65535)==0 && blurDelay>0) {
+                int delay=blurDelay;blurDelay=0;
+                Record("deactivation-gap",true);System.Threading.Thread.Sleep(delay);
+            }
             if(msg.Msg==0x305) {Record("render-request",msg.WParam.ToInt64());msg.Result=IntPtr.Zero;return;}
             if(msg.Msg==6 && (msg.WParam.ToInt64()&65535)!=0 && focusDelay>0) {
                 // 交接期间不让 WinForms 先短暂恢复 Edit 然后再失焦；那是另一种应中断的场景。

@@ -44,13 +44,19 @@ const resultRows = () => within(screen.getByRole('listbox', { name: '搜索结�
 const deliveries = () => vi.mocked(call).mock.calls.filter(([name]) => name === 'deliver_quick_search');
 const searches = () => vi.mocked(call).mock.calls.filter(([name]) => name === 'search_scoped_content');
 
-it('大批命中首屏直接可用，滚入末尾后按对应库与修订补齐摘要', async () => {
+it.each(['就绪', '失败'])('大批命中首屏可用，后排话术摘要%s前不能发送，补齐后仍需重新确认', async outcome => {
   const base = vi.mocked(call).getMockImplementation()!;
   const row = (i: number) => [String(i), 'root', null, '标题' + i, '', '', '', i, 1, [{ kind: 'text', text: '正文' + i }], 7, null];
   const results = Array.from({ length: 120 }, (_, i) => i < 64 ? [row(i), null, null, 1] : [String(i), 7, null, 1, null, i, '标题' + i]);
+  let release!: () => void;
+  const loading = new Promise<void>(resolve => { release = resolve; });
   vi.mocked(call).mockImplementation(async (name, args) => {
     if (name === 'search_scoped_content') return results;
-    if (name === 'quick_phrase_rows') return (args!.rows as number[][]).map(([index]) => row(index));
+    if (name === 'quick_phrase_rows') {
+      await loading;
+      if (outcome === '失败') throw new Error('话术已更新');
+      return (args!.rows as number[][]).map(([index]) => row(index));
+    }
     return base(name, args);
   });
   let scroll = 0;
@@ -65,7 +71,24 @@ it('大批命中首屏直接可用，滚入末尾后按对应库与修订补齐�
   expect(vi.mocked(call).mock.calls.some(([name]) => name === 'quick_phrase_rows')).toBe(false);
   scroll = 119 * 32;
   fireEvent.scroll(screen.getByRole('listbox', { name: '搜索结果' }));
+  const button = await screen.findByRole('button', { name: '直接发送 标题119' }) as HTMLButtonElement;
+  fireEvent.click(button.closest('[role="option"]')!);
+  expect(button.disabled).toBe(true);
+  expect(screen.getByText('正在加载所选话术')).toBeTruthy();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  fireEvent.keyUp(input, { key: 'Enter' });
+  expect(deliveries()).toHaveLength(0);
+  await act(async () => release());
+  expect(deliveries()).toHaveLength(0);
+  if (outcome === '失败') {
+    expect(screen.getByRole('alert').textContent).toContain('重新搜索');
+    expect(screen.queryByText(/Enter 发送/)).toBeNull();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(deliveries()).toHaveLength(0);
+    return;
+  }
   await screen.findByText('正文119');
+  expect(screen.getByText(/Enter 发送/)).toBeTruthy();
   const request = vi.mocked(call).mock.calls.find(([name]) => name === 'quick_phrase_rows')![1]!;
   expect(request.libraryId).toBe('local');
   expect(request.rows).toContainEqual([119, '119', 7]);

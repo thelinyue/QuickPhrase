@@ -51,7 +51,7 @@ impl Job {
         match self {
             Self::Private(key) => state
                 .private_sync
-                .prepare_delivery(app, &key, None)
+                .prepare_delivery(app, &key, None, None)
                 .await
                 .map(|_| ()),
             Self::Team(key) => state.teams.prepare(app, &key).await,

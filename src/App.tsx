@@ -120,7 +120,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
   const canRename = (c: Category) => !c.readOnly && (c.kind === 'file' || scopeCanEdit);
   const renaming = rename?.scope === renameScope && library.categories.some(c => c.id === rename.id && canRename(c)) ? rename : undefined;
   useLayoutEffect(() => { if (rename && !renaming) setRename(undefined); }, [rename, renaming]);
-  useDeliveryButtons(noticeScope);
+  useDeliveryButtons('main', noticeScope, setMessage);
   const noticeScopeRef = useRef(noticeScope); const previousNoticeScope = useRef(noticeScope); noticeScopeRef.current = noticeScope;
   useEffect(() => { if (previousNoticeScope.current !== noticeScope) { previousNoticeScope.current = noticeScope; notices.clear(); } }, [noticeScope]);
   const pendingDeliveries = usePendingDeliveryNotices(noticeScope, 'main');
@@ -348,8 +348,9 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     }
   }, [focusCommon, settings.showCommon]);
   const deliver = useCallback(async (id: string, kind: string, mode: 'insert' | 'send', triggerKey?: number, usage?: SearchUsage, fixedTarget?: TargetContext | null) => {
-    if (usage && (searchGuard.current.pending || searchGuard.current.query !== usage.query || searchGuard.current.scope !== searchScope || searchGuard.current.source !== searchStamp)) return;
-    if (localBusyRef.current || nativeBusyRef.current || sorting) return;
+    if (usage && (searchGuard.current.pending || searchGuard.current.query !== usage.query || searchGuard.current.scope !== searchScope || searchGuard.current.source !== searchStamp)) return false;
+    // 已受理的点击按序等待本窗请求返回。原生解除忙碌的通知可能晚到，实际占用由 Rust 投递锁核对。
+    if (localBusyRef.current || (nativeBusyRef.current && fixedTarget === undefined) || sorting) return false;
     const session = searchSession.current;
     localBusyRef.current = true; setLocalBusy(true); const scope = noticeScopeRef.current;
     setIssue(undefined); setOpenRequest(0);
@@ -362,7 +363,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       const target = fixedTarget !== undefined ? fixedTarget : click?.target ?? (mainPhraseSend ? null : await call<TargetContext | null>('get_target'));
       if (!target && (!mainPhraseSend || fixedTarget === null)) throw new Error('请先聚焦目标输入区，再返回闪语使用话术。');
       const report = await call<DeliveryReport>('deliver_content', { id: visibleKey, kind, mode, ...(target ? { target } : {}), ...(click ? { ticket: click.ticket } : {}), ...(triggerKey ? { triggerKey } : {}) });
-      if (scope !== noticeScopeRef.current) return;
+      if (scope !== noticeScopeRef.current) return false;
       setOperationRow({ ...current, state: report.status });
       if (report.noticeStored) void pendingDeliveries.refresh();
       if (report.status !== 'submitted' && usage && session === searchSession.current) setHistoryActive(true);
@@ -372,11 +373,10 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
         if (settings.exitSearch) clearSearch();
         if (usage) void history.record(usage);
         if (session !== undefined) finishSearch(session);
+        return true;
       }
-      else {
-        if (!report.noticeStored || report.noticeId) {
-          setIssue({ scope, id: report.noticeId, status: report.status, message: report.error || '请检查目标输入区和已发送内容。' });
-        }
+      if (!report.noticeStored || report.noticeId) {
+        setIssue({ scope, id: report.noticeId, status: report.status, message: report.error || '请检查目标输入区和已发送内容。' });
       }
     } catch (e) {
       if (scope === noticeScopeRef.current) {
@@ -388,6 +388,7 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
       setOperationRow(row => row?.state === 'working' ? undefined : row);
       localBusyRef.current = false; setLocalBusy(false);
     }
+    return false;
   }, [settings.exitSearch, results, history.record, searchScope, searchStamp, sorting]);
   const phraseClicks = usePhraseClicks({
     scope: JSON.stringify([searchScope, teamId, root, kind, !!(historyActive && query.trim()), !!dialog]),
@@ -427,12 +428,10 @@ export function MainWindow({ library: privateLibrary, refresh, guideError, consu
     // Windows 切换前台窗口时 WebView 可能仍报告 DOM 有焦点，以原生窗口失焦补齐收起并清除话术选中态。
     void listen('tauri://blur', () => { setHistoryActive(false); setSelected(''); phraseClicks.blur(); }, { target: { kind: 'Window', label: 'main' } }).then(un => disposed ? un() : unlisteners.push(un));
     on<boolean>('standalone-layout', setLeftSide);
-    const clearRow = () => {
-      setOperationRow(row => row?.state === 'working' ? row : undefined);
-      setIssue(previous => previous?.status === 'failed' && !previous.id ? undefined : previous);
-    };
+    // 切换会话只清除原行标记，保留这次失败原因，直到提示关闭或下一次明确投递。
+    const clearRow = () => setOperationRow(row => row?.state === 'working' ? row : undefined);
     on<string>('delivery-target-status', status => { setTargetStatus(status); clearRow(); });
-    on<void>('delivery-session-changed', clearRow);
+    on<void>('delivery-session-changed', () => { clearRow(); phraseClicks.sessionChanged(); });
     void call<string>('delivery_target_status').then(value => { if (!disposed) setTargetStatus(current => current || value); }).catch(() => {});
     on<string>('native-error', setMessage); on<boolean>('delivery-busy', value => { nativeBusyRef.current = value; setNativeBusy(value); });
     void call<string | null>('native_status').then(e => { if (e) setMessage(e); });

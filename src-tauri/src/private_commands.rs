@@ -394,7 +394,7 @@ pub async fn download_private_materials(
 ) -> Result<()> {
     state
         .private_sync
-        .download(app, ids, attachments.unwrap_or(false))
+        .download(app, ids, attachments.unwrap_or(false), None)
         .await
 }
 

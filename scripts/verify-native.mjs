@@ -24,7 +24,7 @@ const clipboardMarker = '闪语本机验收剪贴板';
 const dockOnly = process.argv.includes('--dock-only');
 const noticesOnly = process.argv.includes('--notices-only');
 const filter = process.argv.find(arg => arg.startsWith('--filter='))?.slice(9);
-const mainSendOnly = ['MainSend', 'SendRegression', 'SendStress', 'SendNativeStress', 'MixedClipboard', 'DraftRecovery', 'DockedDelivery', 'WecomComposer'].includes(filter);
+const mainSendOnly = ['MainSend', 'SendRegression', 'SendStress', 'SendNativeStress', 'MixedClipboard', 'DraftRecovery', 'DockedDelivery', 'WecomComposer', 'DelayedRead'].includes(filter);
 const read = async filename => {
   for (let i = 0; i < 1000; i++) {
     try { return JSON.parse(await fs.readFile(filename, 'utf8')); }
@@ -519,6 +519,44 @@ try {
       });
       return;
     }
+    if (filter === 'DelayedRead') {
+      const id = await savePhrase({ title: '延时读取', segments: ['首段', '末段'].map(value => ({ blocks: [text(value)] })) });
+      for (const interval of [500, 100, 1000]) {
+        await test(`DelayedRead 聊天宿主延迟 170 毫秒读取，段间 ${interval} 毫秒`, async () => {
+          await invoke('save_settings', { settings: { ...settings, interval } });
+          const target = await prepare();
+          await control('paste-delay', { milliseconds: 170 });
+          const report = await deliver(id, 'send', target);
+          assert.equal(report.status, 'submitted', report.error);
+          await poll(async () => (await sent()).length === 2, '延时读取完成');
+          assert.deepEqual(output((await receipt()).events), ['首段', '发送:首段:Enter', '末段', '发送:末段:Enter']);
+          await assertClipboard();
+        }).catch(error => { console.error(error); process.exitCode = 1; });
+      }
+      await test('DelayedRead 输入线程持续阻塞，停止后续段且不清空前文', async () => {
+        await invoke('save_settings', { settings: { ...settings, interval: 100 } });
+        const target = await prepare();
+        await control('paste-delay', { milliseconds: 550 });
+        const report = await deliver(id, 'send', target);
+        assert.equal(report.status, 'interrupted');
+        assert.equal(report.completedSegments, 1);
+        assert.match(report.error, /未响应/);
+        await poll(async () => (await sent()).length === 1, '宿主只收到第一段');
+        assert.deepEqual(output((await receipt()).events), ['首段', '发送:首段:Enter']);
+        await assertClipboard('首段');
+      });
+      await test('DelayedRead 连续两次插入均保留到原线程恢复读取', async () => {
+        await prepare('草稿');
+        await control('paste-delay', { milliseconds: 170 });
+        const target = await invoke('get_target', { forClick: true });
+        assert.equal((await deliver(a, 'insert', target)).status, 'submitted');
+        assert.equal((await deliver(b, 'insert', target)).status, 'submitted');
+        await delay(250);
+        assert.deepEqual(output((await receipt()).events), ['这是 A', '这是 B']);
+        await assertClipboard('这是 B');
+      });
+      return;
+    }
     if (filter === 'DraftRecovery') {
       await test('DraftRecovery 启动前的剪贴板只能主动填入，临时改写后复制，原话术保持完整', async () => {
         const field = '⟦QP1:{"name":"编号","kind":"clipboard","required":true,"always":true}⟧';
@@ -670,6 +708,30 @@ try {
           assert.equal(result.status, 'submitted');
         }
       });
+      await test('DraftRecovery 同目标的连续点击只接受前一条自身的剪贴板写入', async () => {
+        await prepare();
+        const first = await invoke('get_target', { forClick: true });
+        const second = await invoke('get_target', { forClick: true });
+        assert.ok(Number.isInteger(first.clipboardSequence) && Number.isInteger(first.inputEpoch));
+        assert.deepEqual(first, second);
+        assert.equal((await deliver(a, 'insert', first)).status, 'submitted');
+        assert.equal((await deliver(b, 'insert', second)).status, 'submitted');
+        assert.deepEqual(output((await receipt()).events), ['这是 A', '这是 B']);
+        await assertClipboard('这是 B');
+        await control('copy', { text: '保留用户新复制' });
+        await assert.rejects(deliver(a, 'send', second), /剪贴板已变化/);
+        await assertClipboard('保留用户新复制');
+        assert.deepEqual(output((await receipt()).events), ['这是 A', '这是 B']);
+      });
+      await test('DraftRecovery 点击后同窗切换再返回，投递前停止', async () => {
+        await prepare();
+        const target = await invoke('get_target', { forClick: true });
+        await control('switch-session');
+        await poll(async () => (await invoke('get_target', { forClick: true })).inputEpoch !== target.inputEpoch, '原点击失效');
+        await assert.rejects(deliver(b, 'send', target), /会话或输入位置已变化/);
+        assert.deepEqual(output((await receipt()).events), []);
+        await assertClipboard(clipboardMarker);
+      });
       await test('DraftRecovery 同窗切换再返回，后续段停止', async () => {
         await invoke('save_settings', { settings: { ...settings, draftPolicy: 'insert', interval: 1000 } });
         const id = await savePhrase({ title: '同窗切换', segments: ['甲', '乙'].map(value => ({ blocks: [text(value)] })) });
@@ -684,6 +746,33 @@ try {
         assert.deepEqual(output((await receipt()).events), ['甲', '发送:甲:Enter']);
         await assertClipboard('甲');
         await invoke('dismiss_delivery_notice', { id: (await invoke('pending_delivery_notices')).find(item => item.remaining === 1).id });
+      });
+      await test('DraftRecovery 第二段粘贴前附件失效，仍可单独恢复第三段', async () => {
+        await invoke('save_settings', { settings: { ...settings, interval: 1000 } });
+        const source = path.join(root, '恢复附件.txt');
+        await fs.writeFile(source, '临时附件');
+        const file = { kind: 'file', path: source, name: path.basename(source) };
+        const id = await savePhrase({ title: '文件失效恢复', segments: [text('前文'), file, text('后文')].map(block => ({ blocks: [block] })) });
+        const target = await prepare();
+        const current = await invoke('get_library');
+        const key = 'private:' + current.libraryId + ':phrase:' + id + ':' + current.privateRevisions['phrase:' + id];
+        const pending = deliver(key, 'send', target);
+        await poll(async () => (await sent()).length === 1, '第一段提交');
+        await fs.rename(source, source + '.moved');
+        const result = await pending;
+        assert.equal(result.status, 'interrupted');
+        assert.deepEqual(output((await receipt()).events), ['前文', '发送:前文:Enter']);
+        const notice = result.noticeId;
+        assert.deepEqual((await invoke('preview_remaining', { notice })).map(([index]) => index), [1, 2]);
+        await prepare('原稿');
+        await assert.rejects(invoke('insert_remaining', { notice, indices: [1] }), /重新关联/);
+        await assertClipboard(clipboardMarker);
+        const inserted = await invoke('insert_remaining', { notice, indices: [2] });
+        assert.equal(inserted.status, 'submitted', inserted.error);
+        assert.equal((await receipt()).draft, '原稿后文');
+        assert.deepEqual(output((await receipt()).events), ['后文']);
+        await assert.rejects(invoke('insert_remaining', { notice, indices: [2] }));
+        await invoke('dismiss_delivery_notice', { id: notice });
       });
       await test('DraftRecovery 第二段已提交后切换会话，只能一次粘贴选中的剩余段', async () => {
         await invoke('save_settings', { settings: { ...settings, interval: 1000 } });
@@ -1605,6 +1694,10 @@ try {
     assert.deepEqual(await submitted(secondEvents), ['保留：短语连击验收']);
     assert.deepEqual((await read(secondEvents)).events.filter(event => event.kind === 'paste-text').map(event => event.value), ['短语连击验收']);
     assert.equal((await native(['-Handle', bottomHandle])).foreground, second.hwnd);
+    // 另一面板也收到点击会误报位置变化，甚至抢先消费本次凭据。
+    for (const panel of [page, bottom]) {
+      assert.equal(await panel.getByText(/按钮位置或内容已变化|点击已过期或目标已变化/).count(), 0);
+    }
 
     await control('reset', { draft: '切换：' }, secondControl);
     await click(common(short, bottom), secondControl, bottomHandle, { blurAfter: true });

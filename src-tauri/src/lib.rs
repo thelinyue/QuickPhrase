@@ -64,6 +64,7 @@ struct AppState {
     cache_priority: Mutex<material_cache::Priority>,
     transfer: transfer::TransferState,
     delivery: Arc<delivery::DeliveryState>,
+    last_click_write: Mutex<Option<ClickWrite>>,
     delivery_notices: delivery_notice::DeliveryNotices,
     native: Arc<NativeState>,
     teams: Arc<team::TeamClient>,
@@ -485,8 +486,8 @@ fn shortcut_delivery_result(app: &tauri::AppHandle, result: Result<DeliveryRepor
             let _ = app.emit("shortcut-delivery", &report);
         }
         Err(error) => {
-            log::error!("快捷键提交失败：{error}");
-            let _ = app.emit("native-error", error);
+            log::warn!("快捷键提交失败，原因={}", delivery::failure_reason(&error));
+            let _ = app.emit_to(delivery_feedback_window(app), "delivery-click-error", error);
         }
     }
 }
@@ -1223,17 +1224,53 @@ async fn diagnose_dock(window: tauri::WebviewWindow, state: State<'_, AppState>)
     .await
     .map_err(|_| "窗口检测失败，请重试。")?
 }
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClickTarget {
+    #[serde(flatten)]
+    target: TargetContext,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clipboard_sequence: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_epoch: Option<u64>,
+}
+
+/// 多个已受理单击可能在第一条执行前就固定了相同序号。只承认紧邻的、同一
+/// 目标上的成功点击留下的写入，不能把用户新复制或其他操作的写入当成队列的一部分。
+struct ClickWrite {
+    operation: u64,
+    target: TargetContext,
+    initial: u32,
+    written: u32,
+}
+impl ClickWrite {
+    fn matches(&self, operation: u64, target: &TargetContext, initial: u32, current: u32) -> bool {
+        self.operation + 1 == operation
+            && self.target == *target
+            && self.initial == initial
+            && self.written == current
+    }
+}
+
 #[tauri::command]
 fn get_target(
     app: tauri::AppHandle,
     state: State<AppState>,
     prepare_id: Option<String>,
-) -> Option<TargetContext> {
-    let target = resolve_delivery_target(&state);
-    if let Some(key) = prepare_id.filter(|_| target.is_some()) {
+    for_click: Option<bool>,
+) -> Option<ClickTarget> {
+    let for_click = for_click.unwrap_or(false);
+    let input_epoch = for_click.then(native::delivery_click::input_epoch);
+    let clipboard_sequence = for_click.then(native::clipboard_sequence);
+    let target = resolve_delivery_target(&state)?;
+    if let Some(key) = prepare_id {
         material_cache::prepare_click(app, key);
     }
-    target
+    Some(ClickTarget {
+        target,
+        clipboard_sequence,
+        input_epoch,
+    })
 }
 
 #[tauri::command]
@@ -1283,11 +1320,15 @@ async fn deliver_content(
     id: String,
     kind: String,
     mode: Mode,
-    target: Option<TargetContext>,
+    target: Option<ClickTarget>,
     trigger_key: Option<u32>,
     ticket: Option<u64>,
 ) -> Result<DeliveryReport> {
     let label = window.label();
+    let clicked = target
+        .as_ref()
+        .and_then(|t| t.clipboard_sequence.zip(t.input_epoch));
+    let target = target.map(|t| t.target);
     let binding = if label == "main" && kind == "phrase" && mode == Mode::Send {
         state.native.main_dock_binding()?
     } else {
@@ -1310,6 +1351,15 @@ async fn deliver_content(
         };
         (target, origin)
     };
+    let origin = match (clicked, ticket) {
+        (Some((clipboard, input_epoch)), None) => DeliveryOrigin::RowClick {
+            label,
+            clipboard,
+            input_epoch,
+            docked: binding.is_some(),
+        },
+        _ => origin,
+    };
     deliver_content_checked(
         window.app_handle().clone(),
         state,
@@ -1324,6 +1374,12 @@ async fn deliver_content(
 enum DeliveryOrigin<'a> {
     Shortcut(Option<&'a variables::Candidate>),
     Window(&'a str),
+    RowClick {
+        label: &'a str,
+        clipboard: u32,
+        input_epoch: u64,
+        docked: bool,
+    },
     Recovery {
         label: &'a str,
         notice: u64,
@@ -1356,7 +1412,14 @@ async fn deliver_content_checked(
     use delivery_feedback::{Phase, Progress, Session};
     use std::time::Instant;
     let started = Instant::now();
-    let docked = matches!(origin, DeliveryOrigin::MainDock(_));
+    let docked = matches!(
+        origin,
+        DeliveryOrigin::MainDock(_) | DeliveryOrigin::RowClick { docked: true, .. }
+    );
+    let clicked = match &origin {
+        DeliveryOrigin::RowClick { clipboard, .. } => Some(*clipboard),
+        _ => None,
+    };
     let button = matches!(
         origin,
         DeliveryOrigin::Button(..) | DeliveryOrigin::MainDock(Some(_))
@@ -1392,6 +1455,7 @@ async fn deliver_content_checked(
         DeliveryOrigin::MainDock(_) => "main",
         DeliveryOrigin::QuickSearch { .. } => quick_search::LABEL,
         DeliveryOrigin::Recovery { label, .. }
+        | DeliveryOrigin::RowClick { label, .. }
         | DeliveryOrigin::Window(label)
         | DeliveryOrigin::Button(label, _) => *label,
     };
@@ -1399,9 +1463,17 @@ async fn deliver_content_checked(
         DeliveryOrigin::Shortcut(_) => "快捷键候选",
         DeliveryOrigin::MainDock(Some(_)) => "主窗吸附按钮",
         DeliveryOrigin::MainDock(None) => "主窗吸附",
+        DeliveryOrigin::Button("common-dock", _) => "吸附底栏按钮",
         DeliveryOrigin::Button(..) => "主窗按钮",
+        DeliveryOrigin::RowClick {
+            label: "common-dock",
+            ..
+        } => "吸附底栏短语",
+        DeliveryOrigin::RowClick { .. } if kind == "common" => "主窗常用短语",
+        DeliveryOrigin::RowClick { .. } => "主窗话术行",
         DeliveryOrigin::QuickSearch { .. } => "快捷搜索",
         DeliveryOrigin::Recovery { .. } => "中断恢复",
+        DeliveryOrigin::Window("sequence") => "序号快捷键",
         DeliveryOrigin::Window(_) => "窗口触发",
     };
     let session = Session(Progress::new(&app, operation, mode));
@@ -1432,6 +1504,20 @@ async fn deliver_content_checked(
     let cancelled = state.delivery.cancelled.clone();
     // 在网络等待前固定剪贴板序号与候选输入，不能把等待期间的新复制当成投递前的初始状态。
     let mut driver = native::WindowsDriver::new(owner, target.clone(), cancelled.clone());
+    if let Some(initial) = clicked {
+        let current = driver.initial_sequence();
+        if initial != current
+            && !state
+                .last_click_write
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|last| last.matches(operation, &target, initial, current))
+        {
+            log::warn!("操作编号={operation}，入口={origin_label}，点击后剪贴板已变化，未执行投递");
+            return Err("点击后剪贴板已变化，已停止投递并保留新复制。".into());
+        }
+    }
     driver.set_progress(progress.clone());
     driver.set_origin(origin_label);
     driver.set_trigger_input(replacement);
@@ -1452,20 +1538,41 @@ async fn deliver_content_checked(
         driver.configure_chat(docked, source, state.native.clone(), guard.operation())
     {
         log::warn!(
-            "投递目标配置失败（{}，模式={}）：{}",
+            "投递目标配置失败（{}，模式={}），原因={}",
             driver.diagnostic_context(),
             if mode == Mode::Send {
                 "直发"
             } else {
                 "插入"
             },
-            error
+            delivery::failure_reason(&error)
         );
         return Err(error);
     }
+    // 快捷搜索可能已经把前台交还给目标，失焦后浮窗会关闭。失败仍须能在主窗或底栏查看。
+    let quick_failure = |error: &str| {
+        if let (true, Some(library_id)) = (quick, &notice_library) {
+            state.delivery_notices.push(delivery_notice::Pending {
+                id: operation,
+                library_id: library_id.clone(),
+                session_epoch: notice_epoch,
+                origin: quick_search::LABEL.into(),
+                status: "failed".into(),
+                remaining: None,
+                message: error.to_owned(),
+            });
+            let _ = app.emit("delivery-notices-changed", ());
+        }
+    };
     let accepted = (|| -> Result<String> {
         Ok(match origin {
+            DeliveryOrigin::RowClick { input_epoch, .. }
+                if input_epoch != native::delivery_click::input_epoch() =>
+            {
+                return Err("点击后会话或输入位置已变化，请核对目标后重新选择。".into());
+            }
             DeliveryOrigin::Window(_)
+            | DeliveryOrigin::RowClick { .. }
             | DeliveryOrigin::Shortcut(_)
             | DeliveryOrigin::MainDock(None)
             | DeliveryOrigin::Recovery { .. } => label,
@@ -1491,12 +1598,30 @@ async fn deliver_content_checked(
         }
         .to_owned())
     })();
-    let origin = accepted?;
+    let origin = accepted.inspect_err(|error| {
+        log::warn!(
+            "投递未受理（{}），原因={}",
+            driver.diagnostic_context(),
+            delivery::failure_reason(error)
+        );
+        quick_failure(error);
+    })?;
     let remote = id.starts_with("member:") || id.starts_with("team:");
+    let selected_indices = recovery.map(|(_, indices)| indices);
     let prepared = delivery::await_preparation(
         delivery_feedback::ACTIVE_DOWNLOAD.scope(progress.download_feedback(), async {
             let phrase = if kind == "phrase" {
-                Some(prepare_phrase_delivery(&app, &state, &id, member_epoch, progress).await?)
+                Some(
+                    prepare_phrase_delivery(
+                        &app,
+                        &state,
+                        &id,
+                        member_epoch,
+                        selected_indices,
+                        progress,
+                    )
+                    .await?,
+                )
             } else {
                 None
             };
@@ -1515,17 +1640,7 @@ async fn deliver_content_checked(
             let store = state.store.lock().unwrap();
             let settings = store.settings()?;
             let segments = match kind.as_str() {
-                "phrase" => {
-                    let segments = phrase.ok_or("话术已不存在。")?.segments;
-                    if let Some((_, indices)) = recovery {
-                        indices
-                            .iter()
-                            .map(|&index| segments.get(index).cloned().ok_or("原话术已变更。"))
-                            .collect::<std::result::Result<Vec<_>, _>>()?
-                    } else {
-                        segments
-                    }
-                }
+                "phrase" => phrase.ok_or("话术已不存在。")?.segments,
                 "common" => {
                     let id = private_local::resolve_key(&store, &id, "common")?;
                     let phrase = store
@@ -1645,12 +1760,7 @@ async fn deliver_content_checked(
             };
             result.and_then(|content| {
                 driver.check_preparation()?;
-                if downloaded
-                    || started.elapsed().saturating_sub(filling)
-                        >= std::time::Duration::from_secs(2)
-                {
-                    driver.check_after_wait()?;
-                }
+                driver.check_after_wait(downloaded, started.elapsed().saturating_sub(filling))?;
                 if state.teams.session_epoch() != notice_epoch {
                     return Err("账号已切换，投递已停止。".into());
                 }
@@ -1661,9 +1771,11 @@ async fn deliver_content_checked(
                     if id.starts_with("private:") {
                         private_local::resolve_key(&state.store.lock().unwrap(), &id, &kind)?;
                     } else if id.starts_with("member:") {
-                        state.teams.member_phrase(&id, true)?;
+                        state
+                            .teams
+                            .member_phrase_segments(&id, true, selected_indices)?;
                     } else if remote {
-                        state.teams.phrase(&id, true)?;
+                        state.teams.phrase_segments(&id, true, selected_indices)?;
                     }
                 }
                 Ok(content)
@@ -1708,38 +1820,26 @@ async fn deliver_content_checked(
         Ok(content) => content,
         Err(error) => {
             log::warn!(
-                "投递准备未完成（{}，模式={}，类型={}）：{}",
+                "投递准备未完成（{}，模式={}，下载={downloaded}，耗时={}ms），原因={}",
                 driver.diagnostic_context(),
                 if mode == Mode::Send {
                     "直发"
                 } else {
                     "插入"
                 },
-                kind,
-                error
+                started.elapsed().as_millis(),
+                delivery::failure_reason(&error)
             );
             state.teams.end_delivery();
             if let Some(form) = confirmation {
                 form.retain(&app);
             }
-            if quick {
-                if let Some(library_id) = notice_library {
-                    state.delivery_notices.push(delivery_notice::Pending {
-                        id: guard.operation(),
-                        library_id,
-                        session_epoch: notice_epoch,
-                        origin,
-                        status: "failed".into(),
-                        remaining: None,
-                        message: error.clone(),
-                    });
-                    let _ = app.emit("delivery-notices-changed", ());
-                }
-            }
+            quick_failure(&error);
             return Err(error);
         }
     };
     let event_app = app.clone();
+    let prepared_ms = started.elapsed().saturating_sub(filling).as_millis();
     let mut result = tauri::async_runtime::spawn_blocking(move || {
         // 隔离宿主的投递耗时测试只需要素材就绪时间，不采集内容或键盘事件。
         #[cfg(debug_assertions)]
@@ -1748,9 +1848,26 @@ async fn deliver_content_checked(
                 log::info!("隔离投递就绪 {}", now.as_millis());
             }
         }
-        delivery::execute(&segments, mode, &settings, &mut driver, &cancelled)
+        let report = delivery::execute(&segments, mode, &settings, &mut driver, &cancelled);
+        if report.status != "submitted" {
+            log::warn!("操作编号={operation}，结果={}，准备耗时={prepared_ms}ms，下载={downloaded}，填写耗时={}ms", report.status, filling.as_millis());
+        }
+        (report, driver.written_sequence())
     })
     .await
+    .map(|(report, written)| {
+        if let (Some(initial), Some(written), "submitted") =
+            (clicked, written, report.status.as_str())
+        {
+            *state.last_click_write.lock().unwrap() = Some(ClickWrite {
+                operation,
+                target,
+                initial,
+                written,
+            });
+        }
+        report
+    })
     .map_err(|e| format!("发送任务无法完成：{e}"));
 
     state.teams.end_delivery();
@@ -1845,7 +1962,40 @@ fn delivery_recipient(main_visible: bool, dock_visible: bool) -> &'static str {
 
 #[cfg(test)]
 mod delivery_feedback_tests {
-    use super::delivery_recipient;
+    use super::{delivery_recipient, ClickTarget, ClickWrite, TargetContext};
+
+    #[test]
+    fn only_the_previous_row_can_account_for_a_changed_clipboard() {
+        let target = TargetContext {
+            hwnd: 7,
+            focus: 9,
+            pid: 1,
+        };
+        let last = ClickWrite {
+            operation: 4,
+            target: target.clone(),
+            initial: 21,
+            written: 24,
+        };
+        assert!(last.matches(5, &target, 21, 24));
+        assert!(!last.matches(5, &target, 21, 25));
+        assert!(!last.matches(5, &target, 20, 24));
+        assert!(!last.matches(6, &target, 21, 24));
+        assert!(!last.matches(
+            5,
+            &TargetContext {
+                focus: 8,
+                ..target.clone()
+            },
+            21,
+            24
+        ));
+        let plain: ClickTarget =
+            serde_json::from_value(serde_json::to_value(&target).unwrap()).unwrap();
+        assert_eq!(plain.target, target);
+        assert_eq!(plain.clipboard_sequence, None);
+        assert_eq!(plain.input_epoch, None);
+    }
 
     #[test]
     fn visible_main_window_owns_feedback_with_dock_fallback() {
@@ -2034,7 +2184,7 @@ async fn copy_phrase(app: tauri::AppHandle, state: State<'_, AppState>, id: Stri
     let prepared = delivery::await_preparation(
         async {
             let mut phrase =
-                prepare_phrase_delivery(&app, &state, &id, Some(epoch), progress).await?;
+                prepare_phrase_delivery(&app, &state, &id, Some(epoch), None, progress).await?;
             variables::fill(
                 &app,
                 &state,
@@ -2109,19 +2259,20 @@ async fn prepare_phrase_delivery(
     state: &AppState,
     id: &str,
     member_epoch: Option<u64>,
+    indices: Option<&[usize]>,
     progress: &delivery_feedback::Progress,
 ) -> Result<Phrase> {
     if id.starts_with("member:") {
         state
             .teams
-            .check_member_delivery(app, id, member_epoch, progress)
+            .check_member_delivery(app, id, member_epoch, indices, progress)
             .await
     } else if shanyu_team_model::ContentRef::from_key(id).is_some() {
-        state.teams.check_delivery(app, id, progress).await
+        state.teams.check_delivery(app, id, indices, progress).await
     } else {
         state
             .private_sync
-            .prepare_delivery(app, id, Some(progress))
+            .prepare_delivery(app, id, indices, Some(progress))
             .await
     }
 }
@@ -2536,6 +2687,7 @@ pub fn run() {
                 cache_priority: Mutex::default(),
                 transfer: transfer::TransferState::default(),
                 delivery,
+                last_click_write: Mutex::default(),
                 delivery_notices: delivery_notice::DeliveryNotices::default(),
                 native: native.clone(),
                 teams,

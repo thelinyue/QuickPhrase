@@ -573,6 +573,20 @@ unsafe fn check_edit(focus: HWND) -> Result<()> {
 }
 
 impl Editor {
+    // 快捷搜索交还焦点和实际执行都会准备一次。只认第一次定位的编辑器，
+    // 透传字符已经落在原输入位置，不能另点一个聊天框再去清理它们。
+    pub(super) fn prepare(
+        previous: Option<Self>,
+        insert_mode: bool,
+        has_trigger: bool,
+        locate: impl FnOnce(bool) -> Result<Self>,
+    ) -> Result<Self> {
+        match previous {
+            Some(editor) => Ok(editor),
+            None => locate(!insert_mode && !has_trigger),
+        }
+    }
+
     pub(super) unsafe fn locate(
         window: HWND,
         focus: HWND,
@@ -695,7 +709,7 @@ impl Editor {
     pub(super) fn accepts_caret(&self, point: (i32, i32)) -> bool {
         inside(self.area, point) || below_client_in_composer(self.client, self.area, point)
     }
-    pub(super) unsafe fn check_before_paste(
+    pub(super) unsafe fn check_before_input(
         &self,
         window: HWND,
         focus: HWND,
@@ -808,6 +822,33 @@ unsafe fn caret(window: HWND, focus: HWND) -> Option<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trigger_input_requires_the_original_editor_without_clicking() {
+        for insert in [false, true] {
+            let result = Editor::prepare(None, insert, true, |activate| {
+                assert!(!activate);
+                Err(FOCUS.into())
+            });
+            assert_eq!(result.err().as_deref(), Some(FOCUS));
+        }
+        for (insert, trigger) in [(true, false), (false, false), (false, true), (true, true)] {
+            let first = Editor::prepare(None, insert, trigger, |activate| {
+                assert_eq!(activate, !insert && !trigger);
+                Ok(Editor {
+                    client: RECT::default(),
+                    area: RECT::default(),
+                    automation: Some(vec![3, 5]),
+                })
+            })
+            .unwrap();
+            let reused = Editor::prepare(Some(first), insert, trigger, |_| {
+                panic!("第二次准备不得重选消息编辑器")
+            })
+            .unwrap();
+            assert_eq!(reused.automation, Some(vec![3, 5]));
+        }
+    }
+
     #[test]
     fn recorded_composer_with_scaled_margin_and_antialiasing() {
         // 20:15 录屏量得外框约 1540×985，聊天框下沿距底部 25 px，光标位于左上首行。

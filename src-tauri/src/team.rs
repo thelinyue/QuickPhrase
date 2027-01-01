@@ -1487,6 +1487,14 @@ impl TeamClient {
         });
     }
     fn local_phrase(&self, ctx: &Context, p: &wire::Phrase) -> ClientPhrase {
+        self.local_phrase_segments(ctx, p, p.segments.iter())
+    }
+    fn local_phrase_segments<'a>(
+        &self,
+        ctx: &Context,
+        p: &wire::Phrase,
+        segments: impl Iterator<Item = &'a wire::Segment>,
+    ) -> ClientPhrase {
         let content_ref = wire::ContentRef {
             source: "team".into(),
             team_id: ctx.team.clone(),
@@ -1495,9 +1503,7 @@ impl TeamClient {
             lifecycle_version: ctx.lifecycle_version,
         };
         let mut ready = true;
-        let segments = p
-            .segments
-            .iter()
+        let segments = segments
             .map(|s| local::Segment {
                 blocks: s
                     .blocks
@@ -1607,7 +1613,12 @@ impl TeamClient {
             offline: inner.active.as_ref().unwrap().offline,
         })
     }
-    fn selected_phrase(&self, key: &str, for_delivery: bool) -> Result<ClientPhrase> {
+    fn selected_phrase(
+        &self,
+        key: &str,
+        for_delivery: bool,
+        indices: Option<&[usize]>,
+    ) -> Result<ClientPhrase> {
         let reference = wire::ContentRef::from_key(key).ok_or("共享话术引用无效。")?;
         let ctx = self.context(&reference.team_id)?;
         let inner = self.inner.lock().unwrap();
@@ -1638,12 +1649,21 @@ impl TeamClient {
         }
         let phrase = phrase.clone();
         drop(inner);
-        Ok(self.local_phrase(&ctx, &phrase))
+        let segments = local::delivery_segments(&phrase.segments, indices)?;
+        Ok(self.local_phrase_segments(&ctx, &phrase, segments))
     }
     pub fn phrase(&self, key: &str, require_ready: bool) -> Result<local::Phrase> {
-        let phrase = self.selected_phrase(key, require_ready)?;
+        self.phrase_segments(key, require_ready, None)
+    }
+    pub(crate) fn phrase_segments(
+        &self,
+        key: &str,
+        require_ready: bool,
+        indices: Option<&[usize]>,
+    ) -> Result<local::Phrase> {
+        let phrase = self.selected_phrase(key, require_ready, indices)?;
         if require_ready && !phrase.ready {
-            return Err("整条话术的素材尚未就绪，请先下载，完成后重新点击投递。".into());
+            return Err("话术素材尚未就绪，请先下载，完成后重新点击投递。".into());
         }
         Ok(phrase.phrase)
     }
@@ -1783,6 +1803,14 @@ impl TeamClient {
         Ok(())
     }
     pub async fn prepare(self: &Arc<Self>, app: &tauri::AppHandle, key: &str) -> Result<()> {
+        self.prepare_segments(app, key, None).await.map(drop)
+    }
+    async fn prepare_segments(
+        self: &Arc<Self>,
+        app: &tauri::AppHandle,
+        key: &str,
+        indices: Option<&[usize]>,
+    ) -> Result<local::Phrase> {
         let reference = wire::ContentRef::from_key(key).ok_or("话术引用无效。")?;
         let ctx = self.context(&reference.team_id)?;
         if reference.lifecycle_version != ctx.lifecycle_version {
@@ -1800,9 +1828,7 @@ impl TeamClient {
         if phrase.revision != reference.revision {
             return Err("话术已更新，请重新选择。".into());
         }
-        let assets: Vec<_> = phrase
-            .segments
-            .iter()
+        let assets: Vec<_> = local::delivery_segments(&phrase.segments, indices)?
             .flat_map(|s| &s.blocks)
             .filter_map(|b| match b {
                 wire::Block::Image { asset_id, name } => {
@@ -1825,8 +1851,7 @@ impl TeamClient {
         for r in results {
             r?;
         }
-        self.phrase(key, true)?;
-        Ok(())
+        self.phrase_segments(key, true, indices)
     }
     pub fn preload(self: &Arc<Self>, app: tauri::AppHandle, team: String, ids: Vec<String>) {
         let Ok(ctx) = self.context(&team) else { return };
@@ -2410,6 +2435,7 @@ impl TeamClient {
         self: &Arc<Self>,
         app: &tauri::AppHandle,
         key: &str,
+        indices: Option<&[usize]>,
         progress: &crate::delivery_feedback::Progress,
     ) -> Result<local::Phrase> {
         let reference = wire::ContentRef::from_key(key).ok_or("共享话术引用无效。")?;
@@ -2420,13 +2446,12 @@ impl TeamClient {
         {
             return Err("账号当前不可使用共享话术，请检查登录状态。".into());
         }
-        let selected = self.selected_phrase(key, true)?;
+        let selected = self.selected_phrase(key, true, indices)?;
         let phrase = if selected.ready {
             selected.phrase
         } else {
             progress.stage(crate::delivery_feedback::Phase::Download, 0, 0);
-            self.prepare(app, key).await?;
-            self.phrase(key, true)?
+            self.prepare_segments(app, key, indices).await?
         };
         self.begin_delivery(&ctx, &reference)?;
         Ok(phrase)
@@ -2996,6 +3021,47 @@ mod tests {
             categories: vec![],
             phrases: vec![],
         }
+    }
+    #[test]
+    fn recovery_materials_only_require_selected_team_segments_and_current_revision() {
+        let (_dir, client, ctx) = setup();
+        let mut data = snapshot(&ctx, 1);
+        data.phrases.push(wire::Phrase {
+            id: local::id(),
+            root_id: local::id(),
+            group_id: None,
+            title: String::new(),
+            color: String::new(),
+            background: String::new(),
+            position: 0,
+            revision: 1,
+            segments: vec![
+                wire::Segment {
+                    blocks: vec![wire::Block::File {
+                        asset_id: local::id(),
+                        name: "缺失.txt".into(),
+                    }],
+                },
+                wire::Segment {
+                    blocks: vec![wire::Block::Text {
+                        text: "尾段".into(),
+                    }],
+                },
+            ],
+        });
+        client.accept_snapshot(&ctx, data.clone()).unwrap();
+        let key = client.view(&ctx.team).unwrap().phrases[0].phrase.id.clone();
+        assert!(client.phrase(&key, true).is_err());
+        let selected = |indices: &[usize]| client.phrase_segments(&key, true, Some(indices));
+        let recovered = selected(&[1]).unwrap();
+        assert_eq!(recovered.text(), "尾段");
+        assert_eq!(recovered.segments.len(), 1);
+        assert!(selected(&[0, 1]).is_err());
+        assert!(selected(&[2]).is_err());
+        data.version += 1;
+        data.phrases[0].revision += 1;
+        client.accept_snapshot(&ctx, data).unwrap();
+        assert!(selected(&[1]).is_err());
     }
     #[test]
     fn search_content_versions_track_cached_snapshots_instead_of_status_notifications() {

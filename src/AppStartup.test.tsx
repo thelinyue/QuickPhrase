@@ -16,6 +16,7 @@ vi.mock('@tauri-apps/api/window', () => {
 });
 vi.mock(import('./windowsTheme'), async original => ({ ...await original(), prepareFirstFrame: vi.fn(async () => {}) }));
 vi.mock('./App', () => ({ MainWindow: () => <div>本地内容</div> }));
+vi.mock('./QuickSearch', () => ({ QuickSearchHost: () => <input aria-label="搜索话术" /> }));
 vi.mock('./Settings', () => ({ SettingsWindow: ({ initialTab }: { initialTab: string }) => <div>已打开{initialTab}</div> }));
 const layout = { theme: 'green', appearance: 'dark', fontSize: 16, categoryHeight: 31, showSearch: true };
 const loaded = { library: { settings: layout } as Library, error: '', refresh: vi.fn(async () => {}) };
@@ -52,6 +53,19 @@ it('快速主窗直接显示业务内容，跳过外观预读和骨架', async (
   await page.findByText('本地内容');
   expect(call).not.toHaveBeenCalledWith('get_window_layout');
   expect(document.querySelector('.skeleton')).toBeNull();
+});
+
+it('快捷搜索预热后首次刷新话术库不重挂当前搜索窗口', async () => {
+  location.hash = '#search-preload';
+  vi.mocked(useLibrary).mockReturnValue(loaded);
+  const page = render(<App />);
+  const input = await page.findByRole('textbox');
+  history.replaceState(null, '', '#quick-search?sessionId=first');
+  fireEvent.change(input, { target: { value: '正文' } });
+  vi.mocked(useLibrary).mockReturnValue({ ...loaded, library: { ...loaded.library, phrases: [] } });
+  await act(async () => page.rerender(<App />));
+  expect(page.getByRole('textbox')).toBe(input);
+  expect((input as HTMLInputElement).value).toBe('正文');
 });
 
 it('等待设置时可切换栏目，读库完成后沿用选择且只展示一次窗口', async () => {

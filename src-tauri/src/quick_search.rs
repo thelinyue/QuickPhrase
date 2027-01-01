@@ -696,6 +696,25 @@ fn finish(app: &tauri::AppHandle, state: &AppState, restore: bool, expected: Opt
         }
     }
 }
+fn handoff_valid(
+    target: &TargetContext,
+    foreground: i64,
+    focus: i64,
+    filling: bool,
+    file_dialog: impl FnOnce() -> bool,
+) -> bool {
+    let original_focus = focus == 0 || focus == target.focus;
+    if foreground == target.hwnd || filling {
+        return original_focus;
+    }
+    // 钉钉文件确认框与原编辑器共用 GUI 线程，焦点可随该弹窗移到其自身或子控件。
+    foreground != 0
+        && file_dialog()
+        && (original_focus
+            || focus == foreground
+            || unsafe { IsChild(handle(foreground), handle(focus)).as_bool() })
+}
+
 pub fn poll(app: &tauri::AppHandle, native: &NativeState) {
     let pending = {
         let mut quick = native.quick_search.lock().unwrap();
@@ -777,29 +796,35 @@ pub fn poll(app: &tauri::AppHandle, native: &NativeState) {
             let session = state.native.quick_search.lock().unwrap().session.clone();
             if let Some(session) = session {
                 let foreground = unsafe { GetForegroundWindow().0 as i64 };
-                let valid = if session.handed_off_at.is_some() {
-                    foreground == session.anchor.target.hwnd || state.native.filling_at(foreground)
-                } else {
-                    // 仅在主动交接期间允许 Win32 短暂无前台；实际 300ms 期限由投递驱动控制。
-                    foreground == session.window || (session.busy && session.operation.is_some() && (foreground == 0 || foreground == session.anchor.target.hwnd))
-                };
                 let mut pid = 0;
                 let mut gui = GUITHREADINFO {
                     cbSize: size_of::<GUITHREADINFO>() as u32,
                     ..Default::default()
                 };
-                let focus_changed = unsafe {
-                    let thread = GetWindowThreadProcessId(
-                        handle(session.anchor.target.hwnd),
-                        Some(&mut pid),
-                    );
-                    GetGUIThreadInfo(thread, &mut gui).is_err()
-                        || (!gui.hwndFocus.0.is_null()
-                            && gui.hwndFocus.0 as i64 != session.anchor.target.focus)
+                let target = &session.anchor.target;
+                let focus_known = unsafe {
+                    let thread = GetWindowThreadProcessId(handle(target.hwnd), Some(&mut pid));
+                    GetGUIThreadInfo(thread, &mut gui).is_ok() && pid == target.pid
+                };
+                let focus = gui.hwndFocus.0 as i64;
+                let focus_changed = !focus_known || (focus != 0 && focus != target.focus);
+                let valid = if !focus_known {
+                    false
+                } else if session.handed_off_at.is_some() {
+                    let filling = state.native.filling_at(foreground);
+                    handoff_valid(target, foreground, focus, filling, || {
+                        session.operation.is_some_and(|operation| {
+                            state.native.observe_file_dialog(operation, target, foreground)
+                        })
+                    })
+                } else {
+                    // 仅在主动交接期间允许 Win32 短暂无前台；实际 300ms 期限由投递驱动控制。
+                    let activating = session.busy && session.operation.is_some();
+                    !focus_changed
+                        && (foreground == session.window
+                            || (activating && (foreground == 0 || foreground == target.hwnd)))
                 };
                 if !valid
-                    || focus_changed
-                    || pid != session.anchor.target.pid
                     || unsafe {
                         IsIconic(handle(session.anchor.target.hwnd)).as_bool()
                             || !IsWindowVisible(handle(session.anchor.target.hwnd)).as_bool()
@@ -1054,6 +1079,24 @@ pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quick_search_handoff_accepts_only_its_file_dialog() {
+        let target = TargetContext {
+            hwnd: 15,
+            focus: 15,
+            pid: 24,
+        };
+        let dialog = || true;
+        assert!(handoff_valid(&target, 15, 15, false, || false));
+        assert!(!handoff_valid(&target, 15, 16, false, dialog));
+        assert!(handoff_valid(&target, 16, 0, true, || false));
+        assert!(!handoff_valid(&target, 16, 16, true, dialog));
+        assert!(!handoff_valid(&target, 16, 16, false, || false));
+        assert!(!handoff_valid(&target, 0, 0, false, dialog));
+        assert!(handoff_valid(&target, 16, 16, false, dialog));
+        assert!(handoff_valid(&target, 16, 0, false, dialog));
+    }
+
     #[test]
     fn only_positions_above_input_with_enough_space() {
         let work = RECT {

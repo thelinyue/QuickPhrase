@@ -1,6 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { listen } from '@tauri-apps/api/event';
 import { CommonDockWindow, CommonPhraseBar, CommonPhraseEditor, CommonPhraseSort, commonNavigationIndex } from './CommonPhrases';
 import { call, useTeams } from './api';
 import type { Library, Settings } from './types';
@@ -51,6 +52,26 @@ it('键盘排序跟随焦点，多选整体移动后显示数量', () => {
 });
 
 describe('常用短语单击插入和双击发送', () => {
+  it.each([false, true])('会话变化清除单击，首条失败停止余下短语，横条模式=%s', async compact => {
+    vi.useFakeTimers();
+    const onDeliver = vi.fn().mockResolvedValue(false), onError = vi.fn();
+    const phrases = ['甲', '乙'].map((text, position) => ({ text, position, id: text }));
+    const library = { commonPhrases: phrases, settings: { commonHeight: 144 } } as Library;
+    render(<CommonPhraseBar library={library} compact={compact} busy={false} onDeliver={onDeliver} onError={onError} />);
+    const [a, b] = screen.getAllByRole('option');
+    fireEvent.click(a, { detail: 1 });
+    const session = vi.mocked(listen).mock.calls.find(([name]) => name === 'delivery-session-changed')![1];
+    act(() => session({ event: 'delivery-session-changed', id: 1, payload: null }));
+    fireEvent.click(a, { detail: 2 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(onDeliver).not.toHaveBeenCalled();
+    fireEvent.click(a, { detail: 1 });
+    fireEvent.click(b, { detail: 1 });
+    fireEvent.click(b, { detail: 2 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(onDeliver).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenLastCalledWith(expect.stringContaining('后续点击未执行'));
+  });
   it.each([false, true])('左右邻项和上下最近项导航，Enter发送防长按，横条=%s', compact => {
     const onDeliver=vi.fn(); const library={commonPhrases:[{id:'A',text:'第一项',position:0},{id:'B',text:'第二项',position:1},{id:'C',text:'下一行',position:2}],settings:{commonSingleClick:'select',commonHeight:144,dockCommonRows:0}} as Library;
     render(<CommonPhraseBar library={library} compact={compact} busy={false} onDeliver={onDeliver} onError={vi.fn()} />);

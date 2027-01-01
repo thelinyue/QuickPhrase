@@ -32,7 +32,7 @@ async function loadPage(route: string): Promise<Page> {
         return teamId ? <TeamEditor {...props} teamId={teamId} startedAt={startedAt} setEditorReady={setEditorReady} /> : <Editor {...props} />;
       };
     }
-    case 'quick-search': case 'search-preload': {
+    case 'quick-search': {
       const { QuickSearchHost } = await import('./QuickSearch');
       return ({ library }) => <QuickSearchHost library={library} />;
     }
@@ -92,7 +92,9 @@ export function App() {
   return <WindowCloseScope enabled={guarded}><AppContent /></WindowCloseScope>;
 }
 function AppContent({ reusable = false }: { reusable?: boolean }) {
-  const route = location.hash.slice(1).split('?')[0];
+  // 快捷搜索只用 hash 标记当前会话。库刷新时重载预热页会丢失关键词和选中项。
+  const hashRoute = location.hash.slice(1).split('?')[0];
+  const route = hashRoute === 'search-preload' ? 'quick-search' : hashRoute;
   const [cacheActive, setCacheActive] = useState(false);
   const { library, error, refresh } = useLibrary(cacheActive ? 'settings-cache' : route);
   const params = new URLSearchParams(location.hash.split('?')[1]);

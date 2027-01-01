@@ -644,19 +644,18 @@ impl TeamClient {
             }
         });
     }
-    fn local_member_phrase(
+    fn local_member_phrase<'a>(
         &self,
         active: &Active,
         follow: &wire::Follow,
         phrase: &SharedPhrase,
         shortcuts: &BTreeMap<String, String>,
+        segments: impl Iterator<Item = &'a shanyu_team_model::Segment>,
     ) -> ClientPhrase {
         let snapshot = follow.snapshot.as_ref().unwrap();
         let content_ref = reference(follow, phrase);
         let mut ready = true;
-        let segments = phrase
-            .segments
-            .iter()
+        let segments = segments
             .map(|s| local::Segment {
                 blocks: s
                     .blocks
@@ -788,12 +787,9 @@ impl TeamClient {
                     source_label: label.clone(),
                 }
             }));
-            view.phrases.extend(
-                snapshot
-                    .phrases
-                    .iter()
-                    .map(|p| self.local_member_phrase(&active, follow, p, &shortcuts)),
-            );
+            view.phrases.extend(snapshot.phrases.iter().map(|p| {
+                self.local_member_phrase(&active, follow, p, &shortcuts, p.segments.iter())
+            }));
         }
         view.owner_label = if labels.len() > 1 {
             format!("{} 位成员", labels.len())
@@ -805,7 +801,7 @@ impl TeamClient {
         }
         Ok(view)
     }
-    fn selected_member_phrase(&self, key: &str) -> Result<ClientPhrase> {
+    fn selected_member_phrase(&self, key: &str, indices: Option<&[usize]>) -> Result<ClientPhrase> {
         let reference = wire::ContentRef::from_key(key).ok_or("成员话术引用无效。")?;
         let active = self.active()?;
         let ctx = self.member_context(active.epoch)?;
@@ -819,7 +815,8 @@ impl TeamClient {
         let (source, phrase) = cached
             .resolve(&reference)
             .ok_or("成员话术或分享范围已更新，请重新选择。")?;
-        let selected = self.local_member_phrase(&active, source, phrase, &shortcuts);
+        let segments = local::delivery_segments(&phrase.segments, indices)?;
+        let selected = self.local_member_phrase(&active, source, phrase, &shortcuts, segments);
         self.with_account(&ctx, || {
             if self
                 .member
@@ -835,7 +832,15 @@ impl TeamClient {
         })
     }
     pub fn member_phrase(&self, key: &str, require_ready: bool) -> Result<local::Phrase> {
-        let phrase = self.selected_member_phrase(key)?;
+        self.member_phrase_segments(key, require_ready, None)
+    }
+    pub(crate) fn member_phrase_segments(
+        &self,
+        key: &str,
+        require_ready: bool,
+        indices: Option<&[usize]>,
+    ) -> Result<local::Phrase> {
+        let phrase = self.selected_member_phrase(key, indices)?;
         if require_ready && !phrase.ready {
             return Err("素材未缓存，请下载后重新触发。".into());
         }
@@ -887,7 +892,7 @@ impl TeamClient {
             groups.entry(r.grant_id.clone()).or_default().push(r);
         }
         for (grant, refs) in groups {
-            self.prepare_source(app, &active, &grant, &refs, attachments)
+            self.prepare_source(app, &active, &grant, &refs, attachments, None)
                 .await?;
         }
         Ok(())
@@ -899,6 +904,7 @@ impl TeamClient {
         grant: &str,
         refs: &[wire::ContentRef],
         attachments: bool,
+        indices: Option<&[usize]>,
     ) -> Result<()> {
         let mut ctx = self.member_context(active.epoch)?;
         let (follow, assets, cancel) = self.with_account(&ctx, || {
@@ -913,7 +919,8 @@ impl TeamClient {
             for reference in refs {
                 let phrase =
                     find_phrase(&follow, reference).ok_or("成员话术已变化，请重新选择。")?;
-                for block in phrase.segments.iter().flat_map(|s| &s.blocks) {
+                let segments = local::delivery_segments(&phrase.segments, indices)?;
+                for block in segments.flat_map(|s| &s.blocks) {
                     if let Some((id, kind)) = block.asset() {
                         if attachments || kind == "image" {
                             ids.insert(id);
@@ -976,6 +983,7 @@ impl TeamClient {
         app: &tauri::AppHandle,
         key: &str,
         expected_epoch: Option<u64>,
+        indices: Option<&[usize]>,
         progress: &crate::delivery_feedback::Progress,
     ) -> Result<local::Phrase> {
         // 后台订阅负责刷新授权。投递只接受当前账号仍可解析的完整本地引用。
@@ -983,15 +991,23 @@ impl TeamClient {
         if expected_epoch.is_some_and(|epoch| epoch != active.epoch) {
             return Err("快捷键候选的账号已变化，请重新触发。".into());
         }
-        let selected = self.selected_member_phrase(key)?;
+        let reference = wire::ContentRef::from_key(key).ok_or("成员话术引用无效。")?;
+        let selected = self.selected_member_phrase(key, indices)?;
         let phrase = if selected.ready {
             selected.phrase
         } else {
             progress.stage(crate::delivery_feedback::Phase::Download, 0, 0);
-            self.prepare_member(app, vec![key.to_owned()], true).await?;
-            self.member_phrase(key, true)?
+            self.prepare_source(
+                app,
+                &active,
+                &reference.grant_id,
+                std::slice::from_ref(&reference),
+                true,
+                indices,
+            )
+            .await?;
+            self.member_phrase_segments(key, true, indices)?
         };
-        let reference = wire::ContentRef::from_key(key).ok_or("成员话术引用无效。")?;
         let ctx = self.member_context(active.epoch)?;
         self.with_account(&ctx, || {
             let mut member = self.member.lock().unwrap();
@@ -1119,6 +1135,60 @@ mod tests {
             }),
         }
     }
+    #[test]
+    fn recovery_materials_only_require_selected_member_segments_and_current_grant() {
+        let (_dir, client, ctx) = super::super::tests::setup();
+        client
+            .inner
+            .lock()
+            .unwrap()
+            .active
+            .as_mut()
+            .unwrap()
+            .authorization
+            .capabilities
+            .member_phrase_sync = true;
+        let mut follow = fixture(&ctx.active.authorization.user.id);
+        let snapshot = follow.snapshot.as_mut().unwrap();
+        let asset = Asset {
+            id: local::id(),
+            kind: "file".into(),
+            name: "缺失.txt".into(),
+            size: 42,
+        };
+        snapshot.phrases[0]
+            .segments
+            .push(shanyu_team_model::Segment {
+                blocks: vec![SharedBlock::File {
+                    asset_id: asset.id.clone(),
+                    name: asset.name.clone(),
+                }],
+            });
+        snapshot.assets.push(asset);
+        save_json(
+            &client.member_dir(&ctx.active).join("follow.json"),
+            &Cached {
+                follow,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        client.initialize_member();
+        let key = client.member_view().unwrap().phrases[0].phrase.id.clone();
+        assert!(client.member_phrase(&key, true).is_err());
+        let selected = |indices: &[usize]| client.member_phrase_segments(&key, true, Some(indices));
+        let recovered = selected(&[0]).unwrap();
+        assert_eq!(recovered.text(), "离线内容");
+        assert_eq!(recovered.segments.len(), 1);
+        assert!(selected(&[1]).is_err());
+        assert!(selected(&[0, 0]).is_err());
+        Arc::make_mut(&mut client.member.lock().unwrap().cached)
+            .follow
+            .subscription
+            .version += 1;
+        assert!(selected(&[0]).is_err());
+    }
+
     #[test]
     fn multiple_members_keep_category_references_and_shortcuts_separate() {
         let (_dir, client, ctx) = super::super::tests::setup();

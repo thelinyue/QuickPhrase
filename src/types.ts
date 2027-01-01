@@ -68,7 +68,7 @@ export interface TeamMembers { membershipVersion: number; lifecycleVersion: numb
 export interface DeletedTeam { teamId: string; name: string; lifecycleVersion: number; deletedAt: number; deletedBy: string; memberCount: number; phraseCount: number }
 export interface TeamAssetCleanup { teamId: string; name: string; pendingAssets: number }
 export interface TeamRecycle { id: string; teamId: string; label: string; deletedAt: number; categories: Category[]; phrases: { title: string; segments: { blocks: ({ kind: 'text'; text: string } | { kind: 'image' | 'file'; assetId: string; name: string })[] }[] }[] }
-export interface TargetContext { hwnd: number; focus: number; pid: number }
+export interface TargetContext { hwnd: number; focus: number; pid: number; clipboardSequence?: number; inputEpoch?: number }
 export interface ShortcutCandidates { sessionId: string; layoutKey: string; maxWidth: number; maxHeight: number; shortcut: string; phrases: Phrase[]; selectedIndex: number; target: TargetContext }
 export interface DeliveryReport {
   status: 'submitted' | 'interrupted' | 'failed'; mode?: 'insert' | 'send';

@@ -1371,6 +1371,7 @@ impl PrivateSync {
         app: tauri::AppHandle,
         ids: Vec<String>,
         attachments: bool,
+        selected: Option<&HashSet<String>>,
     ) -> Result<()> {
         let state = app.state::<AppState>();
         let ctx = state.teams.account_context()?;
@@ -1406,6 +1407,9 @@ impl PrivateSync {
                     .map_err(db_error)?;
                 for row in rows {
                     let job = row.map_err(db_error)?;
+                    if selected.is_some_and(|ids| !ids.contains(&job.0)) {
+                        continue;
+                    }
                     if !std::fs::metadata(&job.1).is_ok_and(|m| m.is_file() && m.len() == job.2) {
                         jobs.push(job);
                     }
@@ -1465,37 +1469,50 @@ impl PrivateSync {
         self: &Arc<Self>,
         app: &tauri::AppHandle,
         key: &str,
+        indices: Option<&[usize]>,
         progress: Option<&crate::delivery_feedback::Progress>,
     ) -> Result<Phrase> {
         let state = app.state::<AppState>();
-        let (key, id, generation) = {
+        let (key, id, generation, missing) = {
             let store = state.store.lock().unwrap();
-            let id = local::resolve_key(&store, key, "phrase")?;
-            let phrase = store.phrase(&id)?;
-            if local::materials_ready(&store, &phrase) {
+            let phrase = delivery_phrase(&store, key, indices)?;
+            let missing = local::missing_materials(&store, &phrase)?;
+            if missing.is_empty() {
                 return Ok(phrase);
             }
             (
-                local::content_key(&store, "phrase", &id)?,
-                id,
+                local::content_key(&store, "phrase", &phrase.id)?,
+                phrase.id,
                 local::meta(&store, "generation")?,
+                missing,
             )
         };
         if let Some(progress) = progress {
             progress.stage(crate::delivery_feedback::Phase::Download, 0, 0);
         }
-        self.download(app.clone(), vec![id], true).await?;
+        self.download(app.clone(), vec![id], true, Some(&missing))
+            .await?;
         let store = state.store.lock().unwrap();
-        let id = local::resolve_key(&store, &key, "phrase")?;
         if local::meta(&store, "generation")? != generation {
             return Err("个人库已恢复，请重新选择话术。".into());
         }
-        let phrase = store.phrase(&id)?;
-        if !local::materials_ready(&store, &phrase) {
+        let phrase = delivery_phrase(&store, &key, indices)?;
+        if !local::missing_materials(&store, &phrase)?.is_empty() {
             return Err("话术素材无法缓存，请检查网络连接；本地文件失效时请重新关联。".into());
         }
         Ok(phrase)
     }
+}
+fn delivery_phrase(store: &Store, key: &str, indices: Option<&[usize]>) -> Result<Phrase> {
+    let id = local::resolve_key(store, key, "phrase")?;
+    let mut phrase = store.phrase(&id)?;
+    if indices.is_some() {
+        let selected = delivery_segments(&phrase.segments, indices)?
+            .cloned()
+            .collect();
+        phrase.segments = selected;
+    }
+    Ok(phrase)
 }
 fn acknowledge(store: &Store, result: &wire::Commit) -> Result<()> {
     let pending: Option<(String, String)> = store
@@ -1979,6 +1996,58 @@ mod tests {
         local::project_in(&tx, store.settings().unwrap(), &records, false, false).unwrap();
         local::bump(&tx, kind, id, true).unwrap();
         tx.commit().unwrap();
+    }
+    #[test]
+    fn recovery_materials_ignore_unselected_private_files_before_requesting_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let root_id = id();
+        let p = id();
+        put(&store, wire::Kind::Category, &root_id, Some(root(&root_id)));
+        let mut source = phrase(&p, &root_id, "正文");
+        let missing = external_path(&dir.path().join("缺失.txt"));
+        source["segments"] = json!([
+            {"blocks":[{"kind":"text","text":"首段"}]},
+            {"blocks":[{"kind":"file","name":"缺失.txt","path":missing}]},
+            {"blocks":[{"kind":"text","text":"尾段"}]}
+        ]);
+        put(&store, wire::Kind::Phrase, &p, Some(source));
+        let key = local::content_key(&store, "phrase", &p).unwrap();
+        let selected = |indices| delivery_phrase(&store, &key, indices);
+        let recovered = selected(Some(&[2])).unwrap();
+        assert!(local::missing_materials(&store, &recovered)
+            .unwrap()
+            .is_empty());
+        assert_eq!(recovered.text(), "尾段");
+        assert_eq!(selected(Some(&[0, 2])).unwrap().text(), "首段\n尾段");
+        assert!(selected(Some(&[])).is_err());
+        assert!(selected(Some(&[2, 0])).is_err());
+        for indices in [None, Some(&[1][..])] {
+            let error = local::missing_materials(&store, &selected(indices).unwrap()).unwrap_err();
+            assert!(error.contains("重新关联"), "{error}");
+        }
+        let asset = id();
+        local::set_meta(&store, "owner", "test").unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO sync_assets VALUES(?1,?2,'file','缺失.txt',2)",
+                params![missing, asset],
+            )
+            .unwrap();
+        assert_eq!(
+            local::missing_materials(&store, &selected(Some(&[1])).unwrap()).unwrap(),
+            HashSet::from([asset])
+        );
+        assert!(
+            local::missing_materials(&store, &selected(Some(&[2])).unwrap())
+                .unwrap()
+                .is_empty()
+        );
+        let tx = store.conn.unchecked_transaction().unwrap();
+        local::bump(&tx, wire::Kind::Phrase, &p, true).unwrap();
+        tx.commit().unwrap();
+        assert!(selected(Some(&[2])).is_err());
     }
     #[test]
     fn merge_preserves_ids_duplicates_only_selected_tree_and_retries_without_extra_copies() {

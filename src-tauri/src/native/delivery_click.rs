@@ -26,7 +26,26 @@ use windows::Win32::{
 
 static CHAT: AtomicI64 = AtomicI64::new(0);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
+// 行单击可以连续排队，还焦和下一个列表点击不会使前一条失效。会话变更或
+// 用户接管则作废整批，不能只依赖可能晚于投递请求到达的 WebView 事件。
+static INPUT_EPOCH: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn input_epoch() -> u64 {
+    INPUT_EPOCH.load(Ordering::Acquire)
+}
+pub(super) fn invalidate_rows() {
+    INPUT_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
 const PANELS: [&str; 2] = ["main", "common-dock"];
+fn reject(state: &NativeState, button: Button, ticket: u64, message: &'static str) {
+    if let Some(app) = state.app.get().cloned() {
+        let panel = PANELS[button.panel];
+        // 鼠标钩子只安排通知，不等待 IPC，也不记录目标标题或话术内容。
+        tauri::async_runtime::spawn(async move {
+            log::warn!("投递按钮未受理，窗口={panel}，点击凭据={ticket}，原因={message}");
+            let _ = app.emit_to(panel, "delivery-click-error", message);
+        });
+    }
+}
 pub(super) fn set_chat(hwnd: i64) {
     CHAT.store(hwnd, Ordering::Release);
 }
@@ -122,6 +141,7 @@ pub(super) unsafe fn press(state: &NativeState, mut point: POINT) -> bool {
             return true;
         }
         let Ok(mut pending) = PENDING.try_lock() else {
+            reject(state, button, 0, "上一次点击仍在处理中，请稍后重新选择。");
             return true;
         };
         let live = pending.as_ref().filter(|p| {
@@ -138,6 +158,8 @@ pub(super) unsafe fn press(state: &NativeState, mut point: POINT) -> bool {
                 first.mode = Some(Mode::Send);
                 gesture.origin = origin;
                 gesture.down = Some(first);
+            } else if first.press.button != button {
+                reject(state, button, 0, "上一次点击仍在处理中，本次点击未执行。");
             }
             return true;
         }
@@ -154,11 +176,7 @@ pub(super) unsafe fn press(state: &NativeState, mut point: POINT) -> bool {
         let Some(target) =
             platform::capture_window(chat, true).filter(|_| GetForegroundWindow() == chat)
         else {
-            if let Some(app) = state.app.get().cloned() {
-                tauri::async_runtime::spawn(async move {
-                    let _ = app.emit("native-error", "请重新点击聊天输入框。");
-                });
-            }
+            reject(state, button, 0, "无法确认输入位置，请重新点击聊天输入框。");
             return true;
         };
         let ticket = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
@@ -213,23 +231,38 @@ pub(super) unsafe fn release(state: &NativeState, mut point: POINT) -> bool {
             return true;
         };
         let window = platform::hwnd(target.hwnd);
-        if GENERATION.load(Ordering::Acquire) != ticket
-            || state.busy.load(Ordering::Acquire)
-            || hit(state, &mut point) != Some(button)
+        let reason = if state.busy.load(Ordering::Acquire) {
+            Some("正在处理上一次操作，本次点击未执行。")
+        } else if hit(state, &mut point) != Some(button) {
+            Some("按钮位置或内容已变化，请重新选择。")
+        } else if GetClipboardSequenceNumber() != clipboard {
+            Some("剪贴板已更新，本次点击未执行。")
+        } else if GENERATION.load(Ordering::Acquire) != ticket
             || GetForegroundWindow() != window
             || platform::capture_window(window, true).as_ref() != Some(&target)
-            || GetClipboardSequenceNumber() != clipboard
         {
+            Some("目标或输入位置已变化，请核对聊天窗口后重新选择。")
+        } else {
+            None
+        };
+        if let Some(message) = reason {
+            reject(state, button, ticket, message);
             return true;
         }
         let Some(app) = state.app.get().cloned() else {
             return true;
         };
-        gesture.last = Some((button, Instant::now()));
         let label = PANELS[button.panel];
         let Ok(mut pending) = PENDING.try_lock() else {
+            reject(
+                state,
+                button,
+                ticket,
+                "上一次点击仍在处理中，本次点击未执行。",
+            );
             return true;
         };
+        gesture.last = Some((button, Instant::now()));
         let at = Instant::now();
         let waiting = mode == Some(Mode::Insert);
         *pending = Some(Pending {
@@ -264,6 +297,10 @@ pub(super) unsafe fn release(state: &NativeState, mut point: POINT) -> bool {
                     return;
                 };
                 if GENERATION.load(Ordering::Acquire) != ticket {
+                    drop(pending);
+                    let message = "输入位置或会话已变化，短语未插入。请核对后重新选择。";
+                    log::warn!("投递按钮未受理，窗口={label}，点击凭据={ticket}，原因={message}");
+                    let _ = app.emit_to(label, "delivery-click-error", message);
                     return;
                 }
                 first.waiting = false;

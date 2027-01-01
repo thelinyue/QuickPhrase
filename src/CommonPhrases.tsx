@@ -28,7 +28,7 @@ export function commonNavigationIndex(rects: Pick<DOMRect, 'left' | 'top' | 'wid
  * 管理菜单由独立窗口承载，避免被窄底栏裁切。 */
 export function CommonPhraseBar({ submitted, library, scope, compact = false, busy, onDeliver, onError, onHide }: {
   library: Library; submitted?: string; scope?: string; compact?: boolean; busy: boolean;
-  onDeliver: (id: string, mode: 'insert' | 'send', triggerKey?: number, fixedTarget?: TargetContext | null) => void | Promise<void>; onError: (message: string) => void; onHide?: () => void;
+  onDeliver: (id: string, mode: 'insert' | 'send', triggerKey?: number, fixedTarget?: TargetContext | null) => Promise<boolean>; onError: (message: string) => void; onHide?: () => void;
 }) {
   const [selected, setSelected] = useState('');
   const barRef = useRef<HTMLElement>(null);
@@ -37,10 +37,10 @@ export function CommonPhraseBar({ submitted, library, scope, compact = false, bu
   const clicks = usePhraseClicks({
     scope: scope ?? library.libraryId ?? '',
     isVisible: key => library.commonPhrases.some(phrase => deliveryKey(phrase.id) === key),
-    deliver: async (key, mode, target) => { await onDeliver(key, mode, undefined, target); },
+    deliver: (key, mode, target) => onDeliver(key, mode, undefined, target),
     error: onError,
   });
-  const { cancel, blur } = clicks;
+  const { cancel, blur, sessionChanged } = clicks;
   const enterSubmit = useEnterSubmit();
   // 选中只属于当前短语栏；点击其他区域、失焦或窗口失焦后恢复普通背景，避免残留高亮。
   useEffect(() => {
@@ -51,8 +51,9 @@ export function CommonPhraseBar({ submitted, library, scope, compact = false, bu
     window.addEventListener('blur', clearAll);
     // Windows 切换前台窗口时 WebView 可能不触发 DOM blur，以原生窗口失焦补齐清除。
     void listen('tauri://blur', clearAll, { target: { kind: 'Window', label: compact ? 'common-dock' : 'main' } }).then(un => { if (disposed) un(); else off = un; });
-    return () => { disposed = true; off?.(); document.removeEventListener('click', clear); window.removeEventListener('blur', clearAll); };
-  }, [compact, cancel, blur]);
+    const session = listen('delivery-session-changed', sessionChanged, { target: compact ? 'common-dock' : 'main' });
+    return () => { disposed = true; off?.(); void session.then(stop => stop()); document.removeEventListener('click', clear); window.removeEventListener('blur', clearAll); };
+  }, [compact, cancel, blur, sessionChanged]);
   const run = (action: () => unknown) => { try { void Promise.resolve(action()).catch(e => onError(String(e))); } catch (e) { onError(String(e)); } };
   const add = () => openWindow('common-editor');
   async function popup(e: MouseEvent, phrase?: CommonPhrase) {
@@ -125,7 +126,9 @@ export function CommonPhraseEditor({ library, id }: { library: Library; id: stri
 /** 常用短语底栏沿用目标上下文与发送锁；通知高度变化不激活目标窗口。 */
 export function CommonDockWindow({ library }: { library: Library }) {
   const { status: teamStatus } = useTeams();
-  const [busy, setBusy] = useState(false); const busyRef = useRef(false);
+  const [localBusy, setLocalBusy] = useState(false); const localBusyRef = useRef(false);
+  const [nativeBusy, setNativeBusy] = useState(false); const nativeBusyRef = useRef(false);
+  const busy = localBusy || nativeBusy;
   const [submitted, setSubmitted] = useState<{ id: string; scope: string }>();
   useEffect(() => {
     if (!submitted) return;
@@ -135,7 +138,7 @@ export function CommonDockWindow({ library }: { library: Library }) {
   const notices = useNotices(); const setMessage = notices.error;
   const deliveryProgress = useDeliveryProgress('common-dock');
   const noticeScope = JSON.stringify([library.libraryId, teamStatus.server, teamStatus.user?.id, teamStatus.sessionEpoch]);
-  useDeliveryButtons(noticeScope);
+  useDeliveryButtons('common-dock', noticeScope, setMessage);
   const noticeScopeRef = useRef(noticeScope); const previousNoticeScope = useRef(noticeScope); noticeScopeRef.current = noticeScope;
   useEffect(() => { if (previousNoticeScope.current !== noticeScope) { previousNoticeScope.current = noticeScope; notices.clear(); } }, [noticeScope]);
   const pendingDeliveries = usePendingDeliveryNotices(noticeScope, 'common-dock');
@@ -172,7 +175,7 @@ export function CommonDockWindow({ library }: { library: Library }) {
     return () => observer.disconnect();
   }, []);
   useEffect(() => { let disposed = false; let off: (() => void) | undefined;
-    void listen<boolean>('delivery-busy', e => { busyRef.current = e.payload; setBusy(e.payload); }).then(un => { if (disposed) un(); else off = un; });
+    void listen<boolean>('delivery-busy', e => { nativeBusyRef.current = e.payload; setNativeBusy(e.payload); }).then(un => { if (disposed) un(); else off = un; });
     return () => { disposed = true; off?.(); };
   }, []);
   useEffect(() => {
@@ -202,7 +205,8 @@ export function CommonDockWindow({ library }: { library: Library }) {
     return () => window.clearTimeout(timer);
   }, [activeNoticeKey, activeNotice?.kind, activeNotice?.message, activeNotice?.title, !!activeNotice, documentHidden, noticeHovered, noticeFocused, noticeExpanded]);
   async function deliver(id: string, mode: 'insert' | 'send', triggerKey?: number, fixedTarget?: TargetContext | null) {
-    if (busyRef.current) return; busyRef.current = true; setBusy(true); const scope = noticeScopeRef.current;
+    if (localBusyRef.current || (nativeBusyRef.current && fixedTarget === undefined)) return false;
+    localBusyRef.current = true; setLocalBusy(true); const scope = noticeScopeRef.current;
     setSubmitted(undefined);
     const feedback = async (message: string, kind: 'success' | 'warning' | 'error', title?: string) => {
       if (scope !== noticeScopeRef.current) return;
@@ -214,12 +218,14 @@ export function CommonDockWindow({ library }: { library: Library }) {
       const target = fixedTarget !== undefined ? fixedTarget : click?.target ?? await call<TargetContext | null>('get_target');
       if (!target) throw new Error('请先聚焦目标输入区，再使用话术。');
       const report = await call<DeliveryReport>('deliver_content', { id, kind: 'common', mode, target, ...(click ? { ticket: click.ticket } : {}), ...(triggerKey ? { triggerKey } : {}) });
-      if (scope !== noticeScopeRef.current) return;
+      if (scope !== noticeScopeRef.current) return false;
       if (report.noticeStored) void pendingDeliveries.refresh();
       else if (report.status === 'submitted') setSubmitted({ id, scope });
       else if (report.status === 'interrupted') await feedback(report.error || '请先检查目标输入区和已发送内容，已执行的内容不会自动重发。', 'warning', '请先检查目标，操作已中断');
       else await feedback(report.error || '操作已停止', 'error');
-    } catch (e) { await feedback(String(e), 'error'); } finally { busyRef.current = false; setBusy(false); }
+      return report.status === 'submitted';
+    } catch (e) { await feedback(String(e), 'error'); return false; }
+    finally { localBusyRef.current = false; setLocalBusy(false); }
   }
   async function hideCommon() {
     if (hidingRef.current) return; hidingRef.current = true; setHiding(true);
